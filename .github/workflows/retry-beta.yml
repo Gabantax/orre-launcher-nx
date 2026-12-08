@@ -1,0 +1,55 @@
+name: Retry Beta jobs GitHub couldn't place
+# GitHub cancels a hosted job it can't find a runner for ("The job was not acquired by Runner of type hosted even after
+# multiple attempts"), which happens to macOS arm64 jobs when GitHub is short of them, and there is no setting to make
+# it wait longer. When a Refresh Beta run fails only that way, this re-runs its failed jobs (the ones that passed are
+# kept), so they queue again, up to MAX_ATTEMPTS in all. A job that ran and failed is a real failure: then nothing is
+# re-run. Nor is a run a newer Beta build has replaced (re-running it would cancel the newer one).
+on:
+  workflow_run:
+    workflows: [Refresh Beta]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run the jobs GitHub never placed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+          MAX_ATTEMPTS: 6
+        run: |
+          set -euo pipefail
+          if (( ATTEMPT >= MAX_ATTEMPTS )); then
+            echo "::warning::Run $RUN is on attempt $ATTEMPT of $MAX_ATTEMPTS: not re-running it again."; exit 0
+          fi
+          newest=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?per_page=1" --jq '.workflow_runs[0].id')
+          if [[ "$newest" != "$RUN" ]]; then
+            echo "Run $newest is newer than $RUN: leaving $RUN as it is."; exit 0
+          fi
+          busy=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?per_page=20" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if (( busy > 0 )); then
+            echo "Another Refresh Beta run is queued or running: leaving $RUN as it is."; exit 0
+          fi
+          # every job of this attempt that ran and didn't pass (skipped ones only follow from those)
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\(.id)\t\(.name)"')
+          if [[ -z "$jobs" ]]; then echo "No failed jobs in run $RUN attempt $ATTEMPT."; exit 0; fi
+          while IFS=$'\t' read -r id name; do
+            notes=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+            if [[ "$notes" == *"was not acquired by Runner"* ]]; then
+              echo "GitHub never placed: $name"
+            else
+              echo "::notice::$name failed after it ran: a real failure, so run $RUN isn't re-run."; exit 0
+            fi
+          done <<< "$jobs"
+          echo "Re-running the failed jobs of run $RUN (attempt $((ATTEMPT + 1)) of $MAX_ATTEMPTS)."
+          gh run rerun "$RUN" --failed --repo "$REPO"
