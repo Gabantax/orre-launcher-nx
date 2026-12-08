@@ -1,0 +1,221 @@
+# A faster hash for the run-time checks of whether memory changed (EFB copies, textures, display lists) on the Switch, CRC32C instead of hashBytes' multiplies, and an EFB copy's bytes hashed once instead of twice: hashBytes was 3% of the game thread in Phenac. Off the Switch the same hash as before.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1,4 +1,7 @@
+ // Register file, command-stream parser and vertex loader.
++#if defined(__SWITCH__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
++#include <arm_acle.h>   // (hashChange)
++#endif
+ #include "gx_internal.h"
+ #include <dolphin/types.h>  // PORT_GAME_HI
+ #ifndef PORT_GAME_HI   // older sms-pc-port headers: game addresses are host addresses
+@@ -66,6 +69,30 @@
+ }
+ extern "C" void sms_gx_set_fatal_handler(void (*handler)(const char* message)) { s_fatalHandler = handler; }
+ 
++// hashChange: whether bytes changed since they were last seen (copies, textures, display lists), at run time
++// only, never kept: on the Switch (its A57 has CRC32 instructions) three CRC32C lanes and a sum of the
++// 8-byte words, several times faster than hashBytes' multiplies (6 EFB copies of 72 KiB were hashed four
++// times a frame in Phenac); elsewhere hashBytes. (Shader caches keep hashBytes: their files hold its values.)
++#if defined(__SWITCH__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
++uint64_t hashChange(const void* data, size_t n) {
++    const uint8_t* p = static_cast<const uint8_t*>(data);
++    uint32_t a = 0xFFFFFFFFu, b = 0x9E3779B9u, c = 0x7F4A7C15u;
++    uint64_t sum = n;
++    size_t i = 0;
++    for (; i + 24 <= n; i += 24) {
++        uint64_t w0, w1, w2;
++        memcpy(&w0, p + i, 8); memcpy(&w1, p + i + 8, 8); memcpy(&w2, p + i + 16, 8);
++        a = __crc32cd(a, w0); b = __crc32cd(b, w1); c = __crc32cd(c, w2);
++        sum += w0 ^ (w1 << 1) ^ (w2 << 2);
++    }
++    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); a = __crc32cd(a, w); sum += w; }
++    for (; i < n; i++) { b = __crc32cb(b, p[i]); sum += p[i]; }
++    return ((uint64_t(a ^ (c << 7 | c >> 25)) << 32) | uint64_t(b ^ c)) ^ (sum * 0x9E3779B97F4A7C15ull);
++}
++#else
++uint64_t hashChange(const void* data, size_t n) { return hashBytes(data, n); }
++#endif
++
+ uint64_t hashBytes(const void* data, size_t n, uint64_t seed) {
+     // 64-bit multiply/xor-shift hash over 8-byte words; not cryptographic.
+     // Four independent lanes over 32-byte blocks, so the multiplies overlap
+@@ -1264,9 +1291,9 @@
+         unwritten = unwrittenSince(e.arrays[i].base + e.arrays[i].lo, e.arrays[i].hi - e.arrays[i].lo, e.checkedClock);
+     if (unwritten && g_displayFrames - e.checkedFrame < kDlRecheckFrames) return true;
+     uint32_t clock = writeClock();
+-    bool same = hashBytes(data, size) == e.hash;
++    bool same = hashChange(data, size) == e.hash;
+     for (size_t i = 0; same && i < e.arrays.size(); i++)
+-        same = hashBytes(e.arrays[i].base + e.arrays[i].lo, e.arrays[i].hi - e.arrays[i].lo) == e.arrays[i].hash;
++        same = hashChange(e.arrays[i].base + e.arrays[i].lo, e.arrays[i].hi - e.arrays[i].lo) == e.arrays[i].hash;
+     if (!same) {
+         if (unwritten) e.hashAlways = true;  // changed behind the write stamps' back
+         return false;
+@@ -1431,7 +1458,7 @@
+         e.stateOnly = true;
+         for (int i = 0; i < 16; i++) s_dlElem[i] = 0;  // arrays read by lists it called: not its own
+     }
+-    e.hash = hashBytes(data, size);
++    e.hash = hashChange(data, size);
+     for (int i = 0; i < 16; i++) {
+         if (!s_dlElem[i]) continue;
+         DlArray a;
+@@ -1439,7 +1466,7 @@
+         a.stride = g.arrayStride[i];
+         a.lo = s_dlLo[i] * a.stride;
+         a.hi = s_dlHi[i] * a.stride + s_dlElem[i];
+-        a.hash = hashBytes(a.base + a.lo, a.hi - a.lo);
++        a.hash = hashChange(a.base + a.lo, a.hi - a.lo);
+         a.slot = uint8_t(i);
+         a.be = g.arrayBigEndian[i];
+         e.arrays.push_back(a);
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -294,7 +294,7 @@
+ void textureShutdown();
+ unsigned efbCopyLookup(const void* addr, int* w, int* h);
+ void efbCopyRegister(const void* addr, unsigned tex, int w, int h, uint32_t fmt);
+-void efbCopySetBytes(const void* addr, uint32_t bytes);
++uint64_t efbCopySetBytes(const void* addr, uint32_t bytes);
+ void efbCopyStored(const void* addr);
+ void textureCpuWrote(const void* p, uint32_t size);
+ uint32_t copyLayout(uint32_t copyFmt, bool z);
+@@ -423,6 +423,7 @@
+ 
+ // ---------------------------------------------------------------- util
+ uint64_t hashBytes(const void* data, size_t n, uint64_t seed = 0);
++uint64_t hashChange(const void* data, size_t n);   // run-time change checks only (gx_fifo.cpp)
+ [[noreturn]] void fatal(const char* fmt, ...);
+ void logmsg(const char* fmt, ...);
+ 
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3540,11 +3540,11 @@
+             GxTimer tw(&s_waitSeconds);
+             glt::waitFlag(w.fetch->ready);
+         }
+-        if (!w.cancelled && w.fetch->ok && hashBytes(w.dest, w.bytes) == w.hash)
++        if (!w.cancelled && w.fetch->ok && hashChange(w.dest, w.bytes) == w.hash)
+             storeEncoded(w.fetch->bytes.data(), w.dest, w.bytes);
+         delete w.fetch;
+         w.fetch = nullptr;
+-    } else if (!w.cancelled && hashBytes(w.dest, w.bytes) == w.hash) {
++    } else if (!w.cancelled && hashChange(w.dest, w.bytes) == w.hash) {
+         const void* px;
+         {
+             GxTimer tw(&s_waitSeconds);
+@@ -3578,7 +3578,7 @@
+     if (tw < 1 || th < 1) return;
+     uint32_t bytes = texLevelBytes(layout, uint32_t(tw), uint32_t(th));
+     if (!bytes) return;
+-    efbCopySetBytes(dest, bytes);
++    const uint64_t before = efbCopySetBytes(dest, bytes);   /* (the bytes there now: compared again on store) */
+     const int rows = encodeCopy(tex, ow, oh, tw, th, map, layout, bytes);
+     const uint32_t readBytes = uint32_t(rows) * 1024;
+     if (!asyncReads() || copyVerify()) {
+@@ -3617,7 +3617,7 @@
+     glBufferData(GL_PIXEL_PACK_BUFFER, GLsizeiptr(readBytes), nullptr, GL_STREAM_READ);
+     glReadPixels(0, 0, 256, rows, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+-    PendingWriteBack w{dest, bytes, hashBytes(dest, bytes), pbo, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0),
++    PendingWriteBack w{dest, bytes, before, pbo, glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0),
+                        readBytes, s_frameNo, false, nullptr};
+     s_writeBacks.push_back(w);
+ }
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -351,17 +351,20 @@
+     s_copies[addr] = CopyEntry{tex, w, h, fmt, 0, 0};
+ }
+ 
+-void efbCopySetBytes(const void* addr, uint32_t bytes) {
++// (returns the hash of the bytes there now, which the write-back compares with later)
++uint64_t efbCopySetBytes(const void* addr, uint32_t bytes) {
++    const uint64_t h = hashChange(addr, bytes);
+     auto it = s_copies.find(addr);
+-    if (it == s_copies.end()) return;
++    if (it == s_copies.end()) return h;
+     it->second.bytes = bytes;
+-    it->second.hash = hashBytes(addr, bytes);
++    it->second.hash = h;
++    return h;
+ }
+ 
+ // A write-back stored the copy's bytes at addr: what a flush of them is compared with.
+ void efbCopyStored(const void* addr) {
+     auto it = s_copies.find(addr);
+-    if (it != s_copies.end() && it->second.bytes) it->second.hash = hashBytes(addr, it->second.bytes);
++    if (it != s_copies.end() && it->second.bytes) it->second.hash = hashChange(addr, it->second.bytes);
+ }
+ 
+ // The CPU wrote [p, p + size) (DCFlushRange/DCStoreRange): RAM is the truth
+@@ -387,7 +390,7 @@
+     const uint8_t* hi = lo + size;
+     for (auto it = s_copies.begin(); it != s_copies.end();) {
+         const uint8_t* a = static_cast<const uint8_t*>(it->first);
+-        if (it->second.bytes && a < hi && a + it->second.bytes > lo && hashBytes(a, it->second.bytes) != it->second.hash) {
++        if (it->second.bytes && a < hi && a + it->second.bytes > lo && hashChange(a, it->second.bytes) != it->second.hash) {
+             s_deadCopyTex.push_back(it->second.tex);
+             it = s_copies.erase(it);
+         } else {
+@@ -721,7 +724,7 @@
+     }
+     if (o.seen != dataHash) {
+         o.seen = dataHash;
+-        o.dropped = hashBytes(ptr, o.bytes) != o.hash;
++        o.dropped = hashChange(ptr, o.bytes) != o.hash;
+     }
+     if (o.dropped) return 0;
+     if (o.plain) {
+@@ -829,15 +832,15 @@
+     if (e.checkedGen != s_gen && e.checkedGen != 0 && !upload && trustWriteStamps() && !e.hashAlways &&
+         e.bytes == total && unwrittenSince(ptr, total, e.checkedClock)) {
+         unwritten = true;
+-        if (g_displayFrames - e.checkedFrame < kRecheckFrames && (tlut ? hashBytes(tlut, tlutBytes) : 0) == e.tlutHash)
++        if (g_displayFrames - e.checkedFrame < kRecheckFrames && (tlut ? hashChange(tlut, tlutBytes) : 0) == e.tlutHash)
+             e.checkedGen = s_gen;
+     }
+     if (e.checkedGen != s_gen || upload) {
+         g_statTexHashBytes += total;
+         e.checkedClock = writeClock();
+         e.checkedFrame = g_displayFrames;
+-        uint64_t dh = hashBytes(ptr, total);
+-        uint64_t th = tlut ? hashBytes(tlut, tlutBytes) : 0;
++        uint64_t dh = hashChange(ptr, total);
++        uint64_t th = tlut ? hashChange(tlut, tlutBytes) : 0;
+         if (unwritten && dh != e.dataHash) e.hashAlways = true;  // changed behind the write stamps' back
+         if (upload || dh != e.dataHash || th != e.tlutHash) upload = true;
+         e.dataHash = dh;
+@@ -942,7 +945,7 @@
+     o.w = w;
+     o.h = h;
+     o.bytes = bytes;
+-    o.hash = gx::hashBytes(data, bytes);
++    o.hash = gx::hashChange(data, bytes);
+     o.seen = 0;
+     o.dropped = false;
+     gx::s_overrideCount = int(gx::s_overrides.size());
+@@ -993,7 +996,7 @@
+     o = gx::TexOverride();
+     o.plain = true;
+     o.bytes = bytes;
+-    o.hash = gx::hashBytes(data, bytes);
++    o.hash = gx::hashChange(data, bytes);
+     gx::s_overrideCount = int(gx::s_overrides.size());
+ }
+ 
+@@ -1002,7 +1005,7 @@
+     std::lock_guard<std::mutex> hold(gx::s_overrideMu);
+     const auto it = gx::s_overrides.find(data);
+     return it != gx::s_overrides.end() && it->second.plain && it->second.bytes == bytes &&
+-           gx::hashBytes(data, bytes) == it->second.hash;
++           gx::hashChange(data, bytes) == it->second.hash;
+ }
+ 
+ extern "C" void GXPC_ClearTextureOverrides(void) {

@@ -1,0 +1,59 @@
+# DEBUG (removable with 59a): SMS_GX_GPU_EXP=1 cycles every 600 frames through normal / every texture 1x1 (mode 7: the fetches without their memory traffic) / every texture unfiltered (mode 5), for where the texture side of the fragment cost at 1.5x lies (2026-12-08: SMS_GX_TEST_FLAT=1 holds 60 in Gateon Port, =2 with the textures still read does not).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3017,11 +3017,12 @@
+     static uint32_t f0 = 0;
+     if (on < 0) on = getenv("SMS_GX_GPU_EXP") && atoi(getenv("SMS_GX_GPU_EXP")) == 1;
+     if (!on) return;
+-    static const int kCycle[] = {0, 4, 2};  // (1 and 3 measured on 2026-11-24: no help)
+-    const int m = kCycle[(g_displayFrames / 600) % 3];
++    static const int kCycle[] = {0, 7, 5};  // (1 and 3 measured on 2026-11-24: no help; 4 and 2 on 2026-12-07)
++    const int m = kCycle[(g_displayFrames / 600) % (sizeof kCycle / sizeof kCycle[0])];
+     if (m == g_gpuExp && t0 != 0) return;
+     static const char* const kName[] = {"normal", "one texture per unit", "opaque batches drawn twice", "no glFlush kicks",
+-                                        "fragments cut to 8x8 pixels"};
++                                        "fragments cut to 8x8 pixels", "textures unfiltered (nearest)", "-",
++                                        "every texture 1x1"};
+     const double now = monoSeconds();
+     if (t0 != 0 && g_displayFrames > f0)
+         logmsg("gpu experiment: mode %d (%s): %.2f ms/frame over %u frames", g_gpuExp, kName[g_gpuExp],
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -632,6 +632,10 @@
+ static GLuint samplerFor(uint32_t mode0, uint32_t mode1, uint32_t levels, int hires = -1, bool arbitraryMips = false) {
+     uint64_t key = uint64_t(mode0 & 0x1FFFF) | uint64_t(mode1 & 0xFFFF) << 17 | uint64_t(levels > 1) << 33 |
+                    uint64_t(hires + 1) << 34 | uint64_t(arbitraryMips) << 40;
++#ifdef __SWITCH__
++    extern int g_gpuExp;  // DEBUG (59a): mode 5, every texture unfiltered (nearest)
++    if (g_gpuExp == 5) key |= uint64_t(1) << 41;
++#endif
+     GLuint& smp = s_samplers[key];
+     if (smp) return smp;
+     glGenSamplers(1, &smp);
+@@ -658,6 +662,12 @@
+     const bool effectMips = arbitraryMips && levels > 1 && mip != 0;
+     float bias = float(int8_t((mode0 >> 9) & 0xFF)) / 32.0f;
+     if (effectMips) bias += log2f(efbScale());
++#ifdef __SWITCH__
++    if (g_gpuExp == 5) {  // DEBUG (59a)
++        minf = GL_NEAREST;
++        glSamplerParameteri(smp, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++    }
++#endif
+     glSamplerParameteri(smp, GL_TEXTURE_MIN_FILTER, minf);
+     glSamplerParameterf(smp, GL_TEXTURE_LOD_BIAS, bias);
+     glSamplerParameterf(smp, GL_TEXTURE_MIN_LOD, minLod);
+@@ -821,6 +831,10 @@
+     *outW = float(w);
+     *outH = float(h);
+ 
++#ifdef __SWITCH__
++    extern int g_gpuExp;  // DEBUG (59a): mode 7, every texture a 1x1 one (the fetches without their memory traffic)
++    if (g_gpuExp == 7) ptr = nullptr;
++#endif
+     int cw, ch;
+     if (GLuint ct = efbCopyLookup(ptr, &cw, &ch)) {
+         glcBindTexture(map, ct);

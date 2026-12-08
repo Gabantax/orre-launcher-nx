@@ -1,0 +1,58 @@
+# The stream ring is 64 MiB on the Switch (was 32): Gateon Port's ~860 batches a frame came round to a segment before its fence was four presents old, and the GX thread waited for the whole pipeline through the GL thread (10-20 ms, every few seconds). SMS_GX_STATS logs the GPU waits by kind (stream segment, texture write-back). Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -38,6 +38,9 @@
+ static double s_gxSeconds = 0, s_texSeconds = 0, s_copySeconds = 0, s_peekSeconds = 0;
+ double g_flushSeconds = 0;  // in flushBatch (read by the vertex loader timer)
+ static double s_waitSeconds = 0;  // blocked on the GPU
++#ifdef __SWITCH__
++static uint32_t s_segWaits = 0, s_wbWaits = 0;  // (stats) stream segments and texture write-backs waited for
++#endif
+ double g_presentSeconds = 0, g_swapSeconds = 0;  // GXPC_Present (gx_platform.cpp)
+ // GXPC_Present's waits for the GL thread, and the part of them that was the
+ // frame's queued work rather than presenting
+@@ -281,6 +284,9 @@
+         }
+ #endif
+         GxTimer tw(&s_waitSeconds);
++#ifdef __SWITCH__
++        s_segWaits++;
++#endif
+         glClientWaitSync(fence[seg], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+         glDeleteSync(fence[seg]);
+         fence[seg] = 0;
+@@ -2101,6 +2107,10 @@
+         static uint64_t merged0 = 0;
+         if (s_mergedDraws != merged0) logmsg("stats: %.1f draws/frame kept in the batch before (position matrix only: SMS_GX_MERGE_MTX)", double(s_mergedDraws - merged0) / frames);
+         merged0 = s_mergedDraws;
++        static uint32_t seg0 = 0, wb0 = 0;
++        logmsg("stats: GPU waits: %u for a stream segment, %u for a texture copy's write-back", s_segWaits - seg0, s_wbWaits - wb0);
++        seg0 = s_segWaits;
++        wb0 = s_wbWaits;
+     }
+ #endif
+     dec0 = g_decodeSeconds;
+@@ -3945,6 +3955,9 @@
+         const void* px;
+         {
+             GxTimer tw(&s_waitSeconds);
++#ifdef __SWITCH__
++            s_wbWaits++;
++#endif
+             glClientWaitSync(w.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+             glBindBuffer(GL_PIXEL_PACK_BUFFER, w.pbo);
+             px = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, GLsizeiptr(w.readBytes), GL_MAP_READ_BIT);
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -481,7 +481,7 @@
+         {"COLO_BINDINGS", COLO_SWITCH_DIR "/bindings.txt"},
+         /* the renderer's stream ring and display-list arena are sized for a PC (128 + 64 MB of GPU memory):
+          * a frame here draws a few MB */
+-        {"SMS_GX_STREAM_MB", "32"}, {"SMS_GX_ARENA_MB", "32"}, {"SMS_MOUSE_CAMERA", "0"},
++        {"SMS_GX_STREAM_MB", "64"} /* (patch 73) */, {"SMS_GX_ARENA_MB", "32"}, {"SMS_MOUSE_CAMERA", "0"},
+         /* the GX thread (patch 28: GX work off the game's thread); vertex data stays in the persistent map
+          * (SMS_GX_PERSISTENT_MAP=0 looked faster in Citron, but on the console the GL thread's work rose 5.5 -> 13.8 ms) */
+         {"SMS_GX_THREAD", "1"},

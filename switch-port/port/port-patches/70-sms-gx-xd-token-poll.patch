@@ -1,0 +1,37 @@
+# Pokemon XD's token polls (GSgfxTokenCleared, GSgfxTokenIfClearedReset, from decomp-patches-xd 97) are answered at once with the token the GX thread passed last, as the console's register read: slept on (patch 68), every model's and particle bank's poll waited for the next token, 220-250 ms a second in XD's field on the console. The wait loops still sleep. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
+--- a/ext/sms_gx/src/gx_gxthread.cpp
++++ b/ext/sms_gx/src/gx_gxthread.cpp
+@@ -598,6 +598,14 @@
+     }
+     return __real_GXReadDrawSync();
+ }
++// The token as it is now, without waiting (XD's polls: GSgfxTokenCleared, GSgfxTokenIfClearedReset, host/xd/gxfifo.c).
++// The console's register read never waits; slept on as above, each of XD's per-model and per-particle-bank polls
++// waited for the GX thread's next token (220-250 ms a second in XD's field on the console, 2026-12-07).
++extern "C" u16 GXPC_ReadDrawSyncNow(void) {
++    if (!gxt::g_running.load() || gxt::t_onGx) return __real_GXReadDrawSync();
++    gxt::wake();
++    return __atomic_load_n(&gx::g.drawSyncToken, __ATOMIC_ACQUIRE);
++}
+ GXT_SYNC_RET(BOOL, IsWriteGatherBufferEmpty, (void), ())
+ GXT_ASYNC(GXFlush, (void), ())
+ GXT_SYNC(GXPeekARGB, (u16 x, u16 y, u32* color), (x, y, color))
+diff --git a/host/xd/gxfifo.c b/host/xd/gxfifo.c
+--- a/host/xd/gxfifo.c
++++ b/host/xd/gxfifo.c
+@@ -365,6 +365,13 @@
+     return t;
+ }
+ 
++#ifdef __SWITCH__
++/* GSgfxTokenCleared and GSgfxTokenIfClearedReset (decomp-patches-xd 97): a poll, answered at once with the token the
++ * GX thread passed last; colo_GXReadDrawSync above sleeps for the next one, for the game's wait loops */
++extern u16 GXPC_ReadDrawSyncNow(void);
++u16 colo_GXReadDrawSyncPoll(void) { return GXPC_ReadDrawSyncNow(); }
++#endif
++
+ /* The size of a layer's FIFO (layer.cpp CreateFifo and layerConfig.cpp Add, series-xd/200): Battle Revolution and 3DS
+  * models (Pokemon packs, later generations) have far more joints and skinned envelopes than XD's own Pokemon — a single
+  * 3DS model can write 130-225 KiB of opaque or translucent commands per frame. In battle, WazaSequence::Start also moves

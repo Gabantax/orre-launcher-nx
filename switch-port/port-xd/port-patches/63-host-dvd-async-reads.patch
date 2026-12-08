@@ -1,0 +1,151 @@
+# Asynchronous disc reads (DVDReadAsync) read beside the game on a thread of their own, as the console's drive reads while the game goes on: read at the call, the SD card's read held the game's frame (Phenac at stock handheld clocks: a 50 ms frame every few seconds, 40 ms of it in fsFileRead under fsys's streamed reads). The result reaches the game as before, through its interrupt queue; the block says busy until then. COLO_DVD_ASYNC=0: as before. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/dvd.c b/host/dvd.c
+--- a/host/dvd.c
++++ b/host/dvd.c
+@@ -365,8 +365,14 @@
+     return len;
+ }
+ 
+-s32 DVDReadPrio(gptr fi, gptr addr, s32 len, s32 offset, s32 prio) { (void)prio; return do_read(fi, addr, len, offset); }
+-s32 DVDRead(gptr fi, gptr addr, s32 len, s32 offset) { return do_read(fi, addr, len, offset); }
++#ifdef __SWITCH__
++static void aq_drain(void);
++#define SYNC_READ_WAITS() aq_drain()   /* (a read is done after those asked for before it, as the drive does them) */
++#else
++#define SYNC_READ_WAITS() ((void)0)
++#endif
++s32 DVDReadPrio(gptr fi, gptr addr, s32 len, s32 offset, s32 prio) { (void)prio; SYNC_READ_WAITS(); return do_read(fi, addr, len, offset); }
++s32 DVDRead(gptr fi, gptr addr, s32 len, s32 offset) { SYNC_READ_WAITS(); return do_read(fi, addr, len, offset); }
+ 
+ typedef struct { gptr cb, block; s32 result; } DvdDone;
+ static void dvd_done(void* p)
+@@ -382,10 +388,114 @@
+     colo_defer_async(dvd_done, d);
+ }
+ void colo_dvd_post_cb(gptr cb, s32 result, gptr block) { post_cb(cb, result, block); }
++
++#ifdef __SWITCH__
++/* An asynchronous read is read beside the game, as the console's drive reads while the game goes on: it was read on
++ * the game's thread at the call, and a file the game streams as it plays (Phenac, every few seconds) held its frame
++ * 40 ms in the SD card's read (2026-12-05, profile: fsFileRead under fsysDVDReadCallback's reads). One thread reads
++ * them in the order asked; the result goes to the game as before (its renderer told, the file info set, the callback
++ * posted) from the game's interrupt queue, and until then the read's block says busy (DVDGetCommandBlockStatus). A
++ * synchronous read waits for those asked before it. COLO_DVD_ASYNC=0: read at the call, as before. */
++typedef struct DvdJob { gptr fi, addr, cb; s32 len, offset; struct DvdJob* next; } DvdJob;
++static pthread_mutex_t aq_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t aq_cv = PTHREAD_COND_INITIALIZER;
++static DvdJob *aq_head, *aq_tail, *aq_cur;
++static gptr aq_pend[64];   /* the blocks of the reads asked for and not yet given to the game (aq_finish) */
++static int aq_on = -1;
++static pthread_t aq_thread;
++static void aq_finish(void* p)
++{
++    DvdJob* j = p;
++    colo_gx_invalidate(j->addr, (u32)j->len);
++    wr32(j->fi + 0x0C, 0); wr32(j->fi + 0x10, (u32)j->offset); wr32(j->fi + 0x14, (u32)j->len);
++    wr32(j->fi + 0x18, j->addr); wr32(j->fi + 0x20, (u32)j->len);
++    pthread_mutex_lock(&aq_lock);
++    for (int i = 0; i < 64; i++) if (aq_pend[i] == j->fi) { aq_pend[i] = 0; break; }
++    pthread_mutex_unlock(&aq_lock);
++    post_cb(j->cb, j->len, j->fi);
++    free(j);
++}
++void colo_horizon_set_core(int core);
++static void* aq_main(void* arg)
++{
++    (void)arg;
++    colo_horizon_set_core(2);   /* (mostly waiting on the file service) */
++    pthread_mutex_lock(&aq_lock);
++    for (;;) {
++        while (!aq_head) pthread_cond_wait(&aq_cv, &aq_lock);
++        DvdJob* j = aq_head; aq_head = j->next; if (!aq_head) aq_tail = NULL;
++        aq_cur = j;
++        pthread_mutex_unlock(&aq_lock);
++        if (j->len > 0) colo_disc_read(G(j->addr), (u64)rd32(j->fi + 0x30) + (u32)j->offset, (u64)j->len);
++        pthread_mutex_lock(&aq_lock);
++        aq_cur = NULL;
++        pthread_cond_broadcast(&aq_cv);   /* (aq_drain) */
++        colo_defer(aq_finish, j);
++    }
++    return NULL;
++}
++static int aq_enabled(void)
++{
++    if (aq_on < 0) {
++        const char* e = getenv("COLO_DVD_ASYNC");
++        aq_on = !(e && !strcmp(e, "0")) && !colo_det;
++        if (aq_on && pthread_create(&aq_thread, NULL, aq_main, NULL)) aq_on = 0;
++        if (aq_on) colo_log("dvd: asynchronous reads on their own thread\n");
++    }
++    return aq_on;
++}
++/* a block with a read asked for and not yet given to the game */
++static int aq_pending(gptr block)
++{
++    int busy = 0;
++    pthread_mutex_lock(&aq_lock);
++    for (int i = 0; i < 64 && !busy; i++) busy = aq_pend[i] == block;
++    pthread_mutex_unlock(&aq_lock);
++    return busy;
++}
++/* the reads asked for so far are read (their results may still be on their way to the game) */
++static void aq_drain(void)
++{
++    if (aq_on != 1) return;
++    pthread_mutex_lock(&aq_lock);
++    while (aq_head || aq_cur) pthread_cond_wait(&aq_cv, &aq_lock);
++    pthread_mutex_unlock(&aq_lock);
++}
++#endif
++
+ int DVDReadAsyncPrio(gptr fi, gptr addr, s32 len, s32 offset, gptr cb, s32 prio)
+ {
+     (void)prio;
+     wr32(fi + 0x38, cb); wr32(fi + 0x28, cb);
++#ifdef __SWITCH__
++    if (aq_enabled()) {
++        const u32 flen = rd32(fi + 0x34);
++        if (len < 0 || (u32)offset + (u32)len > flen) {
++            static int n; if (n++ < 20) colo_log("DVDRead: %d bytes at %d past the end of a file of %u bytes (disc offset %u)\n", len, offset, flen, rd32(fi + 0x30));
++        }
++        if ((u32)offset >= flen) len = 0;
++        else if ((u32)(offset + len) > flen) len = (s32)(flen - offset);
++        pthread_mutex_lock(&aq_lock);
++        int slot = -1;
++        for (int i = 0; i < 64; i++) {
++            if (aq_pend[i] == fi) { slot = -2; break; }   /* (this block's last read not given yet: read at the call) */
++            if (!aq_pend[i] && slot == -1) slot = i;
++        }
++        if (slot >= 0) {
++            DvdJob* j = malloc(sizeof *j);
++            *j = (DvdJob){fi, addr, cb, len, offset, NULL};
++            aq_pend[slot] = fi;
++            wr32(fi + 0x0C, 1);   /* busy */
++            if (aq_tail) aq_tail->next = j; else aq_head = j;
++            aq_tail = j;
++            pthread_cond_broadcast(&aq_cv);
++            pthread_mutex_unlock(&aq_lock);
++            return 1;
++        }
++        pthread_mutex_unlock(&aq_lock);
++        aq_drain();
++    }
++#endif
+     s32 n = do_read(fi, addr, len, offset);
+     post_cb(cb, n, fi);
+     return 1;
+@@ -400,8 +510,13 @@
+     post_cb(cb, len, block);
+     return 1;
+ }
++#ifdef __SWITCH__
++s32 DVDGetCommandBlockStatus(gptr block) { colo_poll(); return aq_on == 1 && aq_pending(block); }
++s32 DVDGetFileInfoStatus(gptr fi) { colo_poll(); return aq_on == 1 && aq_pending(fi); }
++#else
+ s32 DVDGetCommandBlockStatus(gptr block) { (void)block; colo_poll(); return 0; }
+ s32 DVDGetFileInfoStatus(gptr fi) { (void)fi; colo_poll(); return 0; }
++#endif
+ s32 DVDGetDriveStatus(void) { colo_poll(); return 0; }
+ int DVDCancel(gptr block) { (void)block; return 0; }
+ int DVDCancelAsync(gptr block, gptr cb) { post_cb(cb, 0, block); return 1; }

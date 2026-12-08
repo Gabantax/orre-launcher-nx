@@ -1,0 +1,130 @@
+# The overlays (the game's status and board panels, the mod layer, the GBA screen, menus) in the queued present (patch 58a): they run on the GL thread while the drawing thread goes on with the next frame, and drawOverlayPanel's flushBatch drew that thread's half-made batch from the GL thread (a data abort in nvc0_draw_vbo, Phenac, 2026-12-05). There they leave the drawing thread's batch and GL state cache alone (presentPrepare flushed the frame) and keep texture unit 0 free of the game's sampler. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -420,6 +420,13 @@
+ void presentDraw(const PresentJob& j);
+ // presents queued by the drawing thread, and those the GL thread has swapped (gx_render.cpp)
+ extern std::atomic<uint32_t> g_presentsQueued, g_presentsShown;
++// The overlays drawn in the queued present (gx_platform.cpp), on the GL thread while the drawing thread goes on with
++// the next frame: its batch and its GL state cache are that thread's, so they leave both alone (presentPrepare flushed
++// the frame's batch) and only keep texture unit 0 free of the game's sampler for their own textures
++// (presentJobSamplerOff / On). Read and set on the GL thread only.
++extern bool g_presentJob;
++int presentJobSamplerOff();
++void presentJobSamplerOn(int sampler);
+ #endif
+ // A GL program from GLSL 330 sources (vertex, fragment), its output o_color.
+ unsigned compileInternalProgram(const char* vs, const char* fs);
+diff --git a/ext/sms_gx/src/gx_mod_layer.cpp b/ext/sms_gx/src/gx_mod_layer.cpp
+--- a/ext/sms_gx/src/gx_mod_layer.cpp
++++ b/ext/sms_gx/src/gx_mod_layer.cpp
+@@ -267,10 +267,18 @@
+         s_newFrame = false;
+     }
+     if (s_drawn.batches.empty() || s_drawn.vertices.empty() || winW <= 0 || winH <= 0 || r.w <= 0 || r.h <= 0) return;
+-    flushBatch();
+-    glcInvalidate();
++#ifdef __SWITCH__
++    if (!g_presentJob)   // (in the queued present the batch and the state cache are the drawing thread's: g_presentJob)
++#endif
++    {
++        flushBatch();
++        glcInvalidate();
++    }
+     SavedState saved;
+     saved.save();
++#ifdef __SWITCH__
++    const int sampler0 = presentJobSamplerOff();   // (save() left texture unit 0 active)
++#endif
+     if (!s_prog) initGl();
+ 
+     // canvas units → window pixels (from the top left)
+@@ -323,6 +331,10 @@
+         glBindTexture(GL_TEXTURE_2D, b.image ? textureFor(b.image) : s_white);
+         glDrawArrays(GL_TRIANGLES, GLint(b.first), GLsizei(b.count));
+     }
++#ifdef __SWITCH__
++    presentJobSamplerOn(sampler0);
++    if (g_presentJob) { saved.restore(); return; }
++#endif
+     saved.restore();
+     glcInvalidate();
+ }
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -1756,6 +1756,7 @@
+             const int fw = w, fh = h;
+             glt::post([=] {
+                 gx::presentDraw(job);
++                gx::g_presentJob = true;   // (the overlays: gx_internal.h)
+                 modLayerRender(fw, fh);
+                 gbaOverlayRender(fw, fh);
+                 gamePanelRender(fw, fh);
+@@ -1766,6 +1767,7 @@
+                 savestateOverlayRender(fw, fh);
+                 autosaveOverlayRender(fw, fh);
+                 extOverlayRender(fw, fh);
++                gx::g_presentJob = false;
+                 captureWindow(s_frame, fw, fh);
+                 COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
+                 SDL_GL_SwapWindow(s_window);
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -4549,6 +4549,17 @@
+ 
+ #ifdef __SWITCH__
+ std::atomic<uint32_t> gx::g_presentsQueued{0}, gx::g_presentsShown{0};
++bool gx::g_presentJob = false;
++int gx::presentJobSamplerOff() {
++    GLint s = 0;
++    if (!g_presentJob) return 0;
++    glGetIntegerv(GL_SAMPLER_BINDING, &s);   // (texture unit 0 is the active one: the callers made it so)
++    if (s) glBindSampler(0, 0);
++    return s;
++}
++void gx::presentJobSamplerOn(int sampler) {
++    if (sampler) glBindSampler(0, GLuint(sampler));
++}
+ // GXPC_PresentXFB's two halves (gx_internal.h PresentJob): the same steps, split where the GL part begins
+ gx::PresentJob gx::presentPrepare(const void* xfb, int winW, int winH) {
+     PresentJob j{};
+@@ -4854,8 +4865,13 @@
+ void gx::drawOverlayPanel(OverlaySlot slot, const uint8_t* rgba, int w, int h, int x, int y, int scale, int winW, int winH) {
+     if (!s_ready || w <= 0 || h <= 0) return;
+     if (!rgba && (!s_overlayTex[slot] || w != s_overlayW[slot] || h != s_overlayH[slot])) return;
+-    flushBatch();
+-    glcInvalidate();
++#ifdef __SWITCH__
++    if (!g_presentJob)   // (in the queued present the batch and the state cache are the drawing thread's: g_presentJob)
++#endif
++    {
++        flushBatch();
++        glcInvalidate();
++    }
+     // glBlitFramebuffer ignores alpha, so draw the panel with source-alpha blending.
+     if (!s_overlayProg) {
+         static const char* vs = R"(#version 330 core
+@@ -4884,6 +4900,9 @@
+     GLint srcRGB = 0, dstRGB = 0, srcAlpha = 0, dstAlpha = 0, eqRGB = 0, eqAlpha = 0;
+     glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+     glActiveTexture(GL_TEXTURE0);
++#ifdef __SWITCH__
++    const int sampler0 = presentJobSamplerOff();
++#endif
+     glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTex);
+     glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
+     glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlign);
+@@ -4946,6 +4965,9 @@
+     glUniform4fv(s_overlayRect, 1, rect);
+     glUniform2fv(s_overlayWindow, 1, window);
+     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++#ifdef __SWITCH__
++    presentJobSamplerOn(sampler0);
++#endif
+     glBindTexture(GL_TEXTURE_2D, GLuint(boundTex));
+     glActiveTexture(GLenum(activeUnit));
+     glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);

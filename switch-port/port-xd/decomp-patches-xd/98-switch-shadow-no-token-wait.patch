@@ -1,0 +1,29 @@
+# Port feature (Switch): a switch for the waits of XD's modelShadowRender for last frame's shadow and model tokens (host/horizon.c colo_xd_shadow_wait). They stay on by default: without them the game rewrites a model's commands before the GX thread has played them (thousands of "unknown FIFO opcode" a run, broken picture, 2026-12-08). COLO_SHADOW_WAIT=0 leaves them out, for tests.
+diff --git a/src/game/pxdvs/GSAPI/GSmodel/shadow.cpp b/src/game/pxdvs/GSAPI/GSmodel/shadow.cpp
+--- a/src/game/pxdvs/GSAPI/GSmodel/shadow.cpp
++++ b/src/game/pxdvs/GSAPI/GSmodel/shadow.cpp
+@@ -428,6 +428,8 @@
+ 
+ extern "C" {
+ void GSgfxTokenWaitForClearAndReset(u16* token);
++/* (port, Switch: host/horizon.c, whether modelShadowRender waits for last frame's shadow and model) */
++extern "C" int colo_xd_shadow_wait(void);
+ void HSD_StateInvalidate(s32 mask);
+ void GSlogWrite(const char* fmt, ...);
+ _GSmodel* GSmodelSearchModelList(void* jobj);
+@@ -652,9 +654,12 @@
+ 
+     for (j = 0; j < 5; j++) {
+     slot = &r[j];
+-        if (slot->model != 0) {
+-            GSgfxTokenWaitForClearAndReset(&slot->unk52);
+-            if (slot->model != 0) {
++        /* (port, Switch: on by default; without the waits the game rewrites a model's commands before the GX thread
++         * has played them, a broken picture (2026-12-08). host/horizon.c colo_xd_shadow_wait: 1 both (default),
++         * 0 none, 2 the shadow's token only, 3 the model's only (COLO_SHADOW_WAIT, tests)) */
++        if (slot->model != 0 && colo_xd_shadow_wait()) {
++            if (colo_xd_shadow_wait() != 3) GSgfxTokenWaitForClearAndReset(&slot->unk52);
++            if (slot->model != 0 && colo_xd_shadow_wait() != 2) {
+                 GSgfxTokenWaitForClearAndReset(&slot->model->token);
+             }
+         }

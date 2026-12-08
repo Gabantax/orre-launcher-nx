@@ -1,0 +1,30 @@
+# The shader screen tells the platform how long each program took (port_prep_program), so that the Switch can set its clocks for compiling or for loading from the cache.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -1124,6 +1124,8 @@
+ 
+ static void primeProgram(GLuint p);   // below
+ extern "C" __attribute__((weak)) void port_boost(int) {}   // the platform's faster CPU clock, if any
++// the platform's hook after each program the shader screen makes: how long it took (the console sets its clocks by it)
++extern "C" __attribute__((weak)) void port_prep_program(double ms) { (void)ms; }
+ static bool s_genericFallback = false;   // SMS_GX_GENERIC_FALLBACK, made ready (gx_shader_generic.inc)
+ // the programs this console prepared (<key cache>.prepared): with the generic fallback, made on the
+ // fly from the driver's cache at their first draw (one a frame, in the background), not all at start
+@@ -1172,6 +1174,7 @@
+         const auto now = std::chrono::steady_clock::now();
+         if (now - lastShown > std::chrono::milliseconds(100)) { prepareScreen(done, todo.size(), fresh); lastShown = now; }
+         if (!s_programs.count(key)) {
++            const auto p0 = std::chrono::steady_clock::now();
+             std::string vs = genVS(key.k), fs = genFS(key.k);
+             ShaderProgram sp;
+             bool ok = false;
+@@ -1192,6 +1195,7 @@
+                 ok = true;
+             });
+             if (ok) { sp.id = -1; s_programs.emplace(key, sp); made++; }
++            port_prep_program(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count());
+         }
+         if (out) fwrite(&key, sizeof key, 1, out);
+         done++;

@@ -1,0 +1,25 @@
+# The Switch's controllers bound by their labels, as a Nintendo player expects (SDL names them by their places on an Xbox controller).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/pad.cpp b/host/pad.cpp
+--- a/host/pad.cpp
++++ b/host/pad.cpp
+@@ -181,10 +181,19 @@
+     "CSTICK_RIGHT = L\n"
+     "HALF_TILT = LCTRL\n"
+     "FAST_FORWARD = TAB\n"
++#ifdef __SWITCH__
++    /* the Switch's controllers by their labels, as a Nintendo player expects (SDL names the buttons by
++     * their places on an Xbox controller: the Switch's A is where an Xbox B is) */
++    "A = PAD_B\n"
++    "B = PAD_A\n"
++    "X = PAD_Y\n"
++    "Y = PAD_X\n"
++#else
+     "A = PAD_A\n"
+     "B = PAD_B\n"
+     "X = PAD_X\n"
+     "Y = PAD_Y\n"
++#endif
+     "Z = PAD_RB\n"
+     "L = PAD_LT\n"
+     "R = PAD_RT\n"

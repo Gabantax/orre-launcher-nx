@@ -1,0 +1,85 @@
+# glGen* without a wait: a name made from the drawing thread waited for the GL thread to run everything queued
+# (textures, samplers, vertex arrays while playing: a stop of the whole pipeline each, XD's field on the console,
+# 2026-11-22). Names the GL thread made beforehand are handed out at once and made again, queued, when they run low.
+# Switch only.
+diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
+--- a/ext/sms_gx/src/gl_loader.cpp
++++ b/ext/sms_gx/src/gl_loader.cpp
+@@ -8,6 +8,10 @@
+ #include "gx_internal.h"
+ #include "gx_glthread.h"
+ #include <type_traits>
++#ifdef __SWITCH__
++#include <atomic>
++#include <mutex>
++#endif
+ 
+ namespace gx { namespace gl {
+ void installTrace();
+@@ -153,6 +157,52 @@
+                   [=](const uint8_t* d) { fn(n, reinterpret_cast<const GLuint*>(d)); });
+ }
+ 
++#ifdef __SWITCH__
++// glGen* without a wait (Switch): a call from the drawing thread used to wait for the GL thread to run everything
++// queued before it, a stop of the whole pipeline (XD's field on the console, 2026-11-22: textures, samplers, vertex
++// arrays made while playing). Names the GL thread made beforehand are handed out at once; it makes more, queued, when
++// the stock runs low. A name made and not yet bound is as good as a new one.
++template <void (**Real)(GLsizei, GLuint*)> struct NameStock {
++    static inline std::mutex m;
++    static inline std::vector<GLuint> names;
++    static inline std::atomic<bool> making{false};
++    static void refill() {
++        if (making.exchange(true)) return;
++        auto fn = *Real;
++        glt::post([fn] {
++            GLuint made[64];
++            fn(64, made);
++            std::lock_guard<std::mutex> l(m);
++            names.insert(names.end(), made, made + 64);
++            making.store(false);
++        });
++    }
++};
++template <void (**Real)(GLsizei, GLuint*)> void genNames(GLsizei n, GLuint* out) {
++    if (glt::onGlThread()) return (*Real)(n, out);
++    using S = NameStock<Real>;
++    {
++        std::lock_guard<std::mutex> l(S::m);
++        if (n > 0 && S::names.size() >= size_t(n)) {
++            for (GLsizei i = 0; i < n; i++) {
++                out[i] = S::names.back();
++                S::names.pop_back();
++            }
++            const bool low = S::names.size() < 32;
++            if (low) {
++                S::m.unlock();   // (refill posts, which may wait for room in the queue)
++                S::refill();
++                S::m.lock();
++            }
++            return;
++        }
++    }
++    auto fn = *Real;
++    glt::sync([&] { fn(n, out); });
++    S::refill();
++}
++#endif
++
+ void pxBindBuffer(GLenum target, GLuint buffer) {
+     if (glt::onGlThread()) return real_glBindBuffer(target, buffer);
+     if (target == GL_PIXEL_PACK_BUFFER) s_packBuffer = buffer;
+@@ -379,6 +429,13 @@
+     gx_glDeleteSamplers = &deleteNames<&real_glDeleteSamplers>;
+     gx_glDeleteRenderbuffers = &deleteNames<&real_glDeleteRenderbuffers>;
+     gx_glDeleteVertexArrays = &deleteNames<&real_glDeleteVertexArrays>;
++#ifdef __SWITCH__
++    gx_glGenTextures = &genNames<&real_glGenTextures>;
++    gx_glGenSamplers = &genNames<&real_glGenSamplers>;
++    gx_glGenBuffers = &genNames<&real_glGenBuffers>;
++    gx_glGenVertexArrays = &genNames<&real_glGenVertexArrays>;
++    gx_glGenFramebuffers = &genNames<&real_glGenFramebuffers>;
++#endif
+     gx_glBindBuffer = &pxBindBuffer;
+     gx_glPixelStorei = &pxPixelStorei;
+     gx_glBufferData = &pxBufferData;

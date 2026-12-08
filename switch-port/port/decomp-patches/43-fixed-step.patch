@@ -1,0 +1,17 @@
+# Port feature: an even step while the port paces the game as the console (colo_fixed_step, host/sdk.c). Where a frame takes three retraces instead of two (Phenac's water in handheld, 37 ms a frame), the measured step went 2, 3, 2 and movement stuttered; the game's own vsyncFlag == 0 case keeps the step at renderEnabled, and so does the port's switch.
+diff --git a/src/game/gs_gfx_range_800D2B90.c b/src/game/gs_gfx_range_800D2B90.c
+index f5c173d..29d2ff8 100644
+--- a/src/game/gs_gfx_range_800D2B90.c
++++ b/src/game/gs_gfx_range_800D2B90.c
+@@ -475,7 +475,10 @@ void GSgfxWaitRetrace(u8 mode) {
+             lbl_8047AA80->frameDelta = lbl_8047AA80->xfbCount - lbl_8047AA80->xfbAddr0;
+         }
+ 
+-        if (lbl_8047AA80->vsyncFlag == 0) {
++        /* (port: also while the port paces the game as the console, colo_fixed_step (host/sdk.c): a frame
++         * that missed its retrace keeps the even step, the game slows a little instead of stepping 2, 3, 2) */
++        extern int colo_fixed_step(void);
++        if (lbl_8047AA80->vsyncFlag == 0 || colo_fixed_step()) {
+             lbl_8047AA80->frameDelta = lbl_8047AA80->renderEnabled;
+         }
+     }

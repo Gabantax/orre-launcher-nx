@@ -1,0 +1,22 @@
+# The TMEM registers (TX_IMAGE1/2: where a texture sits in the GPU's texture memory) keep the batch: nothing in sms_gx
+# reads them (a texture is found by its address, TX_IMAGE3), and Pokemon XD moves one texture around TMEM between draws
+# that differ in nothing else: ~95 batches a frame ended for it in its field (2026-11-22, SMS_GX_MERGE_STATS). Switch only.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -316,6 +316,15 @@
+     default:
+         break;
+     }
++#ifdef __SWITCH__
++    // TX_IMAGE1/2 (of any map): where a texture sits in the GPU's texture memory (TMEM), which nothing here reads (a
++    // texture is found by its address, TX_IMAGE3). Pokemon XD loads one texture into other parts of TMEM from one draw
++    // to the next, and each change ended the batch (2026-11-22, its field: ~95 draws a frame that differ in nothing else)
++    if ((reg >= BP_TX_IMAGE1 && reg < BP_TX_IMAGE3) || (reg >= BP_TX_IMAGE1 + 0x20 && reg < BP_TX_IMAGE3 + 0x20)) {
++        g.bp[reg] = data;
++        return;
++    }
++#endif
+     if (g.bp[reg] != data) {
+         onStateChange();
+         g.bp[reg] = data;

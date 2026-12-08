@@ -1,0 +1,39 @@
+# PSMTXConcat with NEON on the Switch: 3.6% of the game thread's samples in Phenac on the console (0.9 ms a frame at the stock CPU clock, mostly envelope skinning, SetupEnvelopeModelMtx), where the scalar version swaps 24 words one by one. The same products and sums in the same order, unfused; other platforms keep the scalar one.
+diff --git a/host/mtx.c b/host/mtx.c
+--- a/host/mtx.c
++++ b/host/mtx.c
+@@ -16,6 +16,26 @@
+ 
+ void PSMTXIdentity(gptr m) { M34 r = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}; stm(m, r); }
+ void PSMTXCopy(gptr s, gptr d) { if (s != d) memmove(G(d), G(s), 48); }
++#ifdef __SWITCH__
++/* NEON: a row of four at a time, bytes swapped as vectors; the same products and sums in the same order, unfused.
++ * (3.6% of the game thread's samples in Phenac on the console, three quarters of it from SetupEnvelopeModelMtx.) */
++#include <arm_neon.h>
++static inline float32x4_t ldrow(const u8* p) { return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(p))); }
++static inline void strow(u8* p, float32x4_t v) { vst1q_u8(p, vrev32q_u8(vreinterpretq_u8_f32(v))); }
++void PSMTXConcat(gptr a, gptr b, gptr ab)
++{
++    const u8* pa = (const u8*)G(a); const u8* pb = (const u8*)G(b); u8* pr = (u8*)G(ab);
++    const float32x4_t B0 = ldrow(pb), B1 = ldrow(pb + 16), B2 = ldrow(pb + 32);
++    float32x4_t R[3];
++    for (int i = 0; i < 3; i++) {   /* (all read before any is stored: ab may be a or b) */
++        const float32x4_t A = ldrow(pa + 16 * i);
++        float32x4_t r = vaddq_f32(vmulq_n_f32(B0, vgetq_lane_f32(A, 0)), vmulq_n_f32(B1, vgetq_lane_f32(A, 1)));
++        r = vaddq_f32(r, vmulq_n_f32(B2, vgetq_lane_f32(A, 2)));
++        R[i] = vaddq_f32(r, vsetq_lane_f32(vgetq_lane_f32(A, 3), vdupq_n_f32(0.0f), 3));
++    }
++    strow(pr, R[0]); strow(pr + 16, R[1]); strow(pr + 32, R[2]);
++}
++#else
+ void PSMTXConcat(gptr a, gptr b, gptr ab)
+ {
+     M34 A, B, R; ldm(a, A); ldm(b, B);
+@@ -25,6 +45,7 @@
+     }
+     stm(ab, R);
+ }
++#endif
+ void PSMTXTranspose(gptr s, gptr d)
+ {
+     M34 S, R; ldm(s, S);

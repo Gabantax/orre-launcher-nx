@@ -1,0 +1,15 @@
+# Online co-op's sockets (host/mp_socket.cpp) on the Switch: newlib declares htons, ntohs, htonl and ntohl in <arpa/inet.h> only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/mp_socket.cpp b/host/mp_socket.cpp
+--- a/host/mp_socket.cpp
++++ b/host/mp_socket.cpp
+@@ -17,6 +17,9 @@
+ #include <fcntl.h>
+ #include <netdb.h>
+ #include <netinet/in.h>
++#ifdef __SWITCH__
++#include <arpa/inet.h>   /* (htons and the rest: newlib has them only there) */
++#endif
+ #include <sys/select.h>
+ #include <sys/socket.h>
+ #include <unistd.h>

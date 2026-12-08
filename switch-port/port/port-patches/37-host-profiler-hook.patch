@@ -1,0 +1,27 @@
+# COLO_PROFILE=1: the game's thread made known to the sampling profiler (horizon.c, switch/profile_report.py), at its first retrace wait (both games call it; XD never calls Colosseum's frame-rate hook).
+diff --git a/host/vi.c b/host/vi.c
+--- a/host/vi.c
++++ b/host/vi.c
+@@ -279,6 +279,9 @@
+ }
+ void VIWaitForRetrace(void)
+ {
++#ifdef __SWITCH__
++    { static int reg; if (!reg) { reg = 1; extern void colo_profile_game_thread(void); colo_profile_game_thread(); } }
++#endif
+     test_crash();
+     dump_mem();
+     boot_floor_check();
+diff --git a/host/xd/presence.c b/host/xd/presence.c
+--- a/host/xd/presence.c
++++ b/host/xd/presence.c
+@@ -144,6 +144,9 @@
+ extern void __real_GSgfxRender(void);
+ void __wrap_GSgfxRender(void)
+ {
++#ifdef __SWITCH__   /* (XD waits for its retraces elsewhere than VIWaitForRetrace: patch 37's hook there may not come) */
++    { static int reg; if (!reg) { reg = 1; extern void colo_profile_game_thread(void); colo_profile_game_thread(); } }
++#endif
+     { extern void colo_xd_packs_frame(void); colo_xd_packs_frame(); }   /* (host/xd/packs.c) */
+     { extern void colo_randomizer_sync(void); colo_randomizer_sync(); }   /* (host/randomizer.c, after the packs' rows) */
+     { extern void colo_story_edits_frame(void); colo_story_edits_frame(); }   /* (host/storyedits.c: the shops' lists) */

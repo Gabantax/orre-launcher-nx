@@ -1,0 +1,173 @@
+# The Switch's present without waiting: GXPC_Present waited for the GL thread's swap, so each frame ended with the GX
+# thread (and the game, waiting on the GX thread for XD's draw sync tokens) held until the GL thread had done all of
+# the frame: game, GX and GL thread one after the other (XD's field on the console, 2026-11-22, frame trace: 9-25 ms a
+# frame there). Now the renderer's part of the present (presentPrepare: its batch, the XFB) runs on the drawing
+# thread, the GL part (presentDraw, the overlays, the swap) is queued, and one frame may be in flight. Switch only;
+# SMS_GX_ASYNC_PRESENT=0 waits as before.
+# The GL thread's present no longer runs while the drawing thread waits, so pxPixelStorei keeps the drawing thread's
+# unpack values only (the mod layer's uploads in the present set their own on the GL thread).
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -13,6 +13,9 @@
+ #include <string>
+ #include <stddef.h>
+ #include <vector>
++#ifdef __SWITCH__
++#include <atomic>   // (g_presentsQueued)
++#endif
+ 
+ namespace gx {
+ 
+@@ -408,6 +411,16 @@
+ // Where GXPC_PresentXFB last put the game's picture in the window (from its top left).
+ struct PresentRect { int x, y, w, h; };
+ PresentRect lastPresentRect();
++#ifdef __SWITCH__
++// GXPC_PresentXFB in two halves, for a present queued without waiting for it (gx_platform.cpp, SMS_GX_ASYNC_PRESENT):
++// the renderer's part (its batch, the XFB's texture, where it goes) on the thread that draws, the GL part later on the GL
++// thread, which then touches nothing of the renderer's that the drawing thread changes meanwhile
++struct PresentJob { unsigned tex; int w, h, ox, oy, vw, vh, winW, winH; bool ok; };
++PresentJob presentPrepare(const void* xfb, int winW, int winH);
++void presentDraw(const PresentJob& j);
++// presents queued by the drawing thread, and those the GL thread has swapped (gx_render.cpp)
++extern std::atomic<uint32_t> g_presentsQueued, g_presentsShown;
++#endif
+ // A GL program from GLSL 330 sources (vertex, fragment), its output o_color.
+ unsigned compileInternalProgram(const char* vs, const char* fs);
+ // Native mods' drawing (gx_mod_layer.cpp), on the GL thread over the presented
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -4314,6 +4314,50 @@
+ static gx::PresentRect s_presentRect{0, 0, 0, 0};
+ gx::PresentRect gx::lastPresentRect() { return s_presentRect; }
+ 
++#ifdef __SWITCH__
++std::atomic<uint32_t> gx::g_presentsQueued{0}, gx::g_presentsShown{0};
++// GXPC_PresentXFB's two halves (gx_internal.h PresentJob): the same steps, split where the GL part begins
++gx::PresentJob gx::presentPrepare(const void* xfb, int winW, int winH) {
++    PresentJob j{};
++    flushBatch();
++    glcInvalidate();
++    if (!xfb) xfb = s_lastXfb;
++    auto it = s_xfbs.find(xfb);
++    if (it == s_xfbs.end()) return j;
++    const Xfb& x = it->second;
++    float aspect = 4.0f / 3.0f * float(s_efbW) / float(EFB_W);
++    int vw = winW, vh = winH;
++    const float off = float(winW) / (float(winH > 0 ? winH : 1) * aspect);
++    const bool fill = s_post.aspect == 1 || (s_post.aspect == 0 && off > 0.995f && off < 1.005f);
++    if (!fill) {
++        if (float(vw) > float(vh) * aspect) vw = int(float(vh) * aspect + 0.5f);
++        else vh = int(float(vw) / aspect + 0.5f);
++    }
++    const int baseH = int(float(x.h) / s_scale + 0.5f);
++    if (s_post.aspect == 2 && baseH > 0 && vh >= baseH) {
++        vh = vh / baseH * baseH;
++        vw = int(float(vh) * aspect + 0.5f);
++    }
++    const int ox = (winW - vw) / 2, oy = (winH - vh) / 2;
++    s_presentRect = {ox, oy, vw, vh};
++    memset(&s_stats, 0, sizeof(s_stats));
++    j.tex = x.tex; j.w = x.w; j.h = x.h; j.ox = ox; j.oy = oy; j.vw = vw; j.vh = vh; j.winW = winW; j.winH = winH;
++    j.ok = true;
++    return j;
++}
++void gx::presentDraw(const PresentJob& j) {
++    if (!j.ok) return;
++    glDisable(GL_SCISSOR_TEST);
++    glBindFramebuffer(GL_FRAMEBUFFER, g_presentFbo);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glClearColor(0, 0, 0, 1);
++    glClear(GL_COLOR_BUFFER_BIT);
++    postPresent(j.tex, j.w, j.h, j.ox, j.oy, j.vw, j.vh);
++    glViewport(0, 0, j.winW, j.winH);
++    glBindFramebuffer(GL_FRAMEBUFFER, g_presentFbo);
++}
++#endif
++
+ extern "C" {
+ 
+ int GXPC_PresentXFB(const void* xfb, int winW, int winH) {
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -1701,6 +1701,16 @@
+ // The mode to draw for, docked (1) or handheld (0), as the platform has it now (host/horizon.c: the console,
+ // the launcher's choice); -1 when it does not know.
+ extern "C" __attribute__((weak)) int port_display_docked(void) { return -1; }
++// SMS_GX_ASYNC_PRESENT=0: the present waits for the GL thread's swap, as on the other platforms
++static bool asyncPresent() {
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_ASYNC_PRESENT");
++        on = !(e && e[0] == '0');
++    }
++    return on != 0;
++}
++static std::atomic<int> s_presentDone{1};  // the last queued present is on the screen
+ #endif
+ void GXPC_Present(const void* xfb) {
+ #ifdef SMS_GX_HAVE_SDL2
+@@ -1731,6 +1741,39 @@
+         // it can end HDR (then this frame goes to the window as usual).
+         const bool hdrReady = hdrActive() && hdrFramePrepare(w, h);
+         const bool hdr = hdrActive();
++#ifdef __SWITCH__
++        if (asyncPresent() && !hdr) {
++            // The frame goes to the GL thread and this thread goes on with the next one. Waiting for the swap held
++            // this thread, and the game waiting for it, until the GL thread had done all of the frame (XD's field on
++            // the console, 2026-11-22: 9-25 ms a frame in that wait, game, GX and GL thread one after the other). One
++            // frame in flight: the one before must be on the screen before this one is queued.
++            glt::waitFlag(s_presentDone);
++            s_presentDone.store(0, std::memory_order_relaxed);
++            const gx::PresentJob job = gx::presentPrepare(xfb, w, h);
++            const int fw = w, fh = h;
++            glt::post([=] {
++                gx::presentDraw(job);
++                modLayerRender(fw, fh);
++                gbaOverlayRender(fw, fh);
++                gamePanelRender(fw, fh);
++                GXPC_OverlayDraw(fw, fh);
++                cheatMenuRender(fw, fh);
++                warpMenuRender(fw, fh);
++                quitPromptRender(fw, fh);
++                savestateOverlayRender(fw, fh);
++                autosaveOverlayRender(fw, fh);
++                extOverlayRender(fw, fh);
++                captureWindow(s_frame, fw, fh);
++                SDL_GL_SwapWindow(s_window);
++                gx::g_presentsShown.fetch_add(1, std::memory_order_release);
++                glt::signalFlag(s_presentDone);
++            });
++            gx::g_presentsQueued.fetch_add(1, std::memory_order_relaxed);
++            GXPC_EndPresent();
++            sms_gx_pump_events();
++            return;
++        }
++#endif
+         // on the GL thread, after what the frame queued before (the frame's
+         // own work, which is not timed as presenting); this thread waits for
+         // the swap, as it did when it made it
+diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
+--- a/ext/sms_gx/src/gl_loader.cpp
++++ b/ext/sms_gx/src/gl_loader.cpp
+@@ -163,8 +163,17 @@
+ void pxPixelStorei(GLenum pname, GLint param) {
+     // kept on either thread: GL-thread code sets these only while the game's
+     // thread waits for it (presenting)
++#ifdef __SWITCH__
++    // (the Switch presents without waiting, gx_platform.cpp: the GL thread's present, the mod layer's uploads, runs
++    // while the drawing thread goes on, so only the drawing thread keeps the values its uploads are sized by)
++    if (!glt::onGlThread()) {
++        if (pname == GL_UNPACK_ALIGNMENT) s_unpackAlign = param;
++        if (pname == GL_UNPACK_ROW_LENGTH) s_unpackRow = param;
++    }
++#else
+     if (pname == GL_UNPACK_ALIGNMENT) s_unpackAlign = param;
+     if (pname == GL_UNPACK_ROW_LENGTH) s_unpackRow = param;
++#endif
+     if (glt::onGlThread()) return real_glPixelStorei(pname, param);
+     auto fn = real_glPixelStorei;
+     glt::post([=] { fn(pname, param); });

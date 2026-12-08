@@ -1,0 +1,125 @@
+# The DSP's mixing (colo_musyx_mix) on a thread of its own, as the console's DSP works beside its CPU: the game's thread no longer mixes each 5 ms frame itself (9% of its time in Phenac). COLO_AUDIO_ASYNC=0: as before.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/audio.c b/host/audio.c
+--- a/host/audio.c
++++ b/host/audio.c
+@@ -64,10 +64,12 @@
+ 
+ /* the AI interrupt: the game queues its next block and mixes the one after (in its handler) */
+ static void det_ai_next(void);
++static void dsp_wait(void);   /* (below: the DSP thread's mix is done) */
+ static void ai_run(void* p)
+ {
+     (void)p;
+     if (!take(&ai_owed)) return;   /* taken already, while the window was held */
++    dsp_wait();   /* (the game's handler sets the voices for the next frame: the last one is mixed first) */
+     irq_depth++;
+     if (ai_cb) colo_call(ai_cb, 0, 0, 0, 0);
+     irq_depth--;
+@@ -148,6 +150,7 @@
+ static void ai_block(s16* buf, int fade_in)
+ {
+     u32 n = ai_len / 4 < BLOCK_FRAMES ? ai_len / 4 : BLOCK_FRAMES;
++    dsp_wait();
+     memset(buf, 0, BLOCK_FRAMES * 4);
+     if (ai_addr) for (u32 i = 0; i < n * 2; i++) buf[i] = (s16)rd16(ai_addr + i * 2);
+     colo_gba_mix(buf, BLOCK_FRAMES, RATE);   /* a GBA's sound (gba.c) */
+@@ -168,6 +171,60 @@
+ }
+ #endif
+ 
++#ifdef __SWITCH__
++/* The DSP's mixing on a thread of its own (core 2, beside the AI's), as the console's DSP works beside its CPU:
++ * the game mails its command list (DSPSendMailToDSP), goes on, and gets the DSP's interrupt (res_cb) once the
++ * frame is mixed, instead of the port mixing it on the game's thread on the spot (mix_voice and next_sample
++ * were 9% of its time in Phenac). The game touches the voices only in its sound interrupts: before the next of
++ * them runs (ai_fire) the mix is done, and the block is mixed before it plays (ai_block). One mix at a time:
++ * mix_on (below) takes the same lock. COLO_AUDIO_ASYNC=0: mixed on the spot, as before. */
++static pthread_mutex_t dsp_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t dsp_cv = PTHREAD_COND_INITIALIZER;
++static gptr dsp_dest, dsp_res;
++static int dsp_busy;   /* a mix asked for and not done (under dsp_lock) */
++static int dsp_async = -1;
++static pthread_t dsp_thread;
++static gptr res_cb;
++static void* dsp_main(void* arg)
++{
++    (void)arg;
++    colo_horizon_set_core(2);
++    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);
++    const gptr stack = colo_low_alloc(64u << 10);
++    pthread_mutex_lock(&dsp_lock);
++    for (;;) {
++        while (!dsp_busy) pthread_cond_wait(&dsp_cv, &dsp_lock);
++        gptr d = dsp_dest;
++        colo_run_on_stack(stack, 64u << 10, mix_call, &d);   /* (the lock held: mix_on waits) */
++        dsp_busy = 0;
++        pthread_cond_broadcast(&dsp_cv);
++        res_cb = dsp_res;
++        raise_irq(&dsp_owed, &dsp_queued, res_fire);   /* the DSP's interrupt: the frame is mixed */
++    }
++    return NULL;
++}
++static int dsp_async_on(void)
++{
++    if (dsp_async < 0) {
++        const char* e = getenv("COLO_AUDIO_ASYNC");
++        dsp_async = !colo_det && !(e && !strcmp(e, "0"));
++        if (dsp_async && pthread_create(&dsp_thread, NULL, dsp_main, NULL)) dsp_async = 0;
++        if (dsp_async) colo_log("audio: the DSP mixes on its own thread\n");
++    }
++    return dsp_async;
++}
++/* the last mix asked for is done */
++static void dsp_wait(void)
++{
++    if (dsp_async != 1) return;
++    pthread_mutex_lock(&dsp_lock);
++    while (dsp_busy) pthread_cond_wait(&dsp_cv, &dsp_lock);
++    pthread_mutex_unlock(&dsp_lock);
++}
++#else
++static void dsp_wait(void) {}
++#endif
++
+ /* While the game's thread waits for its renderer (a shader compiled, a texture uploaded: os.c's
+  * colo_game_waiting) no game code runs, and the DSP's part of the sound is the port's own mixer
+  * (port_src/musyx_dsp.c): it mixes the next block from the voices as the game last set them, as the
+@@ -188,7 +245,9 @@
+         return 0;
+     }
+     struct Mix { gptr dest; } m = { dest };
++    pthread_mutex_lock(&dsp_lock);   /* (not beside the DSP thread's mix) */
+     colo_run_on_stack(stack, 64u << 10, mix_call, &m);
++    pthread_mutex_unlock(&dsp_lock);
+     __atomic_store_n(&colo_audio_mixing, 0, __ATOMIC_SEQ_CST);
+     for (u32 i = 0; i < BLOCK_FRAMES * 2; i++) out[i] = (s16)rd16(dest + i * 2);
+     return 1;
+@@ -397,7 +456,9 @@
+ extern gptr salAiGetDest(void);
+ 
+ static void task_cb(void* p) { gptr cb = (gptr)(uintptr_t)p; if (cb) colo_call(cb, task, 0, 0, 0); }
++#ifndef __SWITCH__
+ static gptr res_cb;
++#endif
+ static void res_run(void* p)
+ {
+     (void)p;
+@@ -434,6 +495,17 @@
+     if ((m >> 16) == 0xBABE) { want_list = 1; return; }
+     if (!want_list || !task) return;
+     want_list = 0;
++#ifdef __SWITCH__
++    if (dsp_async_on()) {
++        const gptr dest = salAiGetDest();
++        pthread_mutex_lock(&dsp_lock);
++        while (dsp_busy) pthread_cond_wait(&dsp_cv, &dsp_lock);
++        dsp_dest = dest; dsp_res = rd32(task + 0x2C); dsp_busy = 1;   /* res_cb, raised by the DSP thread */
++        pthread_cond_broadcast(&dsp_cv);
++        pthread_mutex_unlock(&dsp_lock);
++        return;
++    }
++#endif
+     colo_musyx_mix(salAiGetDest());
+     res_cb = rd32(task + 0x2C);
+     raise_irq(&dsp_owed, &dsp_queued, res_fire);

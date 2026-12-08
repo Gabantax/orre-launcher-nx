@@ -1,0 +1,141 @@
+# Patch 57's merged batches take texture matrices too: a load of a texture matrix that a type 0 texgen of the batch
+# reads closes the batch's open part, as a load of its position matrix does, instead of ending the batch. The part's
+# texgen matrices are copied into its slot (TexMtxBlock, binding 3: 32 slots of 8 texgens x 3 rows), and the vertex
+# shader reads them from there when it draws from a slot (pm >= 64). Pokemon XD's field reloads both for ~65 draws a
+# frame (2026-11-22). The vertex shader changes: the first start compiles every program again. Switch only.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -2875,9 +2875,15 @@
+ enum { kMtxSlots = 64, kMtxSlotFloats = 24 };   // a slot: 3 position rows, then 3 normal rows, as vec4s
+ static float s_mtxSlots[kMtxSlots * kMtxSlotFloats];
+ static int s_nslots = 0;
++// Texture matrices too (patch 58e): a slot of the first kTexSlots also holds the 3 rows of each type 0 texgen's matrix
++// (TexMtxBlock, binding 3, 8 texgens a slot), so a part can end at a load of a texture matrix its texgens read, as at
++// one of its position matrix. Pokemon XD's field reloads both for many small parts (2026-11-22: ~65 draws a frame).
++enum { kTexSlots = 32, kTexSlotFloats = 8 * 3 * 4 };
++static float s_texSlots[kTexSlots * kTexSlotFloats];
++static bool s_texSlotsUsed = false;   // a slot of this batch holds texture matrices
+ static uint32_t s_openVtx0 = 0;   // the stream's vertices before the open (live-matrix) part
+ static int s_mergeOn = -1;
+-static void resetMergeState() { s_nslots = 0; s_openVtx0 = 0; }
++static void resetMergeState() { s_nslots = 0; s_openVtx0 = 0; s_texSlotsUsed = false; }
+ static bool mergeAllowed() {
+     if (s_mergeOn < 0) { const char* e = getenv("SMS_GX_MERGE_MTX"); s_mergeOn = !(e && !strcmp(e, "0")); }
+     return s_mergeOn && batchHasVertices() && s_bclass == PRIM_TRIS && !(s_bfmt & VF_MTX) && !traceFile() &&
+@@ -2907,6 +2913,23 @@
+     if (!openIdx) return true;   // (nothing drawn with it yet)
+     if (!(openVerts & 3) && openIdx == openVerts / 4 * 6) return false;   // a quad list
+     if (s_nslots >= kMtxSlots) return false;
++    {   // the type 0 texgens' matrices as they are now (the vertex shader takes them from the slot too)
++        const uint32_t ntg = g.xfReg[XFR_NUMTEXGENS] & 15, matA = g.xfReg[XFR_MATIDX_A], matB = g.xfReg[XFR_MATIDX_B];
++        bool any = false;
++        for (uint32_t i = 0; i < ntg && i < 8; i++) any |= ((g.xfReg[XFR_TEXGEN + i] >> 4) & 7) == 0;
++        if (any) {
++            if (s_nslots >= kTexSlots) return false;
++            float* t = &s_texSlots[s_nslots * kTexSlotFloats];
++            for (uint32_t i = 0; i < ntg && i < 8; i++) {
++                if (((g.xfReg[XFR_TEXGEN + i] >> 4) & 7) != 0) continue;
++                const uint32_t tm = i < 4 ? (matA >> (6 + 6 * i)) & 63 : (matB >> (6 * (i - 4))) & 63;
++                const uint32_t words = tm * 4 + 12 <= 256 ? 12 : 256 - tm * 4;   // (rows past the area: as the shader reads them, 0)
++                memset(t + i * 12, 0, 12 * 4);
++                memcpy(t + i * 12, &g.xfMem[tm * 4], words * 4);
++            }
++            s_texSlotsUsed = true;
++        }
++    }
+     float* d = &s_mtxSlots[s_nslots * kMtxSlotFloats];
+     memcpy(d, &g.xfMem[pm * 4], 12 * 4);
+     for (int r = 0; r < 3; r++) {
+@@ -2928,7 +2951,7 @@
+     uint32_t row;
+     if (addr < 256) {
+         row = addr / 4;
+-        if (texgenReads(row, row + 1)) return false;
++        if (texgenReads(row, row + 1)) return closeOpenPart(pm);   // (58e: its texture matrix goes into the slot)
+     } else if (addr >= 0x400 && addr < 0x400 + 64 * 3) {
+         row = (addr - 0x400) / 3;
+     } else {
+@@ -3026,7 +3049,7 @@
+     static size_t s_matOffset = 0, s_matBytes = 0;
+     static bool s_matValid = false;
+     const size_t matBytes = shaderGenericBlock(sp, matBlock);
+-    StreamPiece pc[5];
++    StreamPiece pc[6];
+     int np = 0;
+     size_t worst = sizeof(xfBlock) + sizeof(matBlock) + 2 * size_t(s_uboAlign) + s_bdata.size + s_bstride + s_bidx.size * 4 + 4;
+ #ifdef __SWITCH__
+@@ -3036,6 +3059,9 @@
+     static bool mtxBound = false;
+     const bool mtxWrite = s_nslots || !mtxBound;
+     if (mtxWrite) worst += sizeof(s_mtxSlots) + size_t(s_uboAlign);
++    static bool texBound = false;   // (58e: binding 3, the slots' texture matrices)
++    const bool texWrite = s_texSlotsUsed || !texBound;
++    if (texWrite) worst += sizeof(s_texSlots) + size_t(s_uboAlign);
+ #endif
+     // Starting a new lap of the stream overwrites older data, possibly the
+     // block still bound: write it again with this batch.
+@@ -3062,6 +3088,12 @@
+         mtxPiece = np;
+         pc[np++] = {s_mtxSlots, sizeof(s_mtxSlots), size_t(s_uboAlign), 0};
+     }
++    int texPiece = -1;
++    if (texWrite) {
++        texBound = true;
++        texPiece = np;
++        pc[np++] = {s_texSlots, sizeof(s_texSlots), size_t(s_uboAlign), 0};
++    }
+ #endif
+     const bool streamed = s_bidx.size != 0;
+     if (streamed) {
+@@ -3085,6 +3117,10 @@
+         glBindBufferRange(GL_UNIFORM_BUFFER, 2, s_stream.buf, GLintptr(pc[mtxPiece].at), sizeof(s_mtxSlots));
+         g_glc.uniformBuffer = s_stream.buf;
+     }
++    if (texPiece >= 0) {
++        glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_stream.buf, GLintptr(pc[texPiece].at), sizeof(s_texSlots));
++        g_glc.uniformBuffer = s_stream.buf;
++    }
+ #endif
+     const size_t vOff = streamed ? pc[np - 2].at : 0, iOff = streamed ? pc[np - 1].at : 0;
+     const GLint streamBase = GLint(vOff / s_bstride);
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -119,6 +119,7 @@
+ #ifdef __SWITCH__
+ // matrix copies of a batch's earlier parts (gx_render.cpp mergeMatrixWrite): position rows, then normal rows
+ R"(layout(std140) uniform MtxBlock { vec4 mx[384]; };
++layout(std140) uniform TexMtxBlock { vec4 tx[768]; };
+ )"
+ #endif
+ R"(uniform vec4 u_proj[2];
+@@ -288,9 +289,19 @@
+         const char* mi[8] = {"(a_mtx.x >> 8) & 255u", "(a_mtx.x >> 16) & 255u", "a_mtx.x >> 24", "a_mtx.y & 255u",
+                               "(a_mtx.y >> 8) & 255u", "(a_mtx.y >> 16) & 255u", "a_mtx.y >> 24", "a_mtx.z & 255u"};
+         if (type == 0) {
++#ifdef __SWITCH__
++            // (58e) a part of a merged batch (pm >= 64) takes the matrix from its slot (gx_render.cpp closeOpenPart)
++            snprintf(buf, sizeof buf,
++                     "  { vec4 sv = %s; vec4 m0, m1, m2;\n"
++                     "    if (pm < 64) { int tm = int(%s) * 4; m0 = R4(tm); m1 = R4(tm + 4); m2 = R4(tm + 8); }\n"
++                     "    else { int tb = (pm - 64) * 24 + %u; m0 = tx[tb]; m1 = tx[tb + 1]; m2 = tx[tb + 2]; }\n"
++                     "    vec3 t = vec3(dot(m0, sv), dot(m1, sv), %s);\n",
++                     src.c_str(), mi[i], i * 3, proj ? "dot(m2, sv)" : "1.0");
++#else
+             snprintf(buf, sizeof buf,
+                      "  { vec4 sv = %s; int tm = int(%s) * 4; vec3 t = vec3(dot(R4(tm), sv), dot(R4(tm + 4), sv), %s);\n",
+                      src.c_str(), mi[i], proj ? "dot(R4(tm + 8), sv)" : "1.0");
++#endif
+             s += buf;
+         } else if (type == 1) {
+             // emboss: offset of the source coordinate (approximated as the source itself)
+@@ -643,6 +654,8 @@
+ #ifdef __SWITCH__
+     GLuint mblk = glGetUniformBlockIndex(p, "MtxBlock");   // (gx_render.cpp mergeMatrixWrite: binding 2)
+     if (mblk != GL_INVALID_INDEX) glUniformBlockBinding(p, mblk, 2);
++    GLuint tblk = glGetUniformBlockIndex(p, "TexMtxBlock");   // (58e: binding 3)
++    if (tblk != GL_INVALID_INDEX) glUniformBlockBinding(p, tblk, 3);
+ #endif
+     GLint units[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+     GLint loc = glGetUniformLocation(p, "u_tex");

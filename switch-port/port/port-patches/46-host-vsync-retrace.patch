@@ -1,0 +1,17 @@
+# A test for the Switch (COLO_VSYNC_TICK=1, off by default): the game's retrace follows the display's field (host/horizon.c colo_horizon_vsync_tick) instead of the 59.94 Hz timer, which drifts through the display's 60 Hz every ~17 s; how many retraces a frame takes depends on where in the field it starts (Citron: 30 or 60 fps by the offset alone). Fast forward and COLO_SPEED keep the timer. Switch only.
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -988,6 +988,12 @@
+         next.tv_nsec += p; while (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
+ #ifdef __SWITCH__
+         colo_horizon_poll();
++        /* at the console's speed the retrace follows the display's field instead of this timer (horizon.c) */
++        if (tenths == 10 && speed == 1.0 && colo_horizon_vsync_tick()) {
++            clock_gettime(CLOCK_MONOTONIC, &next);
++            colo_retrace_tick();
++            continue;
++        }
+ #endif
+ #if defined(_WIN32) || defined(__APPLE__) || defined(__SWITCH__)
+         colo_sleep_until(&next);

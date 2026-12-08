@@ -1,0 +1,71 @@
+# Smaller GPU buffers for a console with 4 GiB shared (SMS_GX_STREAM_MB, SMS_GX_ARENA_MB), and SMS_GX_STREAM_SUBDATA=1 for drivers whose mapped writes go missing.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -193,6 +193,11 @@
+     size_t bytes, align;
+     size_t at;  // out: offset written at, a multiple of align
+ };
++static bool subData() {
++    static int on = -1;
++    if (on < 0) on = getenv("SMS_GX_STREAM_SUBDATA") && atoi(getenv("SMS_GX_STREAM_SUBDATA")) ? 1 : 0;
++    return on != 0;
++}
+ struct StreamBuffer {
+     enum { kSegments = 4 };
+     GLuint buf = 0;
+@@ -211,7 +216,7 @@
+         glGenBuffers(1, &buf);
+         glcBindArrayBuffer(buf);
+         const char* e = getenv("SMS_GX_PERSISTENT_MAP");
+-        if (glBufferStorage && !(e && e[0] == '0')) {
++        if (glBufferStorage && !(e && e[0] == '0') && !subData()) {
+             const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+             glBufferStorage(GL_ARRAY_BUFFER, GLsizeiptr(total), nullptr, flags);
+             persistent = static_cast<uint8_t*>(glMapBufferRange(GL_ARRAY_BUFFER, 0, GLsizeiptr(total), flags));
+@@ -230,6 +235,7 @@
+             return;
+         }
+         glcBindArrayBuffer(buf);
++        if (subData()) { glBufferSubData(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(n), data); return; }
+         glt::postData(data, n, [at, n](const uint8_t* d) {
+             void* dst = glMapBufferRange(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(n),
+                                          GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+@@ -288,6 +294,10 @@
+             return;
+         }
+         glcBindArrayBuffer(buf);
++        if (subData()) {  // SMS_GX_STREAM_SUBDATA=1: no maps at all (drivers whose mapped writes go missing)
++            for (int i = 0; i < n; i++) glBufferSubData(GL_ARRAY_BUFFER, GLintptr(pc[i].at), GLsizeiptr(pc[i].bytes), pc[i].data);
++            return;
++        }
+         if (glt::active()) {  // the GL thread maps and writes a copy of the pieces
+             static std::vector<uint8_t> block;
+             block.resize(end - first);
+@@ -313,7 +323,14 @@
+     }
+ };
+ static StreamBuffer s_stream;
+-static const size_t kArenaBytes = size_t(64) << 20;  // the display-list arena after the ring
++// the display-list arena after the ring, and the ring: SMS_GX_ARENA_MB and SMS_GX_STREAM_MB (64 and 128 MB;
++// a frame draws far less, so a console with little memory, the Switch, sets them lower)
++static size_t envMB(const char* name, size_t dflt) {
++    const char* e = getenv(name);
++    long v = e ? atol(e) : 0;
++    return (v >= 8 && v <= 512 ? size_t(v) : dflt) << 20;
++}
++static size_t kArenaBytes = size_t(64) << 20;
+ static GLint s_uboAlign = 256;
+ 
+ // One VAO per packed vertex format: attribute pointers into the vertex stream
+@@ -1474,7 +1491,8 @@
+     glcInvalidate();
+     glGenVertexArrays(1, &s_vao);
+     glcBindVertexArray(s_vao);
+-    s_stream.init(128u << 20, kArenaBytes);
++    kArenaBytes = envMB("SMS_GX_ARENA_MB", 64);
++    s_stream.init(envMB("SMS_GX_STREAM_MB", 128), kArenaBytes);
+     // Values of the attributes a packed format leaves out (see vaoForFormat):
+     // the same defaults the loader used to write into every vertex.
+     glVertexAttrib4f(1, 0.0f, 0.0f, 1.0f, 1.0f);  // normal

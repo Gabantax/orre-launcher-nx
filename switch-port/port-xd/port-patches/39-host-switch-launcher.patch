@@ -1,0 +1,33 @@
+# The launcher on the console (host/launcher.c, made from the launcher's own files by switch-port/launcher/gen.js): it opens before the game, and the variables it writes (launcher.env) are read before settings.txt.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -438,8 +438,12 @@
+  * resolution docked (1080p output), 1x handheld (720p), OpenGL (Mesa), HD texture packs from the SD card. */
+ static void switch_settings(void)
+ {
+-    FILE* f = fopen(COLO_SWITCH_DIR "/settings.txt", "r");
+-    if (f) {
++    /* the launcher's choices first (launcher.c writes them at Play, as the launcher sets them on a PC), then
++     * settings.txt: a line there wins */
++    static const char* const files[] = {COLO_SWITCH_DIR "/launcher.env", COLO_SWITCH_DIR "/settings.txt"};
++    for (int i = 0; i < 2; i++) {
++        FILE* f = fopen(files[i], "r");
++        if (!f) continue;
+         char l[512];
+         while (fgets(l, sizeof l, f)) {
+             char* e = strchr(l, '=');
+@@ -496,8 +500,11 @@
+         freopen(COLO_SWITCH_DIR "/colosseum.log", "w", stderr);
+     }
+     setvbuf(stderr, NULL, _IOLBF, 0);
+-    switch_settings();
+     colo_horizon_init();   /* the window, MEM1 and the game's code: before anything calls them */
++    /* the launcher (launcher.c): Play, or back to the Homebrew Menu. After the game's memory is placed: the
++     * launcher's drawing leaves heap memory the GPU has used, which cannot become the game's code memory */
++    if (!colo_switch_launcher()) return 0;
++    switch_settings();
+ #endif
+ #ifdef __APPLE__
+     colo_macos_load_game();   /* the game's code and data (macos.c): before anything calls them */

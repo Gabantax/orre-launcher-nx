@@ -1,0 +1,55 @@
+# SMS_GX_GPU_TIMES=1 (Switch): the GPU's time per batch and EFB copy, from GL timestamps (gx_gputime.cpp), so a run on the console shows whether the GPU or the CPU holds a frame back and which draws cost the GPU most. Off by default; nothing changes off the Switch.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -87,6 +87,8 @@
+     target_compile_options(sms_gx PRIVATE -fsigned-char)
+     # the GX thread (SMS_GX_THREAD=1): the game's GX calls queued for a thread of their own
+     target_sources(sms_gx PRIVATE src/gx_gxthread.cpp)
++    # SMS_GX_GPU_TIMES=1: the GPU's time per batch, from GL timestamps
++    target_sources(sms_gx PRIVATE src/gx_gputime.cpp)
+ endif()
+ # The SDK functions here that compute in floats round every operation as the
+ # DOL's objects do, which MWCC built without contraction: no host compiler may
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -2832,6 +2832,12 @@
+     s_barenaVerts = s_barenaIdx = 0;
+ }
+ 
++#ifdef __SWITCH__
++// SMS_GX_GPU_TIMES=1: the GPU's time per batch and copy (gx_gputime.cpp)
++void gputimeBatch(unsigned prog, uint32_t indices, bool blend, int stages, int textures, int texW, int texH, int texFmt);
++void gputimeCopy(bool display);
++#endif
++
+ static void drawBatch() {
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+@@ -3011,6 +3017,14 @@
+         }
+     }
+     s_stats.draws++;
++#ifdef __SWITCH__
++    {
++        const int m0 = used ? __builtin_ctz(used) : -1;
++        const int fmt = m0 < 0 ? -1 : int((g.bp[(m0 < 4 ? BP_TX_IMAGE0 : BP_TX_IMAGE0 + 0x20) + (m0 & 3)] >> 20) & 15);
++        gputimeBatch(sp->prog, uint32_t(s_bidx.size + s_barenaIdx), (g.bp[BP_CMODE0] & 1) != 0, int(nst),
++                     __builtin_popcount(used), m0 >= 0 ? int(texW[m0]) : 0, m0 >= 0 ? int(texH[m0]) : 0, fmt);
++    }
++#endif
+     s_flushes++;
+     s_drawGen++;
+     if (s_pixActive && s_bclass == PRIM_TRIS) s_pixTris += uint32_t((s_bidx.size + s_barenaIdx) / 3);
+@@ -3853,6 +3867,9 @@
+     const void* dest = g.copyDest;
+     bool disp = (ctrl >> 14) & 1;
+     copyEfb(ctrl);
++#ifdef __SWITCH__
++    gputimeCopy(disp);
++#endif
+     if (disp) pixMetricFrameShown();
+     // presenting (the hook) is timed apart from sms_gx: GXPC_GetTimes
+     if (disp) {

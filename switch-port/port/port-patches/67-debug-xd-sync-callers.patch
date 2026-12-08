@@ -1,0 +1,59 @@
+# DEBUG, removable (named 67 to apply after 65, which changes the same file): COLO_SYNC_CALLERS=1 logs every 10 s which XD game code waited in GXReadDrawSync (game addresses for build/link/game.elf) and how many ms per second; to find what holds the reflection room's frame. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/xd/gxfifo.c b/host/xd/gxfifo.c
+--- a/host/xd/gxfifo.c
++++ b/host/xd/gxfifo.c
+@@ -314,9 +314,53 @@
+ }
+ 
+ extern u16 GXReadDrawSync(void);
++#ifdef __SWITCH__
++#include <time.h>
++extern u64 colo_game_lo, colo_game_hi;
++extern const u64 colo_game_link_base;
++/* DEBUG (59c, removable): COLO_SYNC_CALLERS=1 logs every 10 s which game code waited in GXReadDrawSync, and how long */
++static void dbg_sync_caller(const u64* fp, double ms)
++{
++    static int on = -1;
++    if (on < 0) on = getenv("COLO_SYNC_CALLERS") != NULL;
++    if (!on) return;
++    static struct { u64 at; double ms; u32 n; } c[16];
++    static double t_last;
++    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
++    const double now = ts.tv_sec + ts.tv_nsec / 1e9;
++    /* the game's frame records (it keeps x29): fp[0] the caller's record, fp[1] the return address; two levels up
++     * from _tokenIsCleared, the code that waits */
++    u64 at = 0;
++    for (int lv = 0; lv < 3 && fp && !((u64)fp & 7); lv++) {
++        const u64 ra = fp[1];
++        if (ra < colo_game_lo || ra >= colo_game_hi) break;
++        if (lv) at = at << 32 | (u32)(ra - (colo_base - colo_game_link_base));
++        fp = (const u64*)fp[0];
++    }
++    for (int i = 0; i < 16; i++) {
++        if (c[i].at == at || !c[i].n) { c[i].at = at; c[i].ms += ms; c[i].n++; break; }
++    }
++    if (!t_last) t_last = now;
++    if (now - t_last >= 10.0) {
++        char line[700]; int k = 0;
++        for (int i = 0; i < 16 && c[i].n; i++)
++            k += snprintf(line + k, sizeof line - k, " %016llx %.1f ms/s (%u)", (unsigned long long)c[i].at, c[i].ms / (now - t_last), c[i].n);
++        colo_log("sync callers:%s\n", line);
++        memset(c, 0, sizeof c);
++        t_last = now;
++    }
++}
++#endif
+ u16 colo_GXReadDrawSync(void)
+ {
++#ifdef __SWITCH__
++    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
++    u16 t = GXReadDrawSync();
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    dbg_sync_caller((const u64*)__builtin_frame_address(0), (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
++#else
+     u16 t = GXReadDrawSync();
++#endif
+     if (dbg) { static u16 last; static u32 n; if (t != last || (++n & 0xFFFFF) == 0) colo_log("GXReadDrawSync = %u%s\n", t, t == last ? " (still)" : ""); last = t; }
+     return t;
+ }

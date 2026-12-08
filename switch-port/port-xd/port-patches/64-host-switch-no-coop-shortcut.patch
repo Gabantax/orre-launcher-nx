@@ -1,0 +1,19 @@
+# No co-op shortcut on the Switch's pause menus: Z (or SELECT) in the field menu opened the Settings screen's Co-op page, and its software-drawn picture took 135-140 ms each time it was drawn again on the console's CPU (XD, 2026-12-05: 35 fps while it was open, the player never meaning to open it). The Switch offers no co-op (launcher/switch.json leaves its tab out), so its badge is not drawn either. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/settingsmenu.c b/host/settingsmenu.c
+--- a/host/settingsmenu.c
++++ b/host/settingsmenu.c
+@@ -506,7 +506,12 @@
+             if (!held && !select_held) draining = 0;
+             return 1;
+         }
+-        if (pause_menu && !colo_online_enabled()) {
++#ifdef __SWITCH__
++        enum { COOP_SHORTCUT = 0 };   /* (no co-op on the Switch: no shortcut to its page, no badge for it) */
++#else
++        enum { COOP_SHORTCUT = 1 };
++#endif
++        if (COOP_SHORTCUT && pause_menu && !colo_online_enabled()) {
+             const int trig = select_held || (held & B_Z) != 0;
+             if (trig && !shortcut_was) {
+                 shortcut_was = 1;

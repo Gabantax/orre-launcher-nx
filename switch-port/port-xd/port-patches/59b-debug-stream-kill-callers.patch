@@ -1,0 +1,15 @@
+# DEBUG, removable (with host/streamdebug.c in both ports' src): wraps MusyX's streamKill to log who kills a stream
+# voice. XD's music restarted or jumped on the console; its log showed "--- Drop Stream Voice!! ---" (sndStream.cpp:
+# MusyX killed the stream's voice, XD starts the song again). The hook logs the voice and the game-code return
+# addresses (resolve with link/game.elf). Switch only (the Switch link).
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -504,6 +504,7 @@
+ if SWITCH:
+     # (host/showcase.c, the Switch's shader-key collector, hooks each game's move animations)
+     WRAP += ',--wrap=fightWazaDoEffectFunc'
++    WRAP += ',--wrap=streamKill,--wrap=hwBreak,--wrap=hwKeyOff,--wrap=adsrStartRelease,--wrap=adsrRelease,--wrap=salActivateVoice'   # DEBUG (59b, host/streamdebug.c): who kills a music stream voice
+     GX_LIBS = [S + '/sms_gx/libsms_gx.a']
+     sys.path.insert(0, P + '/tools')
+     import link_switch

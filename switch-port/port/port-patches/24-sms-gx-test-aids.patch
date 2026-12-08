@@ -1,0 +1,401 @@
+# Test aids for a black or wrong picture on a new driver or emulator, all off unless set: SMS_GX_GL_TRACE, SMS_GX_TEST_LOG, SMS_GX_TEST_CLEAR, SMS_GX_TEST_FLAT, SMS_GX_TEST_NOLIGHT, SMS_GX_TEST_PROGLOG, SMS_GX_NO_CLIP, the GL debug output on the GL thread, a log line when the drawable changes.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
+--- a/ext/sms_gx/src/gl_loader.cpp
++++ b/ext/sms_gx/src/gl_loader.cpp
+@@ -4,11 +4,13 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <vector>
++#include <string>
+ #include "gx_internal.h"
+ #include "gx_glthread.h"
+ #include <type_traits>
+ 
+ namespace gx { namespace gl {
++void installTrace();
+ #define SMS_GX_DEFINE(type, name) type gx_##name = nullptr;
+ SMS_GX_GL_FUNCS(SMS_GX_DEFINE)
+ SMS_GX_GL_OPTIONAL_FUNCS(SMS_GX_DEFINE)
+@@ -84,6 +86,9 @@
+ #undef SMS_GX_WRAP
+     }
+ #endif
++#if !(defined(_WIN32) && !defined(_WIN64))
++    installTrace();   // (the GL thread's proxies, installed later, call through it)
++#endif
+     return ok;
+ }
+ }}  // namespace gx::gl
+@@ -288,6 +293,52 @@
+         fn(mode, cnt, type, ind, GLsizei(n), bv);
+     });
+ }
++
++// SMS_GX_GL_TRACE=dir: every program's shaders written to dir/glprog<n>.<stage> when linked, and
++// each program's first draw logged, on the GL thread right before the driver runs it (an emulator
++// that fails on one shader names it last). Wraps what the GL thread calls (the proxies' real_*).
++namespace trace {
++std::vector<std::string> src;      // shader id -> source
++std::vector<GLenum> type;          // shader id -> stage
++std::vector<std::vector<GLuint>> attached;
++std::vector<bool> drawn;
++GLuint current = 0;
++const char* dir = nullptr;
++PFNGLCREATESHADERPROC createShader; PFNGLSHADERSOURCEPROC shaderSource; PFNGLATTACHSHADERPROC attachShader;
++PFNGLLINKPROGRAMPROC linkProgram; PFNGLUSEPROGRAMPROC useProgram; PFNGLDRAWARRAYSPROC drawArrays;
++PFNGLDRAWELEMENTSPROC drawElements; PFNGLDRAWELEMENTSBASEVERTEXPROC drawElementsBV; PFNGLMULTIDRAWELEMENTSBASEVERTEXPROC multiDraw;
++template <typename V> void fit(V& v, size_t n) { if (v.size() <= n) v.resize(n + 1); }
++void firstDraw() {
++    fit(drawn, current);
++    if (drawn[current]) return;
++    drawn[current] = true;
++    fprintf(stderr, "[gl] first draw with program %u\n", current);
++    fflush(stderr);
++}
++GLuint APIENTRY CreateShader(GLenum t) { GLuint s = createShader(t); fit(type, s); type[s] = t; return s; }
++void APIENTRY ShaderSource(GLuint sh, GLsizei n, const GLchar* const* str, const GLint* len) {
++    std::string all;
++    for (GLsizei i = 0; i < n; i++) all += len && len[i] >= 0 ? std::string(str[i], size_t(len[i])) : std::string(str[i]);
++    fit(src, sh); src[sh] = all;
++    shaderSource(sh, n, str, len);
++}
++void APIENTRY AttachShader(GLuint p, GLuint sh) { fit(attached, p); attached[p].push_back(sh); attachShader(p, sh); }
++void APIENTRY LinkProgram(GLuint p) {
++    fit(attached, p);
++    for (GLuint sh : attached[p]) {
++        fit(type, sh); fit(src, sh);
++        const char* ext = type[sh] == GL_VERTEX_SHADER ? "vs" : type[sh] == GL_FRAGMENT_SHADER ? "fs" : "gs";
++        char path[512]; snprintf(path, sizeof path, "%s/glprog%u.%s", dir, p, ext);
++        if (FILE* f = fopen(path, "w")) { fputs(src[sh].c_str(), f); fclose(f); }
++    }
++    linkProgram(p);
++}
++void APIENTRY UseProgram(GLuint p) { current = p; useProgram(p); }
++void APIENTRY DrawArrays(GLenum m, GLint f, GLsizei c) { firstDraw(); drawArrays(m, f, c); }
++void APIENTRY DrawElements(GLenum m, GLsizei c, GLenum t, const void* i) { firstDraw(); drawElements(m, c, t, i); }
++void APIENTRY DrawElementsBV(GLenum m, GLsizei c, GLenum t, const void* i, GLint b) { firstDraw(); drawElementsBV(m, c, t, i, b); }
++void APIENTRY MultiDraw(GLenum m, const GLsizei* c, GLenum t, const void* const* i, GLsizei n, const GLint* b) { firstDraw(); multiDraw(m, c, t, i, n, b); }
++}  // namespace trace
+ }  // namespace
+ }}  // namespace gx::gl
+ 
+@@ -337,4 +388,19 @@
+     SMS_GX_GL_OPTIONAL_FUNCS(SMS_GX_PROXY_OPTIONAL)
+ #undef SMS_GX_PROXY_OPTIONAL
+ }
++void gx::gl::installTrace() {
++    using namespace gx::gl;
++    trace::dir = getenv("SMS_GX_GL_TRACE");
++    if (!trace::dir || !*trace::dir) return;
++    trace::createShader = gx_glCreateShader; gx_glCreateShader = &trace::CreateShader;
++    trace::shaderSource = gx_glShaderSource; gx_glShaderSource = &trace::ShaderSource;
++    trace::attachShader = gx_glAttachShader; gx_glAttachShader = &trace::AttachShader;
++    trace::linkProgram = gx_glLinkProgram; gx_glLinkProgram = &trace::LinkProgram;
++    trace::useProgram = gx_glUseProgram; gx_glUseProgram = &trace::UseProgram;
++    trace::drawArrays = gx_glDrawArrays; gx_glDrawArrays = &trace::DrawArrays;
++    trace::drawElements = gx_glDrawElements; gx_glDrawElements = &trace::DrawElements;
++    trace::drawElementsBV = gx_glDrawElementsBaseVertex; gx_glDrawElementsBaseVertex = &trace::DrawElementsBV;
++    trace::multiDraw = gx_glMultiDrawElementsBaseVertex; gx_glMultiDrawElementsBaseVertex = &trace::MultiDraw;
++    fprintf(stderr, "[gl] tracing programs into %s\n", trace::dir);
++}
+ #endif
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -947,6 +947,18 @@
+     uint8_t* out = primitiveBegin(opcode, count, S.fmt, stride);
+     if (!L.pos.mode) memset(out, 0, size_t(count) * stride);  // no position: keep the slot defined
+     for (int k = 0; k < nops; k++) ops[k].fn(ops[k], p, L.size, out, stride, count);
++    {   // SMS_GX_TEST_LOG=n (gx_render.cpp): the first vertices' raw bytes and decoded position
++        static int left = -1;
++        if (left < 0) left = getenv("SMS_GX_TEST_LOG") ? atoi(getenv("SMS_GX_TEST_LOG")) / 4 : 0;
++        if (left > 0 && count) {
++            left--;
++            float pos[3];
++            memcpy(pos, out + (S.fmt & VF_MTX ? 0 : 0), 12);
++            logmsg("vertex: op %02x n %u vat %d pos mode %u type %u cnt %u frac %u | size %u fmt %x stride %u | raw %02x %02x %02x %02x %02x %02x %02x %02x | out %g %g %g",
++                   opcode, count, vat, L.pos.mode, L.pos.type, L.pos.cnt, L.pos.frac, L.size, S.fmt, stride,
++                   p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], pos[0], pos[1], pos[2]);
++        }
++    }
+     const uint32_t kept = S.posIdx ? dropSkipped(S, p, L.size, out, count) : count;
+     primitiveEnd(opcode, kept);
+     if (s_dlRec) dlRecordPrimitive(opcode, p, count, vat, S, out, kept);
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -67,6 +67,31 @@
+ #endif
+ #endif
+ 
++extern "C" unsigned GXPC_DebugEfbFbo(int* w, int* h);   // gx_render.cpp (SMS_GX_TEST_CLEAR=2)
++#ifdef SMS_GX_HAVE_SDL2
++// SMS_GX_GL_DEBUG=1: the driver's own messages (KHR_debug, GL 4.3) in the log: errors, and with =2
++// everything it says. On the current context's thread, when it is made current.
++static void installGlDebug() {
++    const char* e = getenv("SMS_GX_GL_DEBUG");
++    if (!e || !atoi(e)) return;
++    typedef void (*Cb)(unsigned, unsigned, unsigned, unsigned, int, const char*, const void*);
++    typedef void (*SetCb)(Cb, const void*);
++    typedef void (*Enable)(unsigned);
++    auto set = reinterpret_cast<SetCb>(SDL_GL_GetProcAddress("glDebugMessageCallback"));
++    auto enable = reinterpret_cast<Enable>(SDL_GL_GetProcAddress("glEnable"));
++    if (!set || !enable) { fprintf(stderr, "[sms_gx] GL debug output: not available\n"); return; }
++    static int all = atoi(e) >= 2;
++    enable(0x92E0);  // GL_DEBUG_OUTPUT
++    enable(0x8242);  // GL_DEBUG_OUTPUT_SYNCHRONOUS
++    set([](unsigned src, unsigned type, unsigned id, unsigned sev, int, const char* msg, const void*) {
++        static int n = 0;
++        if (!all && type != 0x824C) return;  // GL_DEBUG_TYPE_ERROR
++        if (n++ < 300) fprintf(stderr, "[gl] src %#x type %#x id %u sev %#x: %s\n", src, type, id, sev, msg);
++    }, nullptr);
++    fprintf(stderr, "[sms_gx] GL debug output on\n");
++}
++#endif
++
+ // USB ids of the GameCube adapters the PAD layer reads itself, which SDL must
+ // leave alone (platform/pad/gc_adapter.cpp); none without it.
+ extern "C" __attribute__((weak)) const char* port_gc_adapter_sdl_ignore(void) { return nullptr; }
+@@ -666,6 +691,10 @@
+ 
+ // The window's drawable size in pixels, whichever backend it is for.
+ #ifdef SMS_GX_HAVE_SDL2
++static void logDrawableChange(int w, int h) {
++    static int lw = -1, lh = -1;
++    if (w != lw || h != lh) { lw = w; lh = h; logmsg("window: drawable %dx%d", w, h); }
++}
+ void windowDrawableSize(int* w, int* h) {
+ #ifdef SMS_GX_HAVE_METAL
+     if (s_metal) {
+@@ -680,6 +709,7 @@
+     }
+ #endif
+     SDL_GL_GetDrawableSize(s_window, w, h);
++    logDrawableChange(*w, *h);
+ }
+ #endif
+ 
+@@ -966,8 +996,8 @@
+     }
+     // the context moves to the GL thread (gx_glthread.h)
+     SDL_GL_MakeCurrent(s_window, nullptr);
+-    if (glt::start([](void*) { SDL_GL_MakeCurrent(s_window, s_glctx); }, nullptr)) glt::installProxies();
+-    else SDL_GL_MakeCurrent(s_window, s_glctx);
++    if (glt::start([](void*) { SDL_GL_MakeCurrent(s_window, s_glctx); installGlDebug(); }, nullptr)) glt::installProxies();
++    else { SDL_GL_MakeCurrent(s_window, s_glctx); installGlDebug(); }
+     return true;
+ }
+ 
+@@ -1714,7 +1744,44 @@
+ #ifdef SMS_GX_HAVE_METAL
+             else if (s_metal) glmtl::present();
+ #endif
+-            else SDL_GL_SwapWindow(s_window);
++            else {
++                // SMS_GX_TEST_CLEAR=1: the window magenta in its top half, the frame below: shows
++                // whether presenting works at all (a driver or emulator problem) or the frame is black
++                static int testClear = -1;
++                if (testClear < 0) testClear = getenv("SMS_GX_TEST_CLEAR") ? atoi(getenv("SMS_GX_TEST_CLEAR")) : 0;
++                if (testClear) {
++                    // (this file has no GL loader of its own: the driver's entry points, by name)
++                    typedef void (*F1u)(unsigned); typedef void (*F2u)(unsigned, unsigned);
++                    typedef void (*F4i)(int, int, int, int); typedef void (*F4f)(float, float, float, float);
++                    static F2u bindFb = (F2u)SDL_GL_GetProcAddress("glBindFramebuffer");
++                    static F1u enable = (F1u)SDL_GL_GetProcAddress("glEnable"), disable = (F1u)SDL_GL_GetProcAddress("glDisable"),
++                               clear = (F1u)SDL_GL_GetProcAddress("glClear");
++                    static F4i scissor = (F4i)SDL_GL_GetProcAddress("glScissor");
++                    static F4f clearColor = (F4f)SDL_GL_GetProcAddress("glClearColor");
++                    bindFb(0x8D40, 0);           // GL_FRAMEBUFFER
++                    enable(0x0C11);              // GL_SCISSOR_TEST
++                    scissor(0, h / 2, w, h - h / 2);
++                    clearColor(1.f, 0.f, 1.f, 1.f);
++                    clear(0x4000);               // GL_COLOR_BUFFER_BIT
++                    disable(0x0C11);
++                    if (testClear >= 2) {        // over it, the EFB as the game's draws left it
++                        typedef void (*Blit)(int, int, int, int, int, int, int, int, unsigned, unsigned);
++                        static Blit blit = (Blit)SDL_GL_GetProcAddress("glBlitFramebuffer");
++                        int ew = 0, eh = 0;
++                        unsigned efb = GXPC_DebugEfbFbo(&ew, &eh);
++                        if (testClear == 3) {    // the EFB cleared green first: can it be drawn to at all?
++                            bindFb(0x8D40, efb);
++                            clearColor(0.f, 1.f, 0.f, 1.f);
++                            clear(0x4000);
++                        }
++                        bindFb(0x8CA8, efb);     // GL_READ_FRAMEBUFFER
++                        bindFb(0x8CA9, 0);       // GL_DRAW_FRAMEBUFFER
++                        if (ew && eh) blit(0, 0, ew, eh, 0, h / 2, w, h, 0x4000, 0x2601);
++                        bindFb(0x8D40, 0);
++                    }
++                }
++                SDL_GL_SwapWindow(s_window);
++            }
+             tSwapped = nowSeconds();
+         });
+         {  // the wait for the frame's queued work counts as GX's, the rest is presenting
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -169,6 +169,8 @@
+ // s_efbResolveFbo, which holds s_efbColor and s_efbDepth.
+ static int s_msaa = 0;
+ static GLuint s_efbResolveFbo, s_efbMsColor, s_efbMsDepth;
++// (SMS_GX_TEST_CLEAR=2, gx_platform.cpp: the EFB itself in the window, for a black picture's cause)
++extern "C" unsigned GXPC_DebugEfbFbo(int* w, int* h);
+ static GLuint s_vao;
+ static GLuint s_copyProg, s_copyVao;
+ static GLint s_copyUMode, s_copyURect, s_copyUAlphaOne, s_copyUSrc;
+@@ -1744,6 +1746,10 @@
+         c.frontFace = GL_CCW;
+         glFrontFace(GL_CCW);
+     }
++    // SMS_GX_TEST_FLAT=1 (gx_shader.cpp): no culling, depth test or blending either
++    static int testFlat = -1;
++    if (testFlat < 0) testFlat = getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")) ? 1 : 0;
++    if (testFlat) cull = 0;
+     if (cull == 0 || s_bclass != PRIM_TRIS) glcCap(GL_CULL_FACE, c.cull, false);
+     else {
+         glcCap(GL_CULL_FACE, c.cull, true);
+@@ -1755,7 +1761,7 @@
+     }
+ 
+     static const GLenum cmp[8] = {GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
+-    uint32_t z = g.bp[BP_ZMODE];
++    uint32_t z = testFlat ? 0 : g.bp[BP_ZMODE];
+     GLboolean dmask = GL_FALSE;
+     if (z & 1) {
+         glcCap(GL_DEPTH_TEST, c.depth, true);
+@@ -1856,7 +1862,10 @@
+     // clip repeats it, but rounding can put a vertex exactly on the far plane
+     // just past it (the episode select's background quad, clipped away whole),
+     // so it is off while they clip; draws with GX clipping off keep it.
+-    bool clipOn = g.xfReg[0x05] == 0;
++    // SMS_GX_NO_CLIP=1: no user clip distances (drivers or emulators that clip everything with them)
++    static int noClip = -1;
++    if (noClip < 0) noClip = getenv("SMS_GX_NO_CLIP") && atoi(getenv("SMS_GX_NO_CLIP")) ? 1 : 0;
++    bool clipOn = g.xfReg[0x05] == 0 && !noClip;
+     glcCap(GL_CLIP_DISTANCE0, c.clip0, clipOn);
+     glcCap(GL_CLIP_DISTANCE0 + 1, c.clip1, clipOn);
+     glcCap(GL_DEPTH_CLAMP, c.depthClamp, clipOn);
+@@ -1986,6 +1995,19 @@
+         vp[1] *= s_split.sy;
+     }
+     UNI(uViewport, vp, vp, glUniform4fv(sp->uViewport, 2, vp));
++    {   // SMS_GX_TEST_LOG=n: the first n draws' projection, viewport and scissor registers
++        static int left = -1;
++        if (left < 0) left = getenv("SMS_GX_TEST_LOG") ? atoi(getenv("SMS_GX_TEST_LOG")) : 0;
++        if (left > 0) {
++            left--;
++            uint32_t mi = (g.xfReg[XFR_MATIDX_A] & 63) * 4;
++            float m[12];
++            memcpy(m, &g.xfMem[mi], sizeof m);
++            logmsg("draw: proj %g %g %g %g %g %g type %g | vp %g %g %g / %g %g %g | posmtx@%u %g %g %g %g / %g %g %g %g / %g %g %g %g",
++                   proj[0], proj[1], proj[2], proj[3], proj[4], proj[5], proj[6], vp[0], vp[1], vp[2], vp[4], vp[5], vp[6],
++                   mi, m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]);
++        }
++    }
+     float ch[16];
+     const int regs[4] = {XFR_AMB0, XFR_AMB0 + 1, XFR_MAT0, XFR_MAT0 + 1};
+     for (int i = 0; i < 4; i++) {
+@@ -2814,6 +2836,15 @@
+     GxTimer tf(&g_flushSeconds);
+     const ShaderProgram* sp = shaderForCurrentState(false, s_bclass == PRIM_LINES);
+     glcUseProgram(sp->prog);
++    {   // SMS_GX_TEST_PROGLOG=1: each program's first draw (an emulator that fails on one names it last)
++        static int on = -1;
++        static std::vector<bool> seen;
++        if (on < 0) on = getenv("SMS_GX_TEST_PROGLOG") ? 1 : 0;
++        if (on && sp->id >= 0) {
++            if (size_t(sp->id) >= seen.size()) seen.resize(size_t(sp->id) + 1);
++            if (!seen[size_t(sp->id)]) { seen[size_t(sp->id)] = true; logmsg("first draw with program %d", sp->id); fflush(stderr); }
++        }
++    }
+     applyGlState();
+ 
+     // textures: every map referenced by an enabled TEV stage or an indirect stage
+@@ -4479,3 +4510,50 @@
+ }
+ 
+ }  // extern "C"
++
++extern "C" unsigned GXPC_DebugEfbFbo(int* w, int* h) {
++    *w = scaled(s_efbW); *h = scaled(EFB_H);
++    return s_msaa ? s_efbResolveFbo : s_efbFbo;
++}
++
++namespace gx {
++// The status picture: a texture of its own blitted over the window (no program, so it needs no
++// shader of its own), the GL bindings it touches put back as they were.
++void showStatusImage(const std::vector<uint8_t>& rgba, int w, int h) {
++    static GLuint tex = 0, fbo = 0;
++    GLint fb = 0, rfb = 0, t2d = 0, vp[4];
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &t2d);
++    glGetIntegerv(GL_VIEWPORT, vp);
++    if (!tex) {
++        glGenTextures(1, &tex);
++        glGenFramebuffers(1, &fbo);
++    }
++    glBindTexture(GL_TEXTURE_2D, tex);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
++    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
++    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
++    int ww = 0, wh = 0;
++    statusWindowSize(&ww, &wh);
++    glDisable(GL_SCISSOR_TEST);
++    glViewport(0, 0, ww, wh);
++    glClearColor(0.f, 0.f, 0.f, 1.f);
++    glClear(GL_COLOR_BUFFER_BIT);
++    // fit, the picture's rows top-down (GL's are bottom-up: flipped in the blit)
++    int dw = ww, dh = ww * h / w;
++    if (dh > wh) { dh = wh; dw = wh * w / h; }
++    const int x0 = (ww - dw) / 2, y0 = (wh - dh) / 2;
++    glBlitFramebuffer(0, 0, w, h, x0, y0 + dh, x0 + dw, y0, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++    statusSwap();
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(fb));
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(rfb));
++    glBindTexture(GL_TEXTURE_2D, GLuint(t2d));
++    glViewport(vp[0], vp[1], vp[2], vp[3]);
++    glcInvalidate();   // (the scissor test and viewport changed behind the renderer's record)
++}
++}  // namespace gx
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -221,7 +221,8 @@
+                 s += buf;
+                 uint32_t mask = ((ctrl >> 2) & 15) | ((ctrl >> 11) & 15) << 4;
+                 for (int l = 0; l < 8; l++)
+-                    if (mask & (1u << l)) emitLight(s, ctrl, comp, "lsum", l);
++                    if ((mask & (1u << l)) && !(getenv("SMS_GX_TEST_NOLIGHT") && atoi(getenv("SMS_GX_TEST_NOLIGHT"))))
++                        emitLight(s, ctrl, comp, "lsum", l);
+                 snprintf(buf, sizeof buf, "    col%d%s = (mat * clamp(lsum, 0.0, 1.0))%s; }\n", c, comp, comp);
+             } else {
+                 snprintf(buf, sizeof buf, "col%d%s = mat%s; }\n", c, comp, comp);
+@@ -535,7 +536,7 @@
+         case 2: e = a + " != " + b; break;
+         default: e = a + " == " + b; break;
+         }
+-        if (!(c0 == 7 && c1 == 7 && op <= 1)) s += "  if (!(" + e + ")) discard;\n";
++        if (!(c0 == 7 && c1 == 7 && op <= 1) && !(getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")))) s += "  if (!(" + e + ")) discard;\n";
+     }
+     s += "  vec4 color = vec4(outc) / 255.0;\n";
+     if (k.fogType) {
+@@ -555,7 +556,11 @@
+         }
+         s += "  color.rgb = mix(color.rgb, u_fogcolor.rgb, f);\n";
+     }
+-    s += "  o_color = color;\n}\n";
++    // SMS_GX_TEST_FLAT=1: every fragment red, whatever the TEV made (a black picture's cause:
++    // fragments that do not come at all, or that come out invisible)
++    static int flat = -1;
++    if (flat < 0) flat = getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")) ? 1 : 0;
++    s += flat ? "  o_color = vec4(1.0, 0.0, 0.0, 1.0);\n}\n" : "  o_color = color;\n}\n";
+     return s;
+ }
+ 

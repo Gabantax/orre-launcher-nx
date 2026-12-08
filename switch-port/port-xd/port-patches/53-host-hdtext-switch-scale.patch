@@ -1,0 +1,46 @@
+# HD text on the Switch at 2x instead of 4x: on its 720p and 1080p screens the text is drawn at about its own size, so the picture needs no smaller levels (patch 50 leaves them out: making them for each new letter or menu line held the GL thread 40-90 ms), and each new letter is drawn and compared over a quarter of the pixels. The 4x glyph file (mods/hdtext.bin) is not read there. Other platforms keep 4x.
+diff --git a/host/hdfont.c b/host/hdfont.c
+--- a/host/hdfont.c
++++ b/host/hdfont.c
+@@ -26,7 +26,11 @@
+ #define STB_TRUETYPE_IMPLEMENTATION
+ #include "../ext/stb/stb_truetype.h"
+ 
++#ifdef __SWITCH__
++#define SCALE 2   /* host/hdtext.c's: text drawn at about its own size on the Switch's 720p and 1080p, without smaller levels */
++#else
+ #define SCALE 4
++#endif
+ 
+ /* the font, built in (tools/link.py points the assembler at ext/inter) */
+ #ifdef _WIN32
+diff --git a/host/hdtext.c b/host/hdtext.c
+--- a/host/hdtext.c
++++ b/host/hdtext.c
+@@ -23,7 +23,14 @@
+ extern void GXPC_UpdateTextureLive(const void* data, int x, int y, int rw, int rh, const u8* rgba);
+ extern int colo_hdfont_glyph(u32 src, int w, int h, s8 pad[4], const u8** cov);
+ 
++#ifdef __SWITCH__
++/* 2x on the Switch: the text is drawn at about its own size on a 720p or 1080p screen, so its picture needs no
++ * smaller levels (sms_gx's live pictures have none there: making them for each new letter held the GL thread
++ * 40-90 ms on the console), and each new letter costs a quarter of the 4x one */
++#define SCALE 2
++#else
+ #define SCALE 4
++#endif
+ #define CACHE 512
+ #define MSG_SYSTEM 0x80478B08u   /* lbl_80478B08: the message system; its glyph cache image at +0x14 */
+ 
+@@ -44,6 +51,11 @@
+     drawn = !path || strcmp(path, "upscaled");
+     int dflt = !path || !*path || !strcmp(path, "upscaled");
+     if (dflt) path = "mods/hdtext.bin";
++#ifdef __SWITCH__
++    /* (its glyphs are 4x: here the main fonts are drawn at SCALE, the rest enlarged) */
++    colo_log("HD text: the main fonts drawn at %dx, the rest enlarged\n", SCALE);
++    return;
++#endif
+     FILE* f = fopen(path, "rb");
+     u8* d; long n;
+     if (f) {

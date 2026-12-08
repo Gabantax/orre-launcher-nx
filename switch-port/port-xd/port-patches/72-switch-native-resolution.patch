@@ -1,0 +1,31 @@
+# The Switch draws at its screen's own resolution by default: the game's 480 lines as 720 handheld (1.5x, 1281x792 EFB) and 1080 docked (2.25x), at the start and when the mode changes while playing; it was 1x handheld (854x480 scaled up to 720p) and 2x docked (960 lines scaled to 1080). A resolution chosen in the launcher still wins. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -1727,9 +1727,10 @@
+                 if (s_docked >= 0) {
+                     SDL_SetWindowSize(s_window, d ? 1920 : 1280, d ? 1080 : 720);
+                     glt::sync([&] {
+-                        if (rendererResize(d ? 2.0f : 1.0f, rendererMsaa())) textureResetSamplers(textureAniso());
++                        // (patch 72: the screen's own resolution, 1080 and 720 lines from the game's 480)
++                        if (rendererResize(d ? 2.25f : 1.5f, rendererMsaa())) textureResetSamplers(textureAniso());
+                     });
+-                    logmsg("%s now: drawing at %dx", d ? "docked" : "handheld", d ? 2 : 1);
++                    logmsg("%s now: drawing at %gx", d ? "docked" : "handheld", d ? 2.25 : 1.5);
+                 }
+                 s_docked = d;
+             }
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -490,7 +490,8 @@
+         {"MESA_SHADER_CACHE_DIR", COLO_SWITCH_DIR "/cache/mesa"},
+     };
+     for (size_t i = 0; i < sizeof def / sizeof def[0]; i++) setenv(def[i][0], def[i][1], 0);
+-    setenv("SMS_GX_SCALE", docked ? "2" : "1", 0);
++    /* (patch 72) the screen's own resolution: the game's 480 lines drawn as 720 handheld, 1080 docked */
++    setenv("SMS_GX_SCALE", docked ? "2.25" : "1.5", 0);
+     setenv("SMS_WINDOW_SIZE", docked ? "1920x1080" : "1280x720", 0);
+ }
+ #endif

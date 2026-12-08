@@ -1,0 +1,140 @@
+# Even movement where the console cannot hold 60 fps: a frame's work is measured without its retrace waits, the game is paced as on the GameCube where too many frames run over (COLO_FPS_ADAPTIVE), back at 60 only after a calm stretch, and its step kept even while paced so (colo_fixed_step, switch/decomp-patches/43-fixed-step).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -434,12 +434,85 @@
+ #endif
+ }
+ static u8 console_wait_mode;
++/* Frame rate: 60 (default), 120 or the console's 30 (COLO_FPS=30 / settings).
++ *
++ * The game advances its logic by the retraces since its last frame (GSgfxWaitRetrace). At 60 fps a frame
++ * that misses its retrace makes the next step 2, then 1 again: where the game cannot hold 60 (Phenac's
++ * water on the Switch: 22 ms a frame) the steps alternate and movement stutters. COLO_FPS_ADAPTIVE=1 (the
++ * Switch's default): when a tenth of the last second's frames take longer than a retrace, the game is paced
++ * as on the console (its own mode: every other retrace in the field, an even step), and back at 60 once
++ * three seconds of frames fit in 12.5 ms. The work of a frame is its time less the retrace waits in it
++ * (colo_retrace_waited, vi.c). */
++static u64 fp_now_ns(void)
++{
++    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
++    return (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec;
++}
++volatile u64 colo_retrace_waited_ns;   /* (vi.c) */
++
++/* Whether the game's step stays even when a frame is late (GSgfxWaitRetrace, switch/decomp-patches/43-fixed-step):
++ * while paced as the console (COLO_FPS=30, or COLO_FPS_ADAPTIVE at a place that cannot hold 60). There a
++ * frame that takes three retraces still steps two: the game runs a few percent slow where the console
++ * cannot keep up, but evenly. COLO_FIXED_STEP=0: the measured step, as the console does (the default off
++ * the Switch, where nothing changes). */
++static int fp_paced_low;
++int colo_fixed_step(void)
++{
++    static int on = -1;
++#ifdef __SWITCH__
++    enum { DEFAULT = 1 };
++#else
++    enum { DEFAULT = 0 };
++#endif
++    if (on < 0) { const char* e = getenv("COLO_FIXED_STEP"); on = e ? atoi(e) : DEFAULT; }
++    return on && fp_paced_low;
++}
++
+ u8 colo_frame_wait_mode(u8 mode)
+ {
++    static int adaptive = -1, low;
++    const int fps = frame_rate();   /* (colo_set_fps may change it: the launcher) */
+     extern void colo_vi_frame_wait(void);
+     console_wait_mode = mode;
+     colo_vi_frame_wait();
+-    return frame_rate() >= 60 ? 0 : mode;
++    static u64 last, last_wait;
++    static double work[120];
++    static u32 frame, in_mode;
++    if (adaptive < 0) { const char* e = getenv("COLO_FPS_ADAPTIVE"); adaptive = e ? atoi(e) : 0; }
++    /* this frame's work: the time since the last call less the retrace waits in it */
++    const u64 now = fp_now_ns(), waited = colo_retrace_waited_ns;
++    if (last) {
++        const double frame_ms = (now - last) / 1e6, wait_ms = (waited - last_wait) / 1e6;
++        double w = frame_ms - wait_ms; if (w < 0) w = 0;
++        work[frame % 120] = w; frame++; in_mode++;
++    }
++    last = now; last_wait = waited;
++    /* a movie is 30 frames a second: while one plays (a frame of it drawn in the last 200 ms) the
++     * game keeps the console's pacing, and the rest of the frame time is the decoder's */
++    extern volatile u64 colo_movie_drawn_ns;
++    if (fps >= 60 && colo_movie_drawn_ns && now - colo_movie_drawn_ns < 200000000ull) { fp_paced_low = 0; return mode; }
++    if (fps < 60) { fp_paced_low = 1; return mode; }
++    /* (a frame of over 80 ms is a load - an area, a room, a battle's start - not the place's cost: left out.
++     * Back at 60 only after the place has been calm for `hold` frames, and each fall back within 20 s of
++     * coming back doubles that, up to two minutes: no going back and forth, each change is a jolt) */
++    static u32 hold = 180, back_at;
++    if (adaptive && frame >= 120) {
++        if (!low && in_mode >= 60) {
++            int over = 0;
++            for (u32 i = 1; i <= 60; i++) { const double w = work[(frame - i) % 120]; over += w > 16.0 && w < 80.0; }
++            if (over >= 6) {
++                low = 1; in_mode = 0;
++                hold = back_at && frame - back_at < 1200 ? (hold * 2 > 3600 ? 3600 : hold * 2) : 180;
++                colo_log("fps: paced as the console's for now (%d of the last 60 frames over a retrace; 60 again after %u calm frames)\n", over, hold);
++            }
++        } else if (low && in_mode >= hold) {
++            int over = 0;
++            for (u32 i = 1; i <= 120; i++) { const double w = work[(frame - i) % 120]; over += w > 12.5 && w < 80.0; }
++            if (over <= 3) { low = 0; in_mode = 0; back_at = frame; colo_log("fps: back to 60\n"); }
++        }
++    }
++    fp_paced_low = low;
++    return low ? mode : 0;
+ }
+ 
+ /* Fast-forward runs the game's clock faster (os.c), and the game moves everything by a frame's time (the retraces since
+diff --git a/host/thp.c b/host/thp.c
+--- a/host/thp.c
++++ b/host/thp.c
+@@ -5,6 +5,7 @@
+  * they are swapped to the game's byte order. Pressing A skips a movie; COLO_SKIP_MOVIES=1 skips
+  * every movie. On a wider screen the two logo movies fill it with their background colour. */
+ #include "colo.h"
++#include <time.h>
+ #include <stdlib.h>
+ 
+ extern int sms_THPInit(void);
+@@ -92,9 +93,11 @@
+ 
+ extern void __real_THPGXYuv2RgbDraw(gptr yTex, gptr uTex, gptr vTex, s16 x, s16 y, s16 textureW, s16 textureH,
+                                     s16 polygonW, s16 polygonH);
++volatile u64 colo_movie_drawn_ns;   /* when a movie frame was last drawn (sdk.c: movies keep 30 fps) */
+ void __wrap_THPGXYuv2RgbDraw(gptr yTex, gptr uTex, gptr vTex, s16 x, s16 y, s16 textureW, s16 textureH,
+                              s16 polygonW, s16 polygonH)
+ {
++    { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); colo_movie_drawn_ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec; }
+     static gptr fill;   /* in memory the game can reach: it draws from these */
+     extern void colo_presence_movie_frame(void);
+     colo_presence_movie_frame();
+diff --git a/host/vi.c b/host/vi.c
+--- a/host/vi.c
++++ b/host/vi.c
+@@ -4,6 +4,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <math.h>
++#include <time.h>
+ 
+ static volatile u32 retrace_count;
+ /* 120 fps: the timer ticks twice a retrace. Only the frame loop goes on every tick: the retrace itself,
+@@ -305,9 +306,13 @@
+     /* 120 fps: a frame waits for a tick after the one it began on, and one that ran past it (a slow frame, a present
+      * the display held) starts the next at once, as Super Mario Sunshine's port keeps its frames to a schedule: waiting
+      * for a tick after the late one lost a frame each time, and a PC a little short of 120 drew 60, unevenly */
++    extern volatile u64 colo_retrace_waited_ns;   /* (sdk.c: a frame's work is its time less these waits) */
++    struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+     if (frame) h = frame_half_ticks;
+     if (frame && hw_long_next()) while (colo_fps() >= 120 && half_ticks - frame_half_ticks < 2) OSSleepThread(vi_waitq);   /* (COLO_HALF_WRITES) */
+     while (frame && colo_fps() >= 120 ? half_ticks == h : retrace_count == c) OSSleepThread(vi_waitq);
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    colo_retrace_waited_ns += (u64)(t1.tv_sec - t0.tv_sec) * 1000000000ull + (u64)t1.tv_nsec - (u64)t0.tv_nsec;
+     if (frame && colo_fps() >= 120) frame_begins();
+ }
+ 

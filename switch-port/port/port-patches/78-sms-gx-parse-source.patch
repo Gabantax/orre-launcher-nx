@@ -1,0 +1,105 @@
+# DEBUG (2026-12-08, removable): the parse errors' lines say where the commands came from (a FIFO run, a FIFO's list copy, a list by address, a called list's copy) and the list's address, for Gateon Port's flicker: which memory the game reused under the GX thread.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
+--- a/ext/sms_gx/src/gx_api.cpp
++++ b/ext/sms_gx/src/gx_api.cpp
+@@ -28,6 +28,7 @@
+ bool rendererReady();
+ #ifdef __SWITCH__
+ void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size);  // gx_fifo.cpp
++void parseSource(const char* src);  // gx_fifo.cpp (DEBUG)
+ #endif
+ }
+ 
+@@ -518,7 +519,9 @@
+ // The run alone, on the GX thread (gx_gxthread.cpp's GXPC_FifoRun: a copy of the stretch), while the game's thread
+ // goes on recording: the recording's state (s_recording, s_api, the pipe's redirect) is the game thread's, untouched.
+ extern "C" u32 GXPC_FifoRunPlayback(const void* data, u32 size) {
++    gx::parseSource("a FIFO run");   // (DEBUG)
+     const uint32_t used = runCommandsUsed(static_cast<const uint8_t*>(data), size);
++    gx::parseSource("the pipe");
+     flushBatch();
+     if (used < size) {
+         static int n;
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1053,6 +1053,19 @@
+ }
+ 
+ #ifdef __SWITCH__
++// DEBUG (2026-12-08, removable): where the commands being parsed come from, for the parse errors' lines (Gateon
++// Port's flicker: which memory was reused under the GX thread)
++static const char* s_src = "the pipe";
++static uint32_t s_srcList = 0;
++struct SrcScope {
++    const char* src;
++    uint32_t list;
++    SrcScope(const char* s, uint32_t l) : src(s_src), list(s_srcList) { s_src = s; s_srcList = l; }
++    ~SrcScope() { s_src = src; s_srcList = list; }
++};
++void parseSource(const char* src) { s_src = src; s_srcList = 0; }
++#endif
++#ifdef __SWITCH__
+ // ------------------------------------------------------------------ display lists copied as a FIFO records their call
+ // Pokemon XD records its frame into FIFOs that run later; a FIFO calls display lists by address, and the GX thread
+ // reads them when it plays the run. XD frees and rebuilds lists once a model's draw-sync token has passed (the token
+@@ -1137,11 +1150,15 @@
+ }
+ static void callDisplayListAt(const uint8_t* key, const uint8_t* data, uint32_t size, bool copy);
+ // (GX thread) a list GXCallDisplayList copied as the game called it outside a FIFO recording (gx_gxthread.cpp)
+-void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size) { callDisplayListAt(key, data, size, true); }
++void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size) {
++    SrcScope sc("a called list's copy", ptrToPhys(key));
++    callDisplayListAt(key, data, size, true);
++}
+ #endif
+ 
+ // ------------------------------------------------------------------ command parser
+ static uint32_t s_dlDepth = 0;
++
+ // A display list a FIFO calls (opcode 0x40), only if it lies in game memory. A stream the parser has lost its place in
+ // (Pokemon XD on Windows: a block that began inside a command) reads floats as a call, and its address, past the
+ // memory window, faulted the game (reading 0xb3930000); the console's GPU would read whatever is there and go on.
+@@ -1200,6 +1217,7 @@
+                 uint32_t n = 0;
+                 const uint8_t* copy = dlSnapResolve(be32(p + 1), &key, &n);
+                 if (copy && n == sz && s_dlDepth < 4) {
++                    SrcScope sc("a FIFO's list copy", key ? ptrToPhys(key) : 0);
+                     s_dlDepth++;
+                     callDisplayListAt(key, copy, sz, true);
+                     s_dlDepth--;
+@@ -1210,6 +1228,9 @@
+ #endif
+             const uint8_t* dl = callableList(be32(p + 1), sz);
+             if (s_dlDepth < 4 && dl) {
++#ifdef __SWITCH__
++                SrcScope sc(s_dlDepth ? "a list a list called" : "a list by address", be32(p + 1));
++#endif
+                 s_dlDepth++;
+ #ifdef __SWITCH__
+                 // a list called from a FIFO goes through the display-list cache too, as GXCallDisplayList's: Pokemon XD
+@@ -1241,7 +1262,11 @@
+                 decodeVertices(op & 0xF8, p + 3, cnt, L, op & 7);
+             }
+         } else {
++#ifdef __SWITCH__
++            logmsg("unknown FIFO opcode 0x%02X, skipping byte (in %s, list %08x)", op, s_src, s_srcList);
++#else
+             logmsg("unknown FIFO opcode 0x%02X, skipping byte", op);
++#endif
+             p++;
+             continue;
+         }
+@@ -1609,7 +1634,11 @@
+     uint32_t need = 0;
+     uint32_t used = parse(data, size, &need);
+     s_dlRec = nullptr;
++#ifdef __SWITCH__
++    if (used < size) logmsg("display list ends inside a command (%u of %u bytes used; in %s, list %08x)", used, size, s_src, s_srcList);
++#else
+     if (used < size) logmsg("display list ends inside a command (%u of %u bytes used)", used, size);
++#endif
+     if (s_dlRecFail || used < size) {  // not only draws: kept if it only sets state
+         e.runs.clear();
+         e.verts = 0;

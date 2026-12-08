@@ -1,0 +1,193 @@
+# The Switch keeps the sound of its own (patches 33 and 41: the DSP's part mixed on from the voices while the game waits for its renderer, the async DSP thread, the fades tuned on the console): the PC port's own sound through hitches (00ce997: a fade over a gap, a wait callback from the GL thread) is left out here, its host/audio.c as before (4cf8c50). Its GL thread callback stays unregistered then. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/audio.c b/host/audio.c
+--- a/host/audio.c
++++ b/host/audio.c
+@@ -15,11 +15,7 @@
+  *
+  * Both interrupts are counted as they are raised, and each delivery takes one: while Windows holds the game's thread
+  * in the window's event pump (the window dragged, resized or held by its title bar), colo_audio_window_held takes
+- * them there, so the sound plays on (see there), and none is queued for later meanwhile. The same goes for the game's
+- * thread waiting for the GL thread (colo_audio_gl_wait: a shader compiled at a draw).
+- *
+- * A game late with its next block (its thread held up elsewhere: an area loading) costs a gap, faded out and in
+- * (ai_main), never the last block played again. */
++ * them there, so the sound plays on (see there), and none is queued for later meanwhile. */
+ #define _GNU_SOURCE
+ #include "colo.h"
+ #include "settings.h"
+@@ -30,7 +26,6 @@
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-#include <math.h>
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -45,16 +40,10 @@
+ static u64 held_at;                   /* when colo_audio_window_held last ran, in ns; 0 never */
+ static int irq_depth;                 /* the game's thread is in one of their handlers */
+ void colo_audio_window_held(void);
+-void colo_audio_gl_wait(int ended);
+ static pthread_t ai_thread;
+ static SDL_AudioDeviceID dev;
+ static int dev_rate = RATE;           /* the device's rate */
+ static u32 dev_queue_max;             /* bytes queued at most: 30 ms at dev_rate */
+-static u32 dev_low;                   /* bytes: less queued than the device takes at a time, so its next read runs dry */
+-static int gap;                       /* the game was late: a fade out was queued, and the next block fades in */
+-static u64 gap_at;                    /* when that fade out was queued */
+-static s16 last_block[BLOCK_FRAMES * 2];   /* the last block the device got */
+-static s16 fade[BLOCK_FRAMES];        /* a block's fade in, 0 to 32767 (raised cosine) */
+ typedef struct ColoResampler ColoResampler;   /* resample.c */
+ ColoResampler* colo_resampler_new(int in_rate, int out_rate);
+ void colo_resampler_free(ColoResampler* r);
+@@ -129,16 +118,6 @@
+ static void res_fire(void* p);
+ 
+ void colo_gba_mix(s16* buf, int frames, int rate);   /* gba.c */
+-/* a block (at 32 kHz) to the device, at its rate, and to COLO_AUDIO_WAV */
+-static void dev_block(const s16* buf)
+-{
+-    if (dev && resampler) {
+-        const int n = colo_resample(resampler, buf, BLOCK_FRAMES, dev_buf, (int)(sizeof dev_buf / 4));
+-        if (n) SDL_QueueAudio(dev, dev_buf, (Uint32)n * 4);
+-    } else if (dev) SDL_QueueAudio(dev, buf, BLOCK_FRAMES * 4);
+-    if (dev) memcpy(last_block, buf, sizeof last_block);
+-    if (wav) { fwrite(buf, 1, BLOCK_FRAMES * 4, wav); wav_bytes += BLOCK_FRAMES * 4; if ((wav_bytes & 0xFFFF) < BLOCK_FRAMES * 4) wav_header(); }
+-}
+ /* the latched block plays; it has started, so the game queues the next one */
+ static void ai_block(s16* buf)
+ {
+@@ -148,44 +127,15 @@
+     colo_gba_mix(buf, BLOCK_FRAMES, RATE);   /* a GBA's sound (gba.c) */
+     const int volume = colo_volume_master();   /* the Settings screen's (settings.c) */
+     if (volume != 256) for (u32 i = 0; i < BLOCK_FRAMES * 2; i++) buf[i] = (s16)(buf[i] * volume >> 8);
+-    if (gap) {   /* after a gap: fades in */
+-        for (u32 i = 0; i < BLOCK_FRAMES * 2; i++) buf[i] = (s16)(buf[i] * fade[i / 2] >> 15);
+-        /* behind as much silence as the device takes at a time: the device is playing silence anyway, and a block
+-         * alone in its queue would be cut off at its next read, or the next block late for it fade out again */
+-        if (dev) {
+-            static const s16 zeros[4096];
+-            for (u32 left = dev_low; left;) {
+-                const u32 n = left < sizeof zeros ? left : (u32)sizeof zeros;
+-                SDL_QueueAudio(dev, zeros, n);
+-                left -= n;
+-            }
+-        }
+-        gap = 0;
+-        const u64 ms = (now_ns() - gap_at) / 1000000ull;
+-        if (ms >= 100) colo_log("audio: a %u ms gap: the game's thread was held up\n", (unsigned)ms);
+-    }
+-    dev_block(buf);
++    if (dev && resampler) {
++        const int n = colo_resample(resampler, buf, BLOCK_FRAMES, dev_buf, (int)(sizeof dev_buf / 4));
++        if (n) SDL_QueueAudio(dev, dev_buf, (Uint32)n * 4);
++    } else if (dev) SDL_QueueAudio(dev, buf, BLOCK_FRAMES * 4);
++    if (wav) { fwrite(buf, 1, BLOCK_FRAMES * 4, wav); wav_bytes += BLOCK_FRAMES * 4; if ((wav_bytes & 0xFFFF) < BLOCK_FRAMES * 4) wav_header(); }
+     cb_pending = 1;
+     raise_irq(&ai_owed, &ai_queued, ai_fire);
+ }
+ 
+-/* The game is late with its next block (its thread held up: an area loading, a long wait for the driver) and the
+- * device is about to run dry. The device would cut the sound off where it stopped, a click; the last block played
+- * backwards takes it on from the very sample it stopped at and fades out over 5 ms. The next block fades in. */
+-static void fade_out(void)
+-{
+-    s16 t[BLOCK_FRAMES * 2];
+-    for (u32 i = 0; i < BLOCK_FRAMES; i++) {
+-        const s16* f = last_block + (BLOCK_FRAMES - 1 - i) * 2;
+-        const int g = fade[BLOCK_FRAMES - 1 - i];
+-        t[i * 2] = (s16)(f[0] * g >> 15);
+-        t[i * 2 + 1] = (s16)(f[1] * g >> 15);
+-    }
+-    dev_block(t);
+-    gap = 1;
+-    gap_at = now_ns();
+-}
+-
+ static void* ai_main(void* arg)
+ {
+     (void)arg;
+@@ -209,39 +159,19 @@
+             if (now_ns() > next + 20 * period) next = now_ns();
+         }
+         /* wait for the game to have handled the last interrupt, which latched this block and
+-         * mixed the one after it: running ahead replays a stale block. With a device, for as long
+-         * as it takes: the device about to run dry, the sound fades out (fade_out), and the block
+-         * fades in when it comes. (This played the stale block again after 60 ms, and again each
+-         * 60 ms after that, raising another interrupt each time: through a stall of the game's
+-         * thread, a buzz of the same 5 ms over and over between gaps, and a burst of interrupts
+-         * after it whose blocks the game mixed over each other.) Without one, up to 60 ms */
++         * mixed the one after it: running ahead replays a stale block, a click. Up to 60 ms:
++         * a long stall in the game then costs a gap instead */
+         /* (by the clock: a sleep under a millisecond is no sleep at all on Windows) */
+         const u64 since = now_ns();
+-        u64 asked = since;
+         for (;;) {
+             /* the window let go: the interrupts left over are delivered as usual */
+             if (__atomic_load_n(&held_at, __ATOMIC_SEQ_CST) && !held_now()) {
+                 queue_owed(&dsp_owed, &dsp_queued, res_fire);
+                 queue_owed(&ai_owed, &ai_queued, ai_fire);
+             }
+-            if (!cb_pending || !ai_running) break;
+-            if (!dev) {
+-                if (now_ns() - since >= 60000000ull) break;
+-            } else {
+-                if (!gap && SDL_GetQueuedAudioSize(dev) <= dev_low) fade_out();
+-                /* the interrupt's delivery asked for again each second, in case the game's queue lost it (it holds
+-                 * 1024); raised once, it is taken once */
+-                if (now_ns() - asked >= 1000000000ull) {
+-                    asked = now_ns();
+-                    if (!held_now() && __atomic_load_n(&ai_owed, __ATOMIC_SEQ_CST) > 0) {
+-                        __atomic_add_fetch(&ai_queued, 1, __ATOMIC_SEQ_CST);
+-                        colo_defer(ai_fire, NULL);
+-                    }
+-                }
+-            }
++            if (!cb_pending || !ai_running || now_ns() - since >= 60000000ull) break;
+             usleep(200);
+         }
+-        if (!ai_running) break;
+         ai_block(buf);
+     }
+     return NULL;
+@@ -293,21 +223,14 @@
+             }
+             if (dev) {
+                 extern void sms_gx_set_held_callback(void (*cb)(void));   /* ext/sms_gx gx_platform.cpp */
+-                extern void sms_gx_set_wait_callback(void (*cb)(int ended));   /* ext/sms_gx gx_glthread.cpp */
+                 sms_gx_set_held_callback(colo_audio_window_held);
+-                sms_gx_set_wait_callback(colo_audio_gl_wait);
+                 dev_rate = resampler ? have.freq : RATE;
+-                dev_low = (u32)have.samples * 4;
+                 colo_log("audio: output at %d Hz%s\n", have.freq, resampler ? ", converted from 32000 Hz" : "");
+                 SDL_PauseAudioDevice(dev, 0);
+             } else colo_log("audio: no output device (%s)\n", SDL_GetError());
+         }
+     }
+     dev_queue_max = (u32)((u64)6 * BLOCK_FRAMES * (u64)dev_rate / RATE) * 4;   /* 6 blocks: 30 ms */
+-    /* a device that takes more at a time (512 frames: a low rate, as a headset's 16 kHz) ran dry at every read */
+-    const u32 block_bytes = (u32)((u64)BLOCK_FRAMES * (u64)dev_rate / RATE) * 4;
+-    if (dev_queue_max < dev_low + 2 * block_bytes) dev_queue_max = dev_low + 2 * block_bytes;
+-    for (u32 i = 0; i < BLOCK_FRAMES; i++) fade[i] = (s16)lrint(32767.0 * (0.5 - 0.5 * cos(3.14159265358979323846 * (i + 0.5) / BLOCK_FRAMES)));
+     const char* w = getenv("COLO_AUDIO_WAV");
+     if (w && (wav = fopen(w, "wb"))) wav_header();
+     ai_running = 1;
+@@ -453,17 +376,3 @@
+     /* (refused, where the console could take no interrupt: they are queued for later, as before) */
+     __atomic_store_n(&held_at, refused ? 1 : now_ns(), __ATOMIC_SEQ_CST);
+ }
+-
+-/* The game's thread waits for the GL thread, which runs the driver's calls: at a draw that needs a shader compiled, and
+- * at the frame's swap after it (sms_gx's glt mainWait). On a Mac with nothing cached a compile takes 100 ms or more,
+- * each new area or battle has some, and all that time the game's thread delivered no interrupt, so the sound stopped
+- * too: it played its last 5 ms again every 60 ms between gaps (now a faded gap, ai_main). sms_gx calls this there once
+- * the wait has gone on 5 ms, about every 2 ms, and takes the sound's own interrupts here as the window held does
+- * (colo_audio_window_held: only where the console could take an interrupt), so the music and sounds play on through
+- * it; ended, once it is over, has the AI thread queue those left over at once (not 30 ms later). */
+-void colo_audio_gl_wait(int ended)
+-{
+-    if (!ended) { colo_audio_window_held(); return; }
+-    u64 h = __atomic_load_n(&held_at, __ATOMIC_SEQ_CST);
+-    if (h > 1) __atomic_compare_exchange_n(&held_at, &h, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+-}

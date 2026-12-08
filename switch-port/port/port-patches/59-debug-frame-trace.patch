@@ -1,0 +1,297 @@
+# DEBUG, removable (2026-11-22): the hooks of the frame trace (host/frametrace.c, COLO_FRAME_TRACE=1) in the port's files:
+# each frame's start, the GL thread's sleep and present, and the GX thread's waits for the GL thread. Off unless
+# settings.txt turns it on; Switch only. To take the trace out: delete this patch, host/frametrace.[ch] and the COLO_FT
+# lines of src/ext/sms_gx/src/gx_gxthread.cpp.
+# Also SMS_GX_MERGE_STATS=1 (gx_render.cpp drawBatch): how many draws differ from the one before in uniforms only.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -254,9 +254,14 @@
+ extern "C" void GXPC_SetEdgeAnchor2D(int on);  // gx_render.cpp
+ bool g_gxReplay;   // a stretch run again (split-screen co-op: GXPC_SetReplay)
+ void setReplay(bool on) { g_gxReplay = on; }
++#ifdef __SWITCH__
++// DEBUG (patch 59, SMS_GX_MERGE_STATS=1 logs them): BP writes, those that change nothing, XF words, unchanged ones, CP
++uint64_t g_dbgWrites[6];
++#endif
+ void writeBP(uint32_t value) {
+ #ifdef __SWITCH__
+     GXT_CHECK("writeBP");
++    g_dbgWrites[0]++;
+ #endif
+     uint32_t reg = value >> 24;
+     uint32_t data = value & 0xFFFFFF;
+@@ -325,6 +330,9 @@
+         return;
+     }
+ #endif
++#ifdef __SWITCH__
++    if (g.bp[reg] == data) g_dbgWrites[1]++;
++#endif
+     if (g.bp[reg] != data) {
+         onStateChange();
+         g.bp[reg] = data;
+@@ -339,6 +347,7 @@
+ void writeCP(uint8_t reg, uint32_t value) {
+ #ifdef __SWITCH__
+     GXT_CHECK("writeCP");
++    g_dbgWrites[4]++;
+ #endif
+     switch (reg & 0xF0) {
+     case CP_MATIDX_A: g.cpMatA = value; break;
+@@ -423,6 +432,11 @@
+     }
+     for (uint32_t i = 0; i < count; i++, addr++) {
+         uint32_t v = words[i];
++#ifdef __SWITCH__
++        g_dbgWrites[2]++;
++        if ((addr < XF_MEM_WORDS && g.xfMem[addr] == v) ||
++            (addr >= XF_REG_BASE && addr < XF_REG_BASE + XF_REG_COUNT && g.xfReg[addr - XF_REG_BASE] == v)) g_dbgWrites[3]++;
++#endif
+         if (addr < XF_MEM_WORDS) {
+             if (g.xfMem[addr] != v) {
+ #ifdef __SWITCH__
+diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
+--- a/ext/sms_gx/src/gx_glthread.cpp
++++ b/ext/sms_gx/src/gx_glthread.cpp
+@@ -1,5 +1,8 @@
+ // The GL thread and its command queue (see gx_glthread.h).
+ #include "gx_glthread.h"
++#ifdef __SWITCH__
++#include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace
++#endif
+ #include "gx_internal.h"
+ #ifdef __SWITCH__
+ #include "gx_gxthread.h"
+@@ -180,10 +183,12 @@
+     // the GX thread's waits are not the game's: the hooks below are for the game's thread
+     // (port_wait_end would end the game's own wait for the GX thread)
+     if (gxt::onGxThread()) {
++        COLO_FT(FT_X_GLWAIT_B, 0);  // COLO_FT: DEBUG frame trace
+         std::unique_lock<std::mutex> l(s_mtx);
+         s_mainSleeping.store(true);
+         while (!cond()) s_mainCv.wait_for(l, std::chrono::milliseconds(1));
+         s_mainSleeping.store(false);
++        COLO_FT(FT_X_GLWAIT_E, 0);  // COLO_FT
+         return;
+     }
+ #endif
+@@ -233,8 +238,14 @@
+             if (!more) {
+                 std::unique_lock<std::mutex> l(s_mtx);
+                 s_glSleeping.store(true);
++#ifdef __SWITCH__
++                COLO_FT(FT_L_IDLE_B, 0);  // COLO_FT: DEBUG frame trace
++#endif
+                 while (s_published.load(std::memory_order_acquire) == tail && !s_quit.load())
+                     s_glCv.wait_for(l, std::chrono::milliseconds(2));
++#ifdef __SWITCH__
++                COLO_FT(FT_L_IDLE_E, 0);  // COLO_FT
++#endif
+                 s_glSleeping.store(false);
+             }
+             continue;
+@@ -282,6 +293,10 @@
+     if (total > kRing / 2) fatal("GL thread: a %zu-byte command does not fit its queue", bytes);
+     size_t at = size_t(s_head % kRing);
+     const size_t pad = at + total > kRing ? kRing - at : 0;  // the command does not fit before the end: wrap
++#ifdef __SWITCH__
++    if (gxt::onGxThread() && s_head + pad + total - s_tail.load(std::memory_order_acquire) > kRing)
++        COLO_FT(FT_X_GLROOM, 0);  // COLO_FT: DEBUG frame trace, only when it is full
++#endif
+     mainWait([&] { return s_head + pad + total - s_tail.load(std::memory_order_acquire) <= kRing; });
+     if (pad) {
+         Header* w = reinterpret_cast<Header*>(s_ring + at);
+@@ -304,6 +319,10 @@
+ }
+ 
+ void waitFlag(const std::atomic<int>& done) {
++#ifdef __SWITCH__
++    if (gxt::onGxThread())  // COLO_FT: DEBUG frame trace, the GL call the GX thread waits for
++        COLO_FT(FT_X_GLSYNC, unsigned(uintptr_t(__builtin_return_address(0)) - uintptr_t(&colo_ft_event)));
++#endif
+     mainWait([&] { return done.load(std::memory_order_acquire) != 0; });
+ }
+ 
+@@ -315,6 +334,10 @@
+ void finish() {
+     if (!s_running.load() || t_onGl) return;
+     const uint64_t upto = s_head;
++#ifdef __SWITCH__
++    if (gxt::onGxThread())  // COLO_FT: DEBUG frame trace
++        COLO_FT(FT_X_GLFIN, unsigned(uintptr_t(__builtin_return_address(0)) - uintptr_t(&colo_ft_event)));
++#endif
+     mainWait([&] { return s_tail.load(std::memory_order_acquire) >= upto; });
+ }
+ 
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -8,6 +8,9 @@
+ #include <pthread.h>
+ #endif
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace
++#endif
+ #include "gx_cheat_menu.h"
+ #include "gx_warp_menu.h"
+ #include "gx_quit_prompt.h"
+@@ -1764,7 +1767,9 @@
+                 autosaveOverlayRender(fw, fh);
+                 extOverlayRender(fw, fh);
+                 captureWindow(s_frame, fw, fh);
++                COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
+                 SDL_GL_SwapWindow(s_window);
++                COLO_FT(FT_L_SWAP_E, 0);  // COLO_FT
+                 gx::g_presentsShown.fetch_add(1, std::memory_order_release);
+                 glt::signalFlag(s_presentDone);
+             });
+@@ -1848,7 +1853,13 @@
+                         bindFb(0x8D40, 0);
+                     }
+                 }
++#ifdef __SWITCH__
++                COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
++#endif
+                 SDL_GL_SwapWindow(s_window);
++#ifdef __SWITCH__
++                COLO_FT(FT_L_SWAP_E, 0);  // COLO_FT
++#endif
+             }
+             tSwapped = nowSeconds();
+         });
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3018,6 +3018,116 @@
+         if ((ord >> 6) & 1) used |= 1u << (ord & 7);
+     }
+     for (uint32_t i = 0; i < nind && i < 4; i++) used |= 1u << ((g.bp[BP_RAS1_IREF] >> (6 * i)) & 7);
++#ifdef __SWITCH__
++    {   // DEBUG (patch 59, SMS_GX_MERGE_STATS=1): how many draws differ from the one before in uniform values only (the
++        // XF and material blocks: matrices, lights, TEV colours), and what tells the others apart
++        static int on = -1;
++        if (on < 0) on = getenv("SMS_GX_MERGE_STATS") && getenv("SMS_GX_MERGE_STATS")[0] == '1';
++        if (on) {
++            uint32_t k[64];
++            int n = 0;
++            k[n++] = uint32_t(sp->prog); k[n++] = s_bfmt; k[n++] = uint32_t(s_bclass); k[n++] = used;
++            const int texAt = n;
++            for (int m = 0; m < 8; m++) {
++                if (!(used & (1u << m))) continue;
++                const uint32_t o = m < 4 ? uint32_t(m) : uint32_t(0x20 + m - 4);
++                k[n++] = g.bp[BP_TX_MODE0 + o]; k[n++] = g.bp[BP_TX_MODE1 + o]; k[n++] = g.bp[BP_TX_IMAGE0 + o];
++                k[n++] = g.bp[BP_TX_IMAGE3 + o]; k[n++] = g.bp[BP_TX_TLUT + o];
++            }
++            const int rasAt = n;
++            k[n++] = g.bp[BP_ZMODE]; k[n++] = g.bp[BP_CMODE0]; k[n++] = g.bp[BP_CMODE1]; k[n++] = g.bp[BP_PE_CONTROL];
++            k[n++] = g.bp[BP_ALPHACOMPARE]; k[n++] = (g.bp[BP_GENMODE] >> 14) & 3; k[n++] = g.bp[BP_SCISSOR_TL];
++            k[n++] = g.bp[BP_SCISSOR_BR]; k[n++] = g.bp[BP_SCISSOR_OFS];
++            static uint32_t prev[64];
++            static int prevN = -1, prevTex = 0, prevRas = 0;
++            static uint64_t total, same, why[4];
++            static uint32_t frame0;
++            total++;
++            // (what the uniform-only ones differ in: XF memory by area, XF registers, BP registers by kind)
++            static uint32_t pMem[XF_MEM_WORDS], pReg[XF_REG_COUNT], pBp[256];
++            static uint64_t cat[12], matOnly, matsTex, matsTexColor, bpHist[256];
++            const bool sameKey = n == prevN && !memcmp(k, prev, size_t(n) * 4);
++            if (sameKey) {
++                auto diff = [](const uint32_t* a, const uint32_t* b, int lo, int hi) { return memcmp(a + lo, b + lo, size_t(hi - lo) * 4) != 0; };
++                const uint32_t pmNew = g.xfReg[XFR_MATIDX_A] & 63, pmOld = pReg[XFR_MATIDX_A] & 63;
++                bool inPm = false, outPm = false;
++                for (int w = 0; w < 256; w++) if (g.xfMem[w] != pMem[w]) {
++                    const uint32_t row = uint32_t(w) / 4;
++                    if ((row >= pmNew && row < pmNew + 3) || (row >= pmOld && row < pmOld + 3)) inPm = true; else outPm = true;
++                }
++                bool f[12] = {};
++                f[0] = inPm; f[1] = outPm;
++                f[2] = diff(g.xfMem, pMem, 0x400, 0x500);
++                f[3] = diff(g.xfMem, pMem, 0x500, 0x600);
++                f[4] = diff(g.xfMem, pMem, 0x600, XF_MEM_WORDS);
++                f[5] = diff(g.xfReg, pReg, XFR_MATIDX_A, XFR_MATIDX_B + 1);
++                f[6] = diff(g.xfReg, pReg, XFR_AMB0, XFR_COLOR0CTRL);
++                f[7] = diff(g.xfReg, pReg, 0, XFR_AMB0) || diff(g.xfReg, pReg, XFR_COLOR0CTRL, XFR_MATIDX_A) ||
++                       diff(g.xfReg, pReg, XFR_MATIDX_B + 1, XF_REG_COUNT);
++                f[8] = diff(g.bp, pBp, BP_TEV_REG, BP_TEV_REG + 8) || diff(g.bp, pBp, BP_TEV_KSEL, BP_TEV_KSEL + 8);
++                f[9] = diff(g.bp, pBp, BP_FOG_RANGE, BP_FOG_COLOR + 1);
++                f[10] = diff(g.bp, pBp, 0, BP_TEV_REG) || diff(g.bp, pBp, BP_TEV_REG + 8, BP_FOG_RANGE) ||
++                        diff(g.bp, pBp, BP_FOG_COLOR + 1, BP_TEV_KSEL) || diff(g.bp, pBp, BP_TEV_KSEL + 8, 256);
++                for (int c = 0; c < 11; c++) cat[c] += f[c];
++                for (int r = 0; r < 256; r++) if (g.bp[r] != pBp[r]) bpHist[r]++;   // (which BP registers, below)
++                const bool other = f[4] || f[7] || f[9] || f[10];
++                if (!f[1] && !f[3] && !f[6] && !f[8] && !other) matOnly++;
++                if (!f[6] && !f[8] && !other) matsTex++;
++                if (!other) matsTexColor++;
++            }
++            memcpy(pMem, g.xfMem, sizeof pMem); memcpy(pReg, g.xfReg, sizeof pReg); memcpy(pBp, g.bp, sizeof pBp);
++            if (sameKey) same++;
++            else if (prevN >= 0) {
++                if (k[0] != prev[0]) why[0]++;
++                else if (k[1] != prev[1] || k[2] != prev[2]) why[1]++;
++                else if (k[3] != prev[3] || rasAt != prevRas || memcmp(k + texAt, prev + prevTex, size_t(rasAt - texAt) * 4)) why[2]++;
++                else why[3]++;
++            }
++            memcpy(prev, k, size_t(n) * 4);
++            prevN = n; prevTex = texAt; prevRas = rasAt;
++            if (g_displayFrames - frame0 >= 600) {
++                const double f = double(g_displayFrames - frame0);
++                {   // (and how much of what reaches the renderer changes nothing: gx_fifo.cpp, gx_gxthread.cpp)
++                    extern uint64_t g_dbgWrites[6];
++                    extern uint64_t g_dbgItems;
++                    static uint64_t w0[6], items0;
++                    logmsg("write stats: per frame BP %.0f (%.0f unchanged), XF words %.0f (%.0f unchanged), CP %.0f;"
++                           " GX thread queue items %.0f", double(g_dbgWrites[0] - w0[0]) / f, double(g_dbgWrites[1] - w0[1]) / f,
++                           double(g_dbgWrites[2] - w0[2]) / f, double(g_dbgWrites[3] - w0[3]) / f, double(g_dbgWrites[4] - w0[4]) / f,
++                           double(g_dbgItems - items0) / f);
++                    memcpy(w0, g_dbgWrites, sizeof w0);
++                    items0 = g_dbgItems;
++                }
++                logmsg("merge stats: %.1f draws/frame; %.1f differ from the one before in uniforms only; the others in the program %.1f,"
++                       " vertex format %.1f, textures %.1f, raster state %.1f",
++                       double(total) / f, double(same) / f, double(why[0]) / f, double(why[1]) / f, double(why[2]) / f, double(why[3]) / f);
++                logmsg("merge stats: the uniform-only ones change: position matrix rows %.1f, other matrix rows %.1f, normal matrices %.1f,"
++                       " post matrices %.1f, lights %.1f, matrix indices %.1f, material/ambient colours %.1f, other XF registers %.1f,"
++                       " TEV colours %.1f, fog %.1f, other BP %.1f; only position/normal matrices %.1f, + texture matrices %.1f,"
++                       " + colours %.1f", double(cat[0]) / f, double(cat[1]) / f, double(cat[2]) / f, double(cat[3]) / f,
++                       double(cat[4]) / f, double(cat[5]) / f, double(cat[6]) / f, double(cat[7]) / f, double(cat[8]) / f,
++                       double(cat[9]) / f, double(cat[10]) / f, double(matOnly) / f, double(matsTex) / f, double(matsTexColor) / f);
++                {   // the BP registers they change most
++                    char line[300]; size_t at = 0;
++                    for (int t = 0; t < 10; t++) {
++                        int best = -1;
++                        for (int r = 0; r < 256; r++) if (bpHist[r] && (best < 0 || bpHist[r] > bpHist[best])) best = r;
++                        if (best < 0) break;
++                        if (at < sizeof line) at += size_t(snprintf(line + at, sizeof line - at, " %02x:%.1f", best, double(bpHist[best]) / f));
++                        bpHist[best] = 0;
++                    }
++                    memset(bpHist, 0, sizeof bpHist);
++                    logmsg("merge stats: BP registers they change (per frame):%s", at ? line : " none");
++                }
++                memset(cat, 0, sizeof cat);
++                matOnly = matsTex = matsTexColor = 0;
++                total = same = 0;
++                why[0] = why[1] = why[2] = why[3] = 0;
++                frame0 = g_displayFrames;
++            }
++        }
++    }
++#endif
+     for (int m = 0; m < 8; m++) {
+         if (!(used & (1u << m))) continue;
+         GxTimer tt(&s_texSeconds);
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -508,6 +508,10 @@
+ 
+ u8 colo_frame_wait_mode(u8 mode)
+ {
++#ifdef __SWITCH__
++    extern void colo_ft_frame(void);
++    colo_ft_frame();   /* DEBUG frame trace (host/frametrace.c, COLO_FRAME_TRACE=1) */
++#endif
+     static int adaptive = -1, low;
+     const int fps = frame_rate();   /* (colo_set_fps may change it: the launcher) */
+     extern void colo_vi_frame_wait(void);

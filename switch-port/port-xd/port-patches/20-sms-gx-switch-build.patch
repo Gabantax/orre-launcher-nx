@@ -1,0 +1,19 @@
+# The renderer built with devkitPro's toolchain: Mesa's GL and EGL and SDL2 from the Switch portlibs.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -79,6 +79,13 @@
+     target_link_libraries(sms_gx PUBLIC "-framework CoreFoundation")
+ endif()
+ target_compile_features(sms_gx PRIVATE cxx_std_17)
++# Nintendo Switch (devkitPro's toolchain): Mesa's GL and EGL and SDL2 are in the portlibs
++if(NINTENDO_SWITCH)
++    target_include_directories(sms_gx PRIVATE $ENV{DEVKITPRO}/portlibs/switch/include $ENV{DEVKITPRO}/portlibs/switch/include/SDL2)
++    target_compile_definitions(sms_gx PRIVATE SMS_GX_SWITCH=1)
++    # every other host (x86, Apple's arm64) has a signed char, and this code was only built there
++    target_compile_options(sms_gx PRIVATE -fsigned-char)
++endif()
+ # The SDK functions here that compute in floats round every operation as the
+ # DOL's objects do, which MWCC built without contraction: no host compiler may
+ # fuse a multiply-add (GCC and Clang do on arm64 by default; x86 builds

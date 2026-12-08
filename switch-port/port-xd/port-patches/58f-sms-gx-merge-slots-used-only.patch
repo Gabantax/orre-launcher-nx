@@ -1,0 +1,40 @@
+# Merged batches write only the slots they use: patch 57's matrix block (6 KiB) and 58e's texture block (12 KiB) went
+# whole into the stream for every batch with a slot, though most hold two or three: memcpy was the GX thread's largest
+# item in Pokemon XD's field (2026-11-22). The binding still covers the whole block (its unused slots are never read),
+# up to the stream's end. Switch only.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3086,13 +3086,14 @@
+     if (mtxWrite) {
+         mtxBound = true;
+         mtxPiece = np;
+-        pc[np++] = {s_mtxSlots, sizeof(s_mtxSlots), size_t(s_uboAlign), 0};
++        // (58f: only the slots in use are written; the binding below covers the whole block, the rest never read)
++        pc[np++] = {s_mtxSlots, s_nslots ? size_t(s_nslots) * kMtxSlotFloats * 4 : 16, size_t(s_uboAlign), 0};
+     }
+     int texPiece = -1;
+     if (texWrite) {
+         texBound = true;
+         texPiece = np;
+-        pc[np++] = {s_texSlots, sizeof(s_texSlots), size_t(s_uboAlign), 0};
++        pc[np++] = {s_texSlots, s_texSlotsUsed ? size_t(s_nslots) * kTexSlotFloats * 4 : 16, size_t(s_uboAlign), 0};
+     }
+ #endif
+     const bool streamed = s_bidx.size != 0;
+@@ -3114,11 +3115,13 @@
+     }
+ #ifdef __SWITCH__
+     if (mtxPiece >= 0) {
+-        glBindBufferRange(GL_UNIFORM_BUFFER, 2, s_stream.buf, GLintptr(pc[mtxPiece].at), sizeof(s_mtxSlots));
++        glBindBufferRange(GL_UNIFORM_BUFFER, 2, s_stream.buf, GLintptr(pc[mtxPiece].at),
++                          GLsizeiptr(std::min(sizeof(s_mtxSlots), s_stream.size - pc[mtxPiece].at)));
+         g_glc.uniformBuffer = s_stream.buf;
+     }
+     if (texPiece >= 0) {
+-        glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_stream.buf, GLintptr(pc[texPiece].at), sizeof(s_texSlots));
++        glBindBufferRange(GL_UNIFORM_BUFFER, 3, s_stream.buf, GLintptr(pc[texPiece].at),
++                          GLsizeiptr(std::min(sizeof(s_texSlots), s_stream.size - pc[texPiece].at)));
+         g_glc.uniformBuffer = s_stream.buf;
+     }
+ #endif

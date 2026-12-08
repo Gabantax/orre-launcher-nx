@@ -1,0 +1,85 @@
+# Pokémon XD with the GX thread (patch 28) on the Switch: XD records its layers' commands into FIFOs in game memory and has the GPU run them later (host/xd/gxfifo.c). While a FIFO is recorded the API only encodes (into the game's memory and the API's own copy of the state), so those calls stay on the game's thread (gxt::g_fifoRec, gx_gxthread.h); a FIFO's run (GXPC_FifoRun) is queued with a copy of its bytes and runs on the GX thread (GXPC_FifoRunPlayback), which leaves the recording's state alone. GXFlush, GXBeginDisplayList and a FIFO recorded after another no longer flush the GPU's batch from the game's thread then. Before, XD ran with the GX thread off (patch 52, removed): the decoding and drawing were the game thread's, 9-18 ms of a 20-45 ms frame in the field on the console. Colosseum records no FIFOs: nothing changes for it, nor off the Switch.
+diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
+--- a/ext/sms_gx/src/gx_api.cpp
++++ b/ext/sms_gx/src/gx_api.cpp
+@@ -3,6 +3,9 @@
+ // (decomp/libs/dolphin/src/gx) so that display lists built by GD/J3D and the API
+ // agree bit for bit.
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "gx_gxthread.h"   // (gxt::g_fifoRec)
++#endif
+ #include "sms_gx/gx_pc.h"
+ 
+ #include <dolphin/gx.h>
+@@ -292,7 +295,13 @@
+ }
+ 
+ void GXSetMisc(GXMiscToken, u32) {}
+-void GXFlush(void) { flushDirtyVtx(); flushBatch(); }
++void GXFlush(void) {
++    flushDirtyVtx();
++#ifdef __SWITCH__
++    if (s_api != &g) return;   // (a FIFO being recorded: the GPU's draws are the GX thread's)
++#endif
++    flushBatch();
++}
+ void GXResetWriteGatherPipe(void) {}
+ void GXAbortFrame(void) {}
+ BOOL IsWriteGatherBufferEmpty(void) { return pipeIdle(); }
+@@ -397,14 +406,25 @@
+ // in their order) and run a stretch of one, as the GPU would.
+ void GXPC_FifoRecord(void* dest, void* base, u32 size) {
+     if (s_recording && s_api == &g) return;   // (a display list being recorded)
++#ifdef __SWITCH__
++    // (a FIFO recorded after another: the GPU's draws are the GX thread's then, and none were made here)
++    if (s_api == &g) flushBatch();
++#else
+     flushBatch();
++#endif
+     if (s_api == &g) { s_apiShadow = g; s_api = &s_apiShadow; s_apiShadow.bpMask = 0xFFFFFF; }
+     s_recording = true;
+     setPipeRedirectRing(static_cast<uint8_t*>(dest), static_cast<uint8_t*>(base), static_cast<uint8_t*>(base) + size);
++#ifdef __SWITCH__
++    gx::gxt::g_fifoRec.store(true);   // the API's calls on the game's thread from now on (gx_gxthread.h)
++#endif
+ }
+ void* GXPC_FifoRecordPtr(void) { return s_api != &g ? getPipeRedirect() : nullptr; }
+ void GXPC_FifoRecordEnd(void) {
+     if (s_api == &g) return;
++#ifdef __SWITCH__
++    gx::gxt::g_fifoRec.store(false);
++#endif
+     setPipeRedirect(nullptr);
+     s_recording = false;
+     s_api = &g;
+@@ -440,6 +460,19 @@
+     s_api = api; s_recording = rec; setPipeRedirectRing(redirect, ringBase, ringEnd);
+     return used;   // the caller says what it makes of a stretch that ends inside a command
+ }
++#ifdef __SWITCH__
++// The run alone, on the GX thread (gx_gxthread.cpp's GXPC_FifoRun: a copy of the stretch), while the game's thread
++// goes on recording: the recording's state (s_recording, s_api, the pipe's redirect) is the game thread's, untouched.
++extern "C" u32 GXPC_FifoRunPlayback(const void* data, u32 size) {
++    const uint32_t used = runCommandsUsed(static_cast<const uint8_t*>(data), size);
++    flushBatch();
++    if (used < size) {
++        static int n;
++        if (n++ < 20) logmsg("FIFO run: a stretch of %u bytes ends inside a command at %u (left out)", size, used);
++    }
++    return used;
++}
++#endif
+ 
+ // ================================================================== display lists
+ // a display list begun while a FIFO is being recorded: the FIFO's recording goes on after it ends
+@@ -447,6 +480,9 @@
+ static bool s_dlOuterRec;
+ void GXBeginDisplayList(void* list, u32 size) {
+     flushDirtyVtx();
++#ifdef __SWITCH__
++    if (s_api == &g)   // (a FIFO being recorded: the GPU's draws are the GX thread's)
++#endif
+     flushBatch();
+     s_dlOuter = getPipeRedirect();
+     getPipeRing(&s_dlOuterBase, &s_dlOuterEnd);

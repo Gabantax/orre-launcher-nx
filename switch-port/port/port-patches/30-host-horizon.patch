@@ -1,0 +1,415 @@
+# The host on Horizon (horizon.c): libnx's types, the game's window placed at run time, game code's variadic arguments, threads and their cores, the fixups in the image, the log over nxlink or to the SD card.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/audio.c b/host/audio.c
+--- a/host/audio.c
++++ b/host/audio.c
+@@ -23,6 +23,9 @@
+ #define _GNU_SOURCE
+ #include "colo.h"
+ #include "settings.h"
++#ifdef __SWITCH__
++#include <switch.h>
++#endif
+ #include <SDL2/SDL.h>
+ #include <pthread.h>
+ #include <stdio.h>
+@@ -186,6 +189,13 @@
+ static void* ai_main(void* arg)
+ {
+     (void)arg;
++#ifdef __SWITCH__
++    colo_horizon_set_core(2);   /* beside the retrace; the game has core 0, the renderer core 1 */
++    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);   /* above the driver's shader compilers */
++    const unsigned queued = 16;   /* 80 ms: the console's slower frames must not empty it */
++#else
++    const unsigned queued = 6;    /* 30 ms */
++#endif
+     u64 next = now_ns();
+     const u64 period = 5000000ull;   /* 160 frames at 32 kHz */
+     s16 buf[BLOCK_FRAMES * 2];
+diff --git a/host/colo.h b/host/colo.h
+--- a/host/colo.h
++++ b/host/colo.h
+@@ -16,11 +16,15 @@
+ #include <string.h>
+ #include <signal.h>
+ 
++#ifdef __SWITCH__
++#include <switch/types.h>   /* libnx's u8 ... s64 (its u64 is uint64_t) */
++#else
+ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef unsigned long long u64;
+ typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef long long s64;
++#endif
+ typedef float f32; typedef double f64;
+ typedef u32 gptr;   /* a guest address */
+-#if defined(__linux__)
++#if defined(__linux__) && !defined(__SWITCH__)
+ /* what a C library older than the kernel lacks: the launcher's toolchain links against glibc 2.17, so
+  * the game runs on every distribution the launcher does */
+ #include <sys/mman.h>
+@@ -39,6 +43,9 @@
+ #ifdef __APPLE__
+ #include "macos.h"
+ #endif
++#ifdef __SWITCH__
++#include "horizon.h"
++#endif
+ 
+ #define MEM1_BASE 0x80000000u
+ #define MEM1_SIZE 0x01800000u
+@@ -61,15 +68,28 @@
+ #define COLO_XD_PICTURES 0x00400000u
+ #define COLO_XD_ARENA_HI (COLO_MEM_END - COLO_XD_PICTURES)
+ 
+-#if defined(__APPLE__) && defined(__aarch64__)
++/* COLO_WINDOW: game addresses live in a 4 GiB window at COLO_BASE (native arm64). On the Switch the
++ * window's place is chosen at start (horizon.c: Horizon randomises its regions), so COLO_BASE is a
++ * variable there; it is always 4 GiB-aligned. */
++#if defined(__SWITCH__)
++#ifdef __cplusplus
++extern "C" u64 colo_base;
++#else
++extern u64 colo_base;
++#endif
++#define COLO_BASE colo_base
++#define COLO_WINDOW 1
++#elif defined(__APPLE__) && defined(__aarch64__)
+ #define COLO_BASE 0x10000000000ull   /* 1 TiB, far above what the system maps (tools/befix.py's COLO_BASE) */
++#define COLO_WINDOW 1
+ #else
+ #define COLO_BASE 0ull
++#define COLO_WINDOW 0
+ #endif
+ /* the guest address a host address is, or the address itself outside the window */
+ #define COLO_GUEST_OF(a) (COLO_BASE && ((u64)(a) >> 32) == (COLO_BASE >> 32) ? (u64)(u32)(a) : (u64)(a))
+ static inline void* G(gptr a) { return a ? (void*)(uintptr_t)(COLO_BASE | a) : NULL; }
+-#if COLO_BASE
++#if COLO_WINDOW
+ #ifdef __cplusplus
+ extern "C"
+ #endif
+@@ -125,7 +145,7 @@
+ void colo_gsmem_summary(char* out, size_t n);   /* the game's heap in a line (sdk.c) */
+ void colo_crash_message(const char* what) __attribute__((noreturn));   /* report and exit */
+ void colo_crash_mark(u64 addr, u64 size); /* the range a report's memory map should point out */
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__SWITCH__)
+ void colo_crash_install(void);            /* the exception handler */
+ #else
+ void colo_crash_signal(int sig, siginfo_t* si, void* uc) __attribute__((noreturn));
+@@ -218,6 +238,11 @@
+ int colo_vsnprintf_sysv(char* buf, u32 n, const char* fmt, const void* sysv_va);
+ #define COLO_GAME_VA __attribute__((sysv_abi))
+ #define COLO_GAME_VA_FORMAT(buf, n, fmt) do { __builtin_sysv_va_list ap_; __builtin_sysv_va_start(ap_, fmt);     colo_vsnprintf_sysv((buf), (n), (fmt), ap_); __builtin_sysv_va_end(ap_); } while (0)
++#elif defined(__SWITCH__)
++/* game code keeps Apple's arm64 convention (tools/befix.py --switch): every variadic argument is in
++ * an 8-byte slot on the stack, where an AAPCS64 va_list with its register areas used up reads them */
++#define COLO_GAME_VA
++#define COLO_GAME_VA_FORMAT(buf, n, fmt) do { va_list ap_; va_start(ap_, fmt); ap_.__gr_offs = 0; ap_.__vr_offs = 0;     vsnprintf((buf), (n), (fmt), ap_); va_end(ap_); } while (0)
+ #else
+ #define COLO_GAME_VA
+ #define COLO_GAME_VA_FORMAT(buf, n, fmt) do { va_list ap_; va_start(ap_, fmt); vsnprintf((buf), (n), (fmt), ap_); va_end(ap_); } while (0)
+diff --git a/host/crash.c b/host/crash.c
+--- a/host/crash.c
++++ b/host/crash.c
+@@ -12,6 +12,7 @@
+  * fault the report. */
+ #define _GNU_SOURCE
+ #include "colo.h"
++#ifndef __SWITCH__   /* horizon.c has the Switch's */
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <pthread.h>
+@@ -563,7 +564,7 @@
+ #ifdef _WIN32
+     emit("(game code passes arguments in rcx, rdx, r8, r9 and xmm0-3, then on the stack; game memory is big-endian)\n");
+ #else
+-#if COLO_BASE
++#if COLO_WINDOW
+     emit("(game code passes arguments in x0-x7 and v0-v7; a game address x is at %#llx + x, and game memory is big-endian)\n", COLO_BASE);
+ #else
+     emit("(game code passes arguments in rdi, rsi, rdx, rcx, r8, r9 and xmm0-7; game memory is big-endian)\n");
+@@ -792,3 +793,4 @@
+     char m[1400]; snprintf(m, sizeof m, "The game stopped with an error (game panic): %s  [%s:%d]", b, file ? file : "?", line);
+     colo_crash_message(m);
+ }
++#endif
+diff --git a/host/fn.c b/host/fn.c
+--- a/host/fn.c
++++ b/host/fn.c
+@@ -20,12 +20,26 @@
+     return -1;
+ }
+ 
+-#if COLO_BASE
++#if COLO_WINDOW
+ /* A call from the executable cannot reach the game image, so a game function's symbol there is a
+  * small absolute jump (tools/link_macos.py): the table gets the function itself, for indirect
+  * calls and for crash reports to tell functions apart. */
+ void colo_fntab_resolve(void)
+ {
++#ifdef __SWITCH__
++    /* there the jump reads its target from a slot horizon.c filled (tools/link_switch.py):
++     * adrp x16, slot; ldr x16, [x16, :lo12:slot]; br x16 */
++    for (u32 i = 0; i < colo_fntab_n; i++) {
++        const u32* c = (const u32*)(void*)colo_fntab[i].fn;
++        if ((c[0] & 0x9F00001Fu) != 0x90000010u || (c[1] & 0xFFC003FFu) != 0xF9400210u || c[2] != 0xD61F0200u) continue;
++        s64 imm = (s64)(((c[0] >> 5 & 0x7FFFF) << 2) | (c[0] >> 29 & 3)) << 12;
++        imm = (imm << 31) >> 31;   /* 33 bits, signed */
++        u64 page = ((u64)(uintptr_t)c & ~0xFFFull) + (u64)imm;
++        const u64* slot = (const u64*)(uintptr_t)(page + ((c[1] >> 10 & 0xFFF) << 3));
++        colo_fntab[i].fn = (void (*)(void))(uintptr_t)*slot;
++    }
++    return;
++#endif
+     for (u32 i = 0; i < colo_fntab_n; i++) {
+         const u32* c = (const u32*)(void*)colo_fntab[i].fn;
+         if ((c[0] & 0xFFE0001Fu) != 0xD2800010u || (c[1] & 0xFFE0001Fu) != 0xF2A00010u ||
+diff --git a/host/gsthread.c b/host/gsthread.c
+--- a/host/gsthread.c
++++ b/host/gsthread.c
+@@ -15,8 +15,8 @@
+ #define _GNU_SOURCE
+ #include "colo.h"
+ #include <stdlib.h>
+-#if defined(_WIN32) || defined(__APPLE__)
+-/* Windows and macOS: the same with colo_ctx_make / colo_ctx_swap (win32.c, macos.c) */
++#if defined(_WIN32) || defined(__APPLE__) || defined(__SWITCH__)
++/* Windows, macOS and the Switch: the same with colo_ctx_make / colo_ctx_swap (win32.c, macos.c, horizon.c) */
+ #define COLO_CTX 1
+ typedef ColoCtx CoCtx;
+ #define swapcontext(from, to) colo_ctx_swap((from), (to))
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -16,6 +16,11 @@
+ #include <unistd.h>
+ #ifdef _WIN32
+ #include <windows.h>
++#elif defined(__SWITCH__)
++#include <switch.h>
++#include <dirent.h>
++#include <strings.h>
++#include <sys/stat.h>
+ #elif defined(__APPLE__)
+ #include <sys/mman.h>
+ #include <fcntl.h>
+@@ -263,6 +268,8 @@
+     VirtualAlloc(G(0xCC000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+     VirtualAlloc(G(0xE0000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+ }
++#elif defined(__SWITCH__)
++/* colo_print_addr, colo_backtrace: horizon.c */
+ #else
+ static void on_signal(int sig, siginfo_t* si, void* uc)
+ {
+@@ -324,7 +331,7 @@
+ {
+ #ifdef _WIN32
+     colo_win32_init();
+-#elif !defined(__APPLE__)
++#elif !defined(__APPLE__) && !defined(__SWITCH__)
+     if (getenv("COLO_PTRACE")) prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);   /* debugging: let gdb -p attach */
+ #endif
+     colo_argc = argc; colo_argv = argv;
+@@ -340,6 +347,8 @@
+ #ifdef _WIN32
+     colo_crash_install();
+     map_memory();
++#elif defined(__SWITCH__)
++    /* MEM1 and the rest of the window are mapped (horizon.c, before main's first game call) */
+ #else
+     struct sigaction sa = {0}; sa.sa_sigaction = on_signal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+     sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
+@@ -374,7 +383,7 @@
+     if (want > base) map_more(memfd, base, want);
+     mmap(G(0xCC000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+     mmap(G(0xE0000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+-#if COLO_BASE
++#if COLO_WINDOW
+     /* On the console a pointer wraps at 4 GiB; here game code's arithmetic does not, so a file
+      * offset plus a base in MEM1 (the i32 index a large unsigned value makes negative) or a
+      * physical address plus 0x80000000 can land just outside the window. MEM1 is there too,
+@@ -395,7 +404,7 @@
+     low_memory();
+     window_icon();
+     extern void colo_apply_fixups(void); colo_apply_fixups();
+-#if COLO_BASE
++#if COLO_WINDOW
+     extern void colo_fntab_resolve(void); colo_fntab_resolve();
+ #endif
+     colo_os_start(game_entry);
+@@ -404,6 +413,17 @@
+ 
+ int main(int argc, char** argv)
+ {
++#ifdef __SWITCH__
++    /* the log: to the PC through nxlink when started from it, else to the SD card */
++    socketInitializeDefault();
++    if (nxlinkStdio() < 0) {
++        socketExit();
++        freopen(COLO_SWITCH_DIR "/colosseum.log", "w", stderr);
++    }
++    setvbuf(stderr, NULL, _IOLBF, 0);
++    switch_settings();
++    colo_horizon_init();   /* the window, MEM1 and the game's code: before anything calls them */
++#endif
+ #ifdef __APPLE__
+     colo_macos_load_game();   /* the game's code and data (macos.c): before anything calls them */
+     setvbuf(stderr, NULL, _IONBF, 0);
+@@ -451,6 +471,11 @@
+ __attribute__((section(".rdata$colo_fixups_z"), aligned(4))) const u32 colo_fixups_z[1] = {0};
+ #define __start_colo_fixups colo_section_bound(colo_fixups_a + 1)   /* (as the constructors' table: GCC may drop the walk) */
+ #define __stop_colo_fixups colo_section_bound(colo_fixups_z)
++#elif defined(__SWITCH__)
++/* in the image, where horizon.c found it */
++extern void* colo_game_fixups_start; extern void* colo_game_fixups_stop;
++#define __start_colo_fixups ((u32*)colo_game_fixups_start)
++#define __stop_colo_fixups ((u32*)colo_game_fixups_stop)
+ #else
+ extern u32 __start_colo_fixups[] __attribute__((weak));
+ extern u32 __stop_colo_fixups[] __attribute__((weak));
+@@ -458,7 +483,7 @@
+ void colo_apply_fixups(void)
+ {
+     int n = 0;
+-#if COLO_BASE
++#if COLO_WINDOW
+     /* a pointer is 8 bytes here and the slots are words: the table holds slot and address */
+     typedef struct { u32* slot; const void* target; } Fixup;
+     for (const Fixup* p = (const Fixup*)__start_colo_fixups; p < (const Fixup*)__stop_colo_fixups; p++) {
+@@ -474,7 +499,7 @@
+ #endif
+     colo_log("fixups: %d\n", n);
+ }
+-#if COLO_BASE
++#if COLO_WINDOW
+ /* GA of an address outside the game's window: the game would keep the wrong pointer */
+ void colo_ga_outside(const void* p)
+ {
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -25,6 +25,30 @@
+ typedef void* colo_jmp_buf[5];
+ #define colo_setjmp(b) __builtin_setjmp(b)
+ #define colo_longjmp(b) __builtin_longjmp(b, 1)
++#elif defined(__SWITCH__)
++typedef jmp_buf colo_jmp_buf;
++#define colo_setjmp(b) setjmp(b)
++#define colo_longjmp(b) longjmp(b, 1)
++/* a host thread running game code: a pthread of libnx's that moves to its stack in the window at once
++ * (horizon.c), since libnx always puts a thread's own stack in the system's stack region */
++typedef struct { void* (*fn)(void*); void* arg; gptr stack; u32 size; } ThreadStart;
++static void* thread_on_window_stack(void* p)
++{
++    ThreadStart s = *(ThreadStart*)p;
++    free(p);
++    colo_horizon_set_core(0);   /* the game's threads take turns (one runs at a time): core 0 */
++    return colo_run_on_stack(s.stack, s.size, s.fn, s.arg);
++}
++static int colo_thread_create(pthread_t* t, void* (*fn)(void*), void* arg, gptr stack, u32 size)
++{
++    ThreadStart* s = malloc(sizeof *s);
++    *s = (ThreadStart){fn, arg, stack, size};
++    pthread_attr_t a; pthread_attr_init(&a);
++    pthread_attr_setstacksize(&a, 128u << 10);   /* the host's own calls only */
++    int r = pthread_create(t, &a, thread_on_window_stack, s);
++    pthread_attr_destroy(&a);
++    return r;
++}
+ #else
+ #include <sys/mman.h>
+ #ifdef __APPLE__   /* colo_mmap_noreplace (macos.c) */
+@@ -151,6 +175,9 @@
+ #ifdef __APPLE__
+     /* the region is reserved (colo_macos_load_game); what is not handed out stays a guard */
+     int ok = mprotect(G(a), size, PROT_READ | PROT_WRITE) == 0;
++#elif defined(__SWITCH__)
++    errno = ENOMEM;
++    int ok = colo_horizon_map_rw(G(a), size);
+ #else
+     int ok = low_reserved ? mprotect(G(a), size, PROT_READ | PROT_WRITE) == 0
+                           : mmap(G(a), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == G(a);
+@@ -704,7 +731,7 @@
+     reschedule();
+     if (me->detached) me->state = 0;
+     pthread_mutex_unlock(&L);
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(__SWITCH__)
+     colo_thread_exit();
+ #else
+ #ifdef __APPLE__
+@@ -876,6 +903,9 @@
+ static void* retrace_thread(void* p)
+ {
+     (void)p;
++#ifdef __SWITCH__
++    colo_horizon_set_core(2);   /* beside the audio; the renderer has core 1 */
++#endif
+     struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
+     double speed = getenv("COLO_SPEED") ? atof(getenv("COLO_SPEED")) : 1.0;   /* testing: run the console's clock faster */
+     if (speed <= 0) speed = 1.0;
+@@ -886,7 +916,10 @@
+         int tenths = colo_clock_tenths();
+         long p = period * 10 / tenths;
+         next.tv_nsec += p; while (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
+-#if defined(_WIN32) || defined(__APPLE__)
++#ifdef __SWITCH__
++        colo_horizon_poll();
++#endif
++#if defined(_WIN32) || defined(__APPLE__) || defined(__SWITCH__)
+         colo_sleep_until(&next);
+ #else
+         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+@@ -1114,8 +1147,9 @@
+         const int stuck = e ? atoi(e) : 10;
+         if (stuck > 0) { pthread_t st; pthread_create(&st, NULL, stuck_thread, (void*)(intptr_t)stuck); }
+     }
+-#ifdef __APPLE__
+-    /* the main thread runs it: the window and its events belong to the main thread on macOS */
++#if defined(__APPLE__) || defined(__SWITCH__)
++    /* the main thread runs it: the window and its events belong to the main thread on macOS (and
++     * on the Switch SDL's applet events are the main thread's too) */
+     t->pt = pthread_self();
+     colo_run_on_stack(t->stack, t->stack_size, boot_main, t);
+ #else
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -101,7 +101,11 @@
+ void OSReport(const char* fmt, ...)
+ {
+     char b[2048];
++#ifdef __SWITCH__
++    COLO_GAME_VA_FORMAT(b, sizeof b, fmt);   /* game code's variadic arguments (colo.h) */
++#else
+     va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
++#endif
+     static int on = -1; if (on < 0) on = getenv("COLO_OSREPORT") != NULL;
+     if (on) colo_log("[OSReport] %s", b);   /* (colo_log keeps it for a crash report) */
+     else { colo_ring_add("[OSReport] "); colo_ring_add(b); }
+@@ -109,7 +113,11 @@
+ void OSPanic(const char* file, int line, const char* fmt, ...)
+ {
+     char b[2048];
++#ifdef __SWITCH__
++    COLO_GAME_VA_FORMAT(b, sizeof b, fmt);
++#else
+     va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
++#endif
+     char m[2300]; snprintf(m, sizeof m, "OSPanic %s:%d: %s", file, line, b);
+     colo_crash_message(m);
+ }
+diff --git a/host/xd/gsthread.c b/host/xd/gsthread.c
+--- a/host/xd/gsthread.c
++++ b/host/xd/gsthread.c
+@@ -8,7 +8,7 @@
+ #define _GNU_SOURCE
+ #include "../colo.h"
+ #include <stdlib.h>
+-#if defined(_WIN32) || defined(__APPLE__)
++#if defined(_WIN32) || defined(__APPLE__) || defined(__SWITCH__)
+ #define COLO_CTX 1
+ typedef ColoCtx CoCtx;
+ #define swapcontext(from, to) colo_ctx_swap((from), (to))

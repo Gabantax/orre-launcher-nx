@@ -1,0 +1,21 @@
+# Port aid: each of the game's tasks (GSgappUpdate) timed for COLO_TASK_TIMES=1 (host/sdk.c), to see where a frame's time goes on the Switch (Phenac's water: 22 ms a frame).
+diff --git a/src/game/gs_gapp.c b/src/game/gs_gapp.c
+index 03a9ae4..35f8c03 100644
+--- a/src/game/gs_gapp.c
++++ b/src/game/gs_gapp.c
+@@ -158,9 +158,15 @@ void GSgappUpdate(void) {
+     while (task != NULL) {
+         next = task->next;
+         if (task->state == GAPP_STATE_UPDATE && task->blocked == FALSE) {
++            /* (port aid: each task timed, COLO_TASK_TIMES=1, host/sdk.c) */
++            extern void colo_task_begin(void);
++            extern void colo_task_end(u32 fn);
++            u32 fnAddr = (u32)task->callback;
+             lbl_8047AC94 = task;
++            colo_task_begin();
+             task->callback(((u32)task - (u32)lbl_8047AC7C) / sizeof(GSgappTask) + 1,
+                            task->param);
++            colo_task_end(fnAddr);
+         }
+         task = next;
+     }

@@ -1,0 +1,67 @@
+# The Switch's settings: sdmc:/switch/colosseum/settings.txt, and defaults chosen for the console (resolution by docked or handheld, shader preparation, smaller GPU buffers, frame pacing).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -431,6 +431,61 @@
+     return 0;
+ }
+ 
++#ifdef __SWITCH__
++/* The Switch's settings: COLO_SWITCH_DIR/settings.txt holds KEY=VALUE lines (the same variables
++ * run.sh and the launcher set on a PC: SMS_GX_SCALE, COLO_FPS, SMS_TEXTURE_PACKS ...); what it does
++ * not set gets the defaults below, chosen for the console: 60 fps (movies at their own 30), 2x internal
++ * resolution docked (1080p output), 1x handheld (720p), OpenGL (Mesa), HD texture packs from the SD card. */
++static void switch_settings(void)
++{
++    FILE* f = fopen(COLO_SWITCH_DIR "/settings.txt", "r");
++    if (f) {
++        char l[512];
++        while (fgets(l, sizeof l, f)) {
++            char* e = strchr(l, '=');
++            if (l[0] == '#' || !e) continue;
++            *e = 0;
++            char* v = e + 1; v[strcspn(v, "\r\n")] = 0;
++            setenv(l, v, 1);
++        }
++        fclose(f);
++    }
++    mkdir(COLO_SWITCH_DIR "/cache", 0755);
++    int docked = colo_horizon_docked();
++    static const char* const def[][2] = {
++        {"SMS_GX_BACKEND", "opengl"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
++        {"SMS_FULLSCREEN", "0"},   /* the window is the screen; desktop fullscreen took a 1080p mode in handheld too, cut off */
++        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
++        /* the warm-up's list is another game's (sms_gx came from the Super Mario Sunshine port): this
++         * game's own programs are kept as keys and compiled in the background at start instead */
++        {"SMS_GX_SHADER_WARMUP", "0"}, {"SMS_GX_KEY_CACHE", COLO_SWITCH_DIR "/cache/shader-keys.bin"}, {"SMS_GX_ASYNC_SHADERS", "1"},
++        /* (not by default: on the console its programs took over a minute at each start, the driver's
++         * cache does not keep their GPU code, and they cost frame time; each material's own program is
++         * prepared at the first start instead) */
++        {"SMS_GX_GENERIC_FALLBACK", "0"},
++        /* the programs prepared at an earlier start: all made again behind the "Loading shaders" screen
++         * at each start, from the driver's cache (switch/mesa-shader-cache.patch keeps the GPU code: a
++         * few ms each), so that none is compiled while playing; after a new Mesa (its cache starts
++         * over) that screen compiles them once more, instead of the game's frames (0: on the fly) */
++        {"SMS_GX_LOAD_ALL", "1"},
++        {"SMS_GX_KEY_SEED", COLO_SWITCH_DIR "/shader-keys-seed.bin"},
++        {"COLO_BINDINGS", COLO_SWITCH_DIR "/bindings.txt"},
++        /* the renderer's stream ring and display-list arena are sized for a PC (128 + 64 MB of GPU memory):
++         * a frame here draws a few MB */
++        {"SMS_GX_STREAM_MB", "32"}, {"SMS_GX_ARENA_MB", "32"}, {"SMS_MOUSE_CAMERA", "0"},
++        /* the GX thread (patch 28: GX work off the game's thread); vertex data stays in the persistent map
++         * (SMS_GX_PERSISTENT_MAP=0 looked faster in Citron, but on the console the GL thread's work rose 5.5 -> 13.8 ms) */
++        {"SMS_GX_THREAD", "1"},
++        {"HOME", COLO_SWITCH_DIR}, {"XDG_DATA_HOME", COLO_SWITCH_DIR "/data"}, {"XDG_STATE_HOME", COLO_SWITCH_DIR "/state"},
++        {"XDG_CACHE_HOME", COLO_SWITCH_DIR "/cache"}, {"SMS_TEXTURE_PACKS", COLO_SWITCH_DIR "/textures"},
++        {"MESA_SHADER_CACHE_DIR", COLO_SWITCH_DIR "/cache/mesa"},
++    };
++    for (size_t i = 0; i < sizeof def / sizeof def[0]; i++) setenv(def[i][0], def[i][1], 0);
++    setenv("SMS_GX_SCALE", docked ? "2" : "1", 0);
++    setenv("SMS_WINDOW_SIZE", docked ? "1920x1080" : "1280x720", 0);
++}
++#endif
++
+ int main(int argc, char** argv)
+ {
+ #ifdef __SWITCH__

@@ -1,0 +1,95 @@
+# CMPR textures go to the GPU as BC1 (DXT1), which it reads as they are, instead of decoded to RGBA8: an eighth of the
+# memory and texture traffic. Colosseum's building site is held by the GPU at the handheld clock (60 fps at GPU 614.4
+# MHz with the CPU at stock, 48 at 460.8 with the CPU at 1785, 2026-11-24), its costliest draws reading CMPR
+# textures. Textures with a transparent texel (index 3 of a three-colour block) stay RGBA8: the decoder keeps that
+# texel's colour for materials that ignore texture alpha, BC1 would make it black. SMS_GX_CMPR_BC1=0: all RGBA8.
+# Switch only.
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -258,6 +258,58 @@
+ static uint32_t s_maxBytes = 0;
+ static uint32_t s_gen = 1;
+ static std::vector<uint8_t> s_decodeBuf, s_prevLevelBuf;
++#ifdef __SWITCH__
++// CMPR as BC1 (DXT1), which the GPU reads as it is: an eighth of RGBA8's memory traffic. Colosseum's building site
++// is held by the GPU at the handheld clock (60 fps at GPU 614.4 MHz with the CPU at stock, 48 at 460.8 with the CPU
++// at 1785, 2026-11-24), its costliest draws reading 256x256 and 512x512 CMPR textures. Only textures whose every
++// texel is opaque: the decoder keeps a transparent texel's colour (index 3 of a three-colour block) for materials that
++// ignore texture alpha, which BC1 would make black; those stay RGBA8. SMS_GX_CMPR_BC1=0: all RGBA8, as before.
++static bool cmprAsBc1() {
++    static int on = -1;
++    if (on < 0) on = getenv("SMS_GX_CMPR_BC1") && getenv("SMS_GX_CMPR_BC1")[0] == '0' ? 0 : 1;
++    return on != 0;
++}
++// whether no three-colour block (c0 <= c1) in any level uses index 3 (transparent)
++static bool cmprOpaque(const uint8_t* src, uint32_t w, uint32_t h, uint32_t levels) {
++    for (uint32_t l = 0; l < levels; l++) {
++        const uint32_t bytes = texLevelBytes(14, w, h);
++        for (uint32_t o = 0; o < bytes; o += 8) {
++            const uint8_t* b = src + o;
++            if (uint32_t(b[0] << 8 | b[1]) > uint32_t(b[2] << 8 | b[3])) continue;
++            for (int r = 0; r < 4; r++)
++                if (b[4 + r] & (b[4 + r] >> 1) & 0x55) return false;
++        }
++        src += bytes;
++        w = w > 1 ? w / 2 : 1;
++        h = h > 1 ? h / 2 : 1;
++    }
++    return true;
++}
++// one level: CMPR's 8x8 tiles of four 4x4 sub-blocks (big-endian colours, the row's first texel in the top bits) to
++// BC1's 4x4 blocks in rows (little-endian, the first texel in the bottom bits)
++static void cmprToBc1(const uint8_t* src, uint32_t w, uint32_t h, std::vector<uint8_t>& out) {
++    const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, cols = (w + 7) / 8, rows = (h + 7) / 8;
++    out.assign(size_t(bw) * bh * 8, 0);
++    for (uint32_t ty = 0; ty < rows; ty++)
++        for (uint32_t tx = 0; tx < cols; tx++, src += 32)
++            for (uint32_t sb = 0; sb < 4; sb++) {
++                const uint32_t bx = tx * 2 + (sb & 1), by = ty * 2 + (sb >> 1);
++                if (bx >= bw || by >= bh) continue;
++                const uint8_t* b = src + sb * 8;
++                uint8_t* o = &out[(size_t(by) * bw + bx) * 8];
++                o[0] = b[1];
++                o[1] = b[0];
++                o[2] = b[3];
++                o[3] = b[2];
++                for (int r = 0; r < 4; r++) {
++                    const uint8_t v = b[4 + r];
++                    o[4 + r] = uint8_t((v >> 6) | ((v >> 2) & 0x0C) | ((v << 2) & 0x30) | (v << 6));
++                }
++            }
++}
++static std::vector<uint8_t> s_bc1Buf;
++static uint32_t s_bc1Count, s_bc1Kept;
++#endif
+ 
+ // How far a decoded mip level (w x h RGBA8) is from a 2x2 box reduction of
+ // the level above it (pw x ph): the mean difference per channel, 0..255.
+@@ -881,9 +933,26 @@
+         uint32_t pw = w, ph = h;
+         float mipDiff = 0.0f;
+         std::vector<float> coverage;  // for the replacement's levels (hiresNoteOriginal)
++#ifdef __SWITCH__
++        bool bc1 = false;
++        if ((fmt & 15) == 14 && cmprAsBc1()) {
++            bc1 = cmprOpaque(ptr, w, h, levels);
++            if (bc1) s_bc1Count++;
++            else s_bc1Kept++;
++            if ((s_bc1Count + s_bc1Kept) % 200 == 1)
++                logmsg("textures: %u CMPR as BC1, %u kept RGBA8 (transparent texels)", s_bc1Count, s_bc1Kept);
++        }
++#endif
+         for (uint32_t l = 0; l < levels; l++) {
+             s_decodeBuf.resize(size_t(lw) * lh * 4);
+             decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
++#ifdef __SWITCH__
++            if (bc1) {
++                cmprToBc1(src, lw, lh, s_bc1Buf);
++                glCompressedTexImage2D(GL_TEXTURE_2D, GLint(l), 0x83F0 /* COMPRESSED_RGB_S3TC_DXT1 */, GLsizei(lw),
++                                       GLsizei(lh), 0, GLsizei(s_bc1Buf.size()), s_bc1Buf.data());
++            } else
++#endif
+             glTexImage2D(GL_TEXTURE_2D, GLint(l), GL_RGBA8, GLsizei(lw), GLsizei(lh), 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                          s_decodeBuf.data());
+             if (!e.hires.empty()) coverage.push_back(alphaCoverage(s_decodeBuf.data(), size_t(lw) * lh));

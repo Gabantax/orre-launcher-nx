@@ -1,0 +1,161 @@
+# A cache in memory of what was read from the SD card's disc image: each floor change in Phenac reads the area's files again (1-2.5 MiB, 50-120 ms of SD reads at stock handheld clocks), and the disc never changes. Blocks of 64 KiB, least recently used given up first, COLO_DISC_CACHE_MB (default 64, 0 = as before); COLO_DISC_LOG's burst line counts hits. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/dvd.c b/host/dvd.c
+--- a/host/dvd.c
++++ b/host/dvd.c
+@@ -47,6 +47,111 @@
+     sd_open = 1;
+     return 1;
+ }
++/* A cache of what was read from the SD card (COLO_DISC_CACHE_MB, default 64, 0 = off): an area's files come back
++ * on each floor change (1-2.5 MiB, 50-120 ms of SD reads in Phenac), and the disc never changes. Blocks of 64 KiB,
++ * the least recently used given up first; everything under disc_lock. */
++#define DC_BLOCK 0x10000u
++typedef struct DcBlk { u64 idx; u32 n; u8* data; struct DcBlk *hnext, *prev, *next; } DcBlk;
++static DcBlk* dc_hash[4096];
++static DcBlk dc_lru = { .prev = &dc_lru, .next = &dc_lru };   /* most recently used first */
++static u64 dc_bytes, dc_max, dc_hits, dc_misses;
++/* through a buffer of ours: while the file service writes into memory the kernel takes those pages
++ * from the process, and another thread touching the game's memory there (the GX thread) faults */
++static u8 bounce[0x80000];
++static int dc_on(void)
++{
++    static int init;
++    if (!init) {
++        const char* e = getenv("COLO_DISC_CACHE_MB");
++        dc_max = (u64)(e ? strtoull(e, NULL, 0) : 64) << 20;
++        init = 1;
++        colo_log("disc: read cache %llu MiB\n", (unsigned long long)(dc_max >> 20));
++    }
++    return dc_max != 0;
++}
++static void dc_unlink(DcBlk* k) { k->prev->next = k->next; k->next->prev = k->prev; }
++static void dc_front(DcBlk* k) { k->next = dc_lru.next; k->prev = &dc_lru; dc_lru.next->prev = k; dc_lru.next = k; }
++static DcBlk* dc_find(u64 idx)
++{
++    for (DcBlk* k = dc_hash[idx % 4096]; k; k = k->hnext) if (k->idx == idx) return k;
++    return NULL;
++}
++/* a block for idx: a new one while the budget allows (and memory gives it), else the least recently used */
++static DcBlk* dc_add(u64 idx)
++{
++    DcBlk* k = NULL;
++    if (dc_bytes + DC_BLOCK <= dc_max) {
++        k = calloc(1, sizeof *k);
++        /* whole pages of its own: the file service never writes here, but keep it off others' pages anyway */
++        if (k && !(k->data = aligned_alloc(0x1000, DC_BLOCK))) { free(k); k = NULL; }
++        if (k) dc_bytes += DC_BLOCK;
++        else dc_max = dc_bytes;   /* memory is short: stay at this size */
++    }
++    if (!k) {
++        if (dc_lru.prev == &dc_lru) return NULL;
++        k = dc_lru.prev;
++        dc_unlink(k);
++        DcBlk** pp = &dc_hash[k->idx % 4096];
++        while (*pp != k) pp = &(*pp)->hnext;
++        *pp = k->hnext;
++    }
++    k->idx = idx;
++    k->hnext = dc_hash[idx % 4096]; dc_hash[idx % 4096] = k;
++    dc_front(k);
++    return k;
++}
++static u64 dc_read(u8* dst, u64 off, u64 len, Result* rc)
++{
++    u64 got = 0;
++    while (got < len) {
++        const u64 pos = off + got, b = pos / DC_BLOCK, in = pos - b * DC_BLOCK;
++        DcBlk* k = dc_find(b);
++        if (k) {
++            dc_hits++;
++            dc_unlink(k); dc_front(k);
++            if (in >= k->n) break;   /* the end of the disc */
++            u64 c = k->n - in < len - got ? k->n - in : len - got;
++            memcpy(dst + got, k->data + in, c);
++            got += c;
++            if (k->n < DC_BLOCK && got < len) break;
++            continue;
++        }
++        /* the blocks not held from here on, in one read */
++        const u64 end = (off + len + DC_BLOCK - 1) / DC_BLOCK;
++        u64 m = b + 1;
++        while (m < end && m - b < sizeof bounce / DC_BLOCK && !dc_find(m)) m++;
++        u64 n = 0;
++        *rc = fsFileRead(&sd_disc, (s64)(b * DC_BLOCK), bounce, (m - b) * DC_BLOCK, FsReadOption_None, &n);
++        if (R_FAILED(*rc)) break;
++        dc_misses += m - b;
++        {   /* COLO_DISC_LOG=1: which file each read from the card was for */
++            static int log = -1;
++            if (log < 0) log = getenv("COLO_DISC_LOG") != NULL;
++            if (log) {
++                const char* name = "?";
++                for (u32 i = 1; fst && i < fst_n; i++) {
++                    const u8* e = fst + i * 12;
++                    if (!e[0] && pos >= be32p(e + 4) && pos < (u64)be32p(e + 4) + be32p(e + 8)) {
++                        name = (const char*)fst + fst_strs + (be32p(e) & 0xFFFFFF); break;
++                    }
++                }
++                colo_log("disc: card read %s at 0x%llx, %llu KiB asked, %llu blocks\n", name, (unsigned long long)pos,
++                         (unsigned long long)(len >> 10), (unsigned long long)(m - b));
++            }
++        }
++        for (u64 i = b; i < m && (i - b) * DC_BLOCK < n; i++) {
++            const u64 at = (i - b) * DC_BLOCK;
++            DcBlk* nb = dc_add(i);
++            if (nb) { nb->n = (u32)(n - at < DC_BLOCK ? n - at : DC_BLOCK); memcpy(nb->data, bounce + at, nb->n); }
++        }
++        if (in >= n) break;
++        const u64 c = n - in < len - got ? n - in : len - got;
++        memcpy(dst + got, bounce + in, c);
++        got += c;
++        if (n < (m - b) * DC_BLOCK && got < len) break;
++    }
++    return got;
++}
+ #endif
+ 
+ s64 colo_disc_read(void* dst, u64 off, u64 len)
+@@ -77,32 +182,34 @@
+         u64 got = 0;
+         colo_horizon_io_begin();
+         const u64 t0 = armGetSystemTick();
+-        /* through a buffer of ours: while the file service writes into memory the kernel takes those pages
+-         * from the process, and another thread touching the game's memory there (the GX thread) faults */
+-        static u8 bounce[0x80000];
+         Result rc = 0;
+         pthread_mutex_lock(&disc_lock);
+-        while (R_SUCCEEDED(rc) && got < len) {
++        const u64 h0 = dc_hits, m0 = dc_misses;
++        if (dc_on()) got = dc_read(dst, off, len, &rc);
++        else while (R_SUCCEEDED(rc) && got < len) {
+             u64 n = 0, want = len - got < sizeof bounce ? len - got : sizeof bounce;
+             rc = fsFileRead(&sd_disc, (s64)(off + got), bounce, want, FsReadOption_None, &n);
+             memcpy((u8*)dst + got, bounce, n);
+             got += n;
+             if (n < want) break;
+         }
++        const u64 dh = dc_hits - h0, dm = dc_misses - m0;
+         pthread_mutex_unlock(&disc_lock);
+         const u64 t1 = armGetSystemTick();
+         colo_horizon_io_end();
+         {   /* COLO_DISC_LOG=1: how much each burst of reads took (a burst ends after 300 ms without one) */
+-            static int log = -1; static u64 bytes, ticks, reads, first, last;
++            static int log = -1; static u64 bytes, ticks, reads, first, last, hits, misses;
+             if (log < 0) log = getenv("COLO_DISC_LOG") != NULL;
+             if (log) {
+                 if (reads && armTicksToNs(t0 - last) > 300000000ull) {
+-                    colo_log("disc: %llu reads, %.2f MiB in %.1f ms of reading (burst over %.1f ms)\n", (unsigned long long)reads,
+-                             bytes / 1048576.0, armTicksToNs(ticks) / 1e6, armTicksToNs(last - first) / 1e6);
+-                    bytes = ticks = reads = 0;
++                    colo_log("disc: %llu reads, %.2f MiB in %.1f ms of reading (burst over %.1f ms), cache %llu of %llu blocks hit, "
++                             "%.1f MiB held\n", (unsigned long long)reads, bytes / 1048576.0, armTicksToNs(ticks) / 1e6,
++                             armTicksToNs(last - first) / 1e6, (unsigned long long)hits, (unsigned long long)(hits + misses),
++                             dc_bytes / 1048576.0);
++                    bytes = ticks = reads = hits = misses = 0;
+                 }
+                 if (!reads) first = t0;
+-                reads++; bytes += got; ticks += t1 - t0; last = t1;
++                reads++; bytes += got; ticks += t1 - t0; last = t1; hits += dh; misses += dm;
+             }
+         }
+         return R_SUCCEEDED(rc) ? (s64)got : 0;

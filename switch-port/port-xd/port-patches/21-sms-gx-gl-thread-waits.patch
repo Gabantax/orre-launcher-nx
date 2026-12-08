@@ -1,0 +1,74 @@
+# The GL thread on Horizon: the platform is told when the game's thread waits for it (so the sound can go on, host/os.c) and which thread is the GL one (its core, the profiler); a second context that shares its objects (the shader compiler).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
+--- a/ext/sms_gx/src/gx_glthread.cpp
++++ b/ext/sms_gx/src/gx_glthread.cpp
+@@ -46,6 +46,16 @@
+ std::atomic<bool> s_quit{false};
+ thread_local bool t_onGl = false;
+ std::thread* s_thread = nullptr;
++}  // namespace
++}}  // (reopened below)
++// the platform's hook for a thread of the renderer's (the Switch puts the GL thread on a core of its own)
++extern "C" __attribute__((weak)) void port_thread_started(const char* name) { (void)name; }
++// the platform's hooks around a wait of the game's thread for the GL thread (the Switch's port lets
++// the audio interrupt run meanwhile, so the sound goes on through a shader compile)
++extern "C" __attribute__((weak)) void port_wait_begin(void) {}
++extern "C" __attribute__((weak)) void port_wait_end(void) {}
++extern "C" __attribute__((weak)) void port_wait_poll(void) {}
++namespace gx { namespace glt { namespace {
+ 
+ // Sleeping: the GL thread sleeps as soon as it runs out of commands, and the
+ // game's thread wakes it once commands worth kWakeBytes have collected, or at
+@@ -164,6 +174,8 @@
+     }
+ #endif
+     double tell = 5;  // seconds waited when the wait is logged next
++    // (the platform may let the game's interrupts run while its thread waits here: port_wait_begin)
++    port_wait_begin();
+     std::unique_lock<std::mutex> l(s_mtx);
+     s_mainSleeping.store(true);
+     while (!cond()) {
+@@ -173,6 +185,7 @@
+         takeSentMessages();
+ #endif
+         longWait.poll();
++        if (!cond()) port_wait_poll();   // the game's sound interrupts, taken on its own thread meanwhile
+         l.lock();
+         if (monoSeconds() - t0 >= tell) {
+             const char* in = s_busy.load();
+@@ -184,10 +197,13 @@
+         }
+     }
+     s_mainSleeping.store(false);
++    l.unlock();
++    port_wait_end();
+ }
+ 
+ void threadMain(void (*bind)(void*), void* arg, std::atomic<int>* ready) {
+     t_onGl = true;
++    port_thread_started("gl");
+     bind(arg);
+     signalFlag(*ready);
+     uint64_t tail = s_tail.load();
+@@ -240,6 +256,9 @@
+ const char* busy(const char* what) { return s_busy.exchange(what); }
+ const char* busyNow() { return s_busy.load(); }
+ bool onGlThread() { return t_onGl || !s_running.load(std::memory_order_relaxed); }
++// a thread with a context of its own that shares the GL thread's objects (gx_shader.cpp's compiler):
++// its GL calls go straight to the driver, as the GL thread's do
++void markOwnContext() { t_onGl = true; }
+ 
+ void* reserve(Thunk fn, size_t bytes) {
+     const size_t total = 16 + align16(bytes);
+diff --git a/ext/sms_gx/src/gx_glthread.h b/ext/sms_gx/src/gx_glthread.h
+--- a/ext/sms_gx/src/gx_glthread.h
++++ b/ext/sms_gx/src/gx_glthread.h
+@@ -32,6 +32,7 @@
+ // True on the GL thread, and on any thread while there is none: then GL may
+ // be called directly.
+ bool onGlThread();
++void markOwnContext();
+ 
+ // Starts the GL thread, which first calls bind(arg) to make the context
+ // current there (the caller has released it). Returns false (and runs nothing)

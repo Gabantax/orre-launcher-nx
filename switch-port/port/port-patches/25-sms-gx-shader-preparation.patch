@@ -1,0 +1,689 @@
+# No shader compiled while playing: the programs a console has drawn are kept as keys and made behind a loading screen at start (from the driver's shader cache once it has them, switch/mesa-shader-cache.patch), line programs too; a program missing even so is made in the background (SMS_GX_ASYNC_SHADERS); generic programs as an optional fallback.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gl_funcs.h b/ext/sms_gx/src/gl_funcs.h
+--- a/ext/sms_gx/src/gl_funcs.h
++++ b/ext/sms_gx/src/gl_funcs.h
+@@ -9,6 +9,7 @@
+ #define SMS_GX_GL_FUNCS(X)                                                         \
+     X(PFNGLGETERRORPROC, glGetError) X(PFNGLGETSTRINGPROC, glGetString)             \
+     X(PFNGLGETINTEGERVPROC, glGetIntegerv) X(PFNGLENABLEPROC, glEnable)             \
++    X(PFNGLGETINTEGERI_VPROC, glGetIntegeri_v) X(PFNGLGETINTEGER64I_VPROC, glGetInteger64i_v) \
+     X(PFNGLDISABLEPROC, glDisable) X(PFNGLVIEWPORTPROC, glViewport)                 \
+     X(PFNGLSCISSORPROC, glScissor) X(PFNGLBLENDFUNCSEPARATEPROC, glBlendFuncSeparate) \
+     X(PFNGLBLENDEQUATIONSEPARATEPROC, glBlendEquationSeparate)                      \
+@@ -110,6 +111,8 @@
+ #define glUniform2f gx_glUniform2f
+ #define glGetString gx_glGetString
+ #define glGetIntegerv gx_glGetIntegerv
++#define glGetIntegeri_v gx_glGetIntegeri_v
++#define glGetInteger64i_v gx_glGetInteger64i_v
+ #define glEnable gx_glEnable
+ #define glDisable gx_glDisable
+ #define glViewport gx_glViewport
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -368,6 +368,8 @@
+ // GXSetLineWidth wide (a geometry shader)
+ const ShaderProgram* shaderForCurrentState(bool depthOnly = false, bool lines = false);
+ void shaderPrepareStage(int stage);  // while a stage loads: its programs (the warm-up)
++size_t shaderGenericBlock(const ShaderProgram* sp, int32_t* out);   // a generic program's material (GenBlock), 0 if not one
++enum { kGenericBlockWords = 180 };
+ void shaderWarmFrame();  // once a display frame: the warm-up in the background (Vulkan, Metal)
+ void shaderSetKeys(uint32_t layout, uint32_t keySize, uint32_t format, const void* data, size_t size);  // GXPC_SetShaderKeys
+ 
+@@ -413,6 +415,11 @@
+ // stb_easy_font with its top-left at (x, y), each font pixel scale x scale.
+ void overlayText(std::vector<uint8_t>& px, int w, int h, int x, int y, const char* text, const uint8_t c[4], int scale = 1);
+ int overlayTextWidth(const char* text);  // in font pixels
++// a status picture (RGBA, w x h) shown alone in the window, scaled to fit, and presented: the shader
++// preparation's screen before the game draws (gx_shader.cpp). On the GL thread (glt::sync).
++void showStatusImage(const std::vector<uint8_t>& rgba, int w, int h);
++void statusWindowSize(int* w, int* h);   // gx_platform.cpp, GL thread
++void statusSwap();                       // gx_platform.cpp, GL thread
+ 
+ // ---------------------------------------------------------------- util
+ uint64_t hashBytes(const void* data, size_t n, uint64_t seed = 0);
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -2431,3 +2431,11 @@
+ }
+ 
+ }  // extern "C"
++
++#ifdef SMS_GX_HAVE_SDL2
++namespace gx {
++// the shader preparation's screen (gx_shader.cpp, through showStatusImage)
++void statusWindowSize(int* w, int* h) { windowDrawableSize(w, h); }
++void statusSwap() { if (s_window) SDL_GL_SwapWindow(s_window); }
++}  // namespace gx
++#endif
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -19,7 +19,7 @@
+ 
+ namespace gx {
+ 
+-uint32_t g_statTexUploads, g_statShaderCompiles;
++uint32_t g_statTexUploads, g_statShaderCompiles, g_statShaderSkips;
+ uint64_t g_statTexHashBytes, g_statTexInvalidates;
+ namespace gl {
+ extern uint64_t g_statGlCalls;
+@@ -2086,7 +2086,7 @@
+ // thread.
+ static void hitchFrame() {
+     static double limit = -1, last = 0, flush0 = 0, wait0 = 0;
+-    static uint32_t compiles0 = 0, uploads0 = 0;
++    static uint32_t compiles0 = 0, uploads0 = 0, skips0 = 0;
+     static uint64_t hires0 = 0;
+     if (limit < 0) {
+         const char* e = getenv("SMS_GX_HITCH_MS");
+@@ -2095,14 +2095,15 @@
+     if (limit <= 0) return;
+     const double now = nowSeconds(), waited = glt::waitedSeconds();
+     if (last > 0 && now - last > limit)
+-        logmsg("hitch: frame %u took %.1f ms: %u shader compiles, %u texture uploads (%.1f MiB from the texture pack), "
++        logmsg("hitch: frame %u took %.1f ms: %u shader compiles, %u batches left for compiles, %u texture uploads (%.1f MiB from the texture pack), "
+                "%.1f ms in batches, %.1f ms waiting for the GL thread",
+-               g_displayFrames, (now - last) * 1000.0, g_statShaderCompiles - compiles0, g_statTexUploads - uploads0,
++               g_displayFrames, (now - last) * 1000.0, g_statShaderCompiles - compiles0, g_statShaderSkips - skips0, g_statTexUploads - uploads0,
+                double(g_statHiresBytes - hires0) / (1 << 20), (g_flushSeconds - flush0) * 1000.0,
+                (waited - wait0) * 1000.0);
+     last = now;
+     flush0 = g_flushSeconds;
+     wait0 = waited;
++    skips0 = g_statShaderSkips;
+     compiles0 = g_statShaderCompiles;
+     uploads0 = g_statTexUploads;
+     hires0 = g_statHiresBytes;
+@@ -2835,6 +2836,10 @@
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+     const ShaderProgram* sp = shaderForCurrentState(false, s_bclass == PRIM_LINES);
++    if (!sp) {   // its program is still being compiled (SMS_GX_ASYNC_SHADERS): left out this time
++        resetBatch();
++        return;
++    }
+     glcUseProgram(sp->prog);
+     {   // SMS_GX_TEST_PROGLOG=1: each program's first draw (an emulator that fails on one names it last)
+         static int on = -1;
+@@ -2883,12 +2888,18 @@
+     // this batch's XF block (when it changed), vertices and indices, in one map
+     static uint32_t xfBlock[736];
+     static size_t s_xfOffset = 0;
+-    StreamPiece pc[3];
++    // a generic program's material (GenBlock, binding 1): written when it changed, as the XF block is
++    static int32_t matBlock[kGenericBlockWords], matLast[kGenericBlockWords];
++    static size_t s_matOffset = 0, s_matBytes = 0;
++    static bool s_matValid = false;
++    const size_t matBytes = shaderGenericBlock(sp, matBlock);
++    StreamPiece pc[4];
+     int np = 0;
+-    size_t worst = sizeof(xfBlock) + size_t(s_uboAlign) + s_bdata.size + s_bstride + s_bidx.size * 4 + 4;
++    size_t worst = sizeof(xfBlock) + sizeof(matBlock) + 2 * size_t(s_uboAlign) + s_bdata.size + s_bstride + s_bidx.size * 4 + 4;
+     // Starting a new lap of the stream overwrites older data, possibly the
+     // block still bound: write it again with this batch.
+-    if (s_stream.wouldWrap(worst)) s_xfDirty = true;
++    if (s_stream.wouldWrap(worst)) { s_xfDirty = true; s_matValid = false; }
++    const bool matWritten = matBytes && (!s_matValid || matBytes != s_matBytes || memcmp(matBlock, matLast, matBytes) != 0);
+     bool xfWritten = s_xfDirty;
+     if (s_xfDirty) {
+         memcpy(xfBlock, &g.xfMem[0], 256 * 4);
+@@ -2898,6 +2909,11 @@
+         pc[np++] = {xfBlock, sizeof(xfBlock), size_t(s_uboAlign), 0};
+         s_xfDirty = false;
+     }
++    const int matPiece = matWritten ? np : -1;
++    if (matWritten) {
++        memcpy(matLast, matBlock, matBytes);
++        pc[np++] = {matLast, matBytes, size_t(s_uboAlign), 0};
++    }
+     const bool streamed = s_bidx.size != 0;
+     if (streamed) {
+         pc[np++] = {s_bdata.data, s_bdata.size, s_bstride, 0};
+@@ -2905,6 +2921,12 @@
+     }
+     if (np) s_stream.appendAll(pc, np);
+     if (xfWritten) s_xfOffset = pc[0].at;
++    if (matWritten) {
++        s_matOffset = pc[matPiece].at;
++        s_matBytes = matBytes;
++        s_matValid = true;
++        glBindBufferRange(GL_UNIFORM_BUFFER, 1, s_stream.buf, GLintptr(s_matOffset), GLsizeiptr(matBytes));
++    }
+     if (xfWritten || g_glc.uniformBuffer == ~0u) {
+         glBindBufferRange(GL_UNIFORM_BUFFER, 0, s_stream.buf, GLintptr(s_xfOffset), sizeof(xfBlock));
+         g_glc.uniformBuffer = s_stream.buf;  // the range bind also sets the generic binding
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -17,6 +17,14 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
++#include <array>
++#include <mutex>
++#include <thread>
++#include <atomic>
++#ifdef SMS_GX_HAVE_EGL
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#endif
+ #ifdef _WIN32
+ #include <direct.h>
+ #else
+@@ -25,7 +33,7 @@
+ 
+ namespace gx {
+ 
+-extern uint32_t g_statShaderCompiles;
++extern uint32_t g_statShaderCompiles, g_statShaderSkips;
+ 
+ struct ShaderKey {
+     uint32_t numTexGens, numChans, dualTex, clip;
+@@ -1081,9 +1089,374 @@
+     fflush(out);
+ }
+ 
++// ------------------------------------------------------------------ key cache and background compiles
++// Where no program binaries can be kept (Mesa on the Nintendo Switch reports no binary format), the
++// keys of the programs the game drew with are: SMS_GX_KEY_CACHE=file. Each session appends the keys
++// it meets, and from the start all of them are compiled in the background (bgPump), while the game
++// shows its logos and title: a program is then compiled once, at its first sight.
++static const char kKeyMagic[8] = {'S', 'M', 'S', 'G', 'X', 'K', 'C', '1'};
++static FILE* s_keyOut = nullptr;
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_keysKnown;
++static std::mutex s_bgLock;
++static std::vector<std::pair<ProgramKey, ShaderProgram>> s_bgDone;  // compiled, for the game's thread
++static std::atomic<bool> s_bgStop{false};
++static std::atomic<int> s_bgLeft{0};
++static std::vector<ProgramKey> s_bgQueue;          // game thread: still to start
++static std::vector<ProgramKey> s_bgUrgent;         // game thread: drawn with now, missing (async shaders)
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_bgPending;   // in either, or compiling
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_bgFailed;    // the background could not link: compiled in place
++static size_t s_bgNext = 0;
++static std::atomic<int> s_bgInFlight{0};
++static std::chrono::steady_clock::time_point s_bgStart, s_bgLastPump;
++struct BgJob { ProgramKey key; GLuint v, f, p; double linkMs; };
++// the first background compiles' times, part by part (the log: where the console's time goes)
++static int s_bgTimed = 0;
++static double msSince(std::chrono::steady_clock::time_point t) {
++    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
++}
++static std::vector<BgJob> s_bgJobs;                // GL thread only
++
++static void keyRecord(const ProgramKey& key) {
++    if (!s_keyOut || !s_keysKnown.insert(key).second) return;
++    fwrite(&key, sizeof key, 1, s_keyOut);
++    fflush(s_keyOut);
++}
++
++static void primeProgram(GLuint p);   // below
++extern "C" __attribute__((weak)) void port_boost(int) {}   // the platform's faster CPU clock, if any
++static bool s_genericFallback = false;   // SMS_GX_GENERIC_FALLBACK, made ready (gx_shader_generic.inc)
++// the programs this console prepared (<key cache>.prepared): with the generic fallback, made on the
++// fly from the driver's cache at their first draw (one a frame, in the background), not all at start
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_preparedSet;
++
++// ------------------------------------------------------------------ shader preparation
++// Before the game draws, the programs this console has not prepared yet (from the port's list and
++// the player's own, SMS_GX_KEY_SEED and SMS_GX_KEY_CACHE) are made, each drawn once (primeProgram),
++// behind a screen that says so: the driver's own cache (Mesa's, on the SD card) keeps them, so a
++// program costs its compile once on a console and never while the game runs. What was prepared is
++// kept beside the key cache (<key cache>.prepared); later starts prepare only what is new, and make
++// the rest in the background from the driver's cache. SMS_GX_PREPARE=0 leaves it out.
++static void prepareScreen(size_t done, size_t total, bool fresh) {
++    const int w = 640, h = 360;
++    std::vector<uint8_t> px(size_t(w) * h * 4, 0);
++    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
++    static const uint8_t white[4] = {255, 255, 255, 255}, grey[4] = {150, 150, 150, 255}, bar[4] = {90, 160, 255, 255},
++                         frame[4] = {70, 70, 70, 255};
++    auto centred = [&](const char* t, int y, const uint8_t* c, int sc) {
++        overlayText(px, w, h, (w - overlayTextWidth(t) * sc) / 2, y, t, c, sc);
++    };
++    centred(fresh ? "Preparing shaders" : "Loading shaders", 120, white, 3);
++    centred(fresh ? "This happens only on the first start and after new content." : "From this console's shader cache.", 165, grey, 1);
++    const int bx0 = 120, bx1 = w - 120, by0 = 200, by1 = 214;
++    overlayFillRect(px, w, h, bx0 - 2, by0 - 2, bx1 + 2, by1 + 2, frame);
++    overlayFillRect(px, w, h, bx0, by0, bx1, by1, std::array<uint8_t, 4>{0, 0, 0, 255}.data());
++    const int fill = total ? int(bx0 + (bx1 - bx0) * double(done) / double(total)) : bx1;
++    if (fill > bx0) overlayFillRect(px, w, h, bx0, by0, fill, by1, bar);
++    char n[64];
++    snprintf(n, sizeof n, "%zu / %zu", done, total);
++    centred(n, 228, grey, 2);
++    glt::sync([&] { showStatusImage(px, w, h); });
++}
++
++static void prepareShaders(std::vector<ProgramKey>& todo, const std::string& preparedPath, bool fresh) {
++    const auto t0 = std::chrono::steady_clock::now();
++    auto lastShown = t0 - std::chrono::seconds(1);
++    FILE* out = fresh ? fopen(preparedPath.c_str(), "ab") : nullptr;
++    if (out && ftell(out) == 0) {
++        uint32_t size = sizeof(ProgramKey);
++        fwrite(kKeyMagic, 8, 1, out);
++        fwrite(&size, 4, 1, out);
++    }
++    size_t done = 0, made = 0;
++    for (const ProgramKey& key : todo) {
++        const auto now = std::chrono::steady_clock::now();
++        if (now - lastShown > std::chrono::milliseconds(100)) { prepareScreen(done, todo.size(), fresh); lastShown = now; }
++        if (!s_programs.count(key)) {
++            std::string vs = genVS(key.k), fs = genFS(key.k);
++            ShaderProgram sp;
++            bool ok = false;
++            glt::sync([&] {
++                GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
++                GLuint p = glCreateProgram();
++                glAttachShader(p, v);
++                glAttachShader(p, f);
++                bindAttributes(p);
++                glLinkProgram(p);
++                GLint st = 0;
++                glGetProgramiv(p, GL_LINK_STATUS, &st);
++                glDeleteShader(v);
++                glDeleteShader(f);
++                if (!st) { glDeleteProgram(p); return; }
++                setupProgram(p, sp, true);
++                primeProgram(p);
++                ok = true;
++            });
++            if (ok) { sp.id = -1; s_programs.emplace(key, sp); made++; }
++        }
++        if (out) fwrite(&key, sizeof key, 1, out);
++        done++;
++        if (done % 100 == 0)   // (the console's pace, for the log)
++            logmsg("shader %s: %zu of %zu in %.1f s", fresh ? "preparation" : "loading", done, todo.size(),
++                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
++    }
++    prepareScreen(done, todo.size(), fresh);
++    if (out) fclose(out);
++    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
++    logmsg("shader %s: %zu programs made in %.1f s", fresh ? "preparation" : "loading", made, secs);
++}
++
++static void keyCacheSetup() {
++    const char* path = getenv("SMS_GX_KEY_CACHE");
++    if (!path || !*path) return;
++    std::vector<ProgramKey> keys, seed;
++    auto readKeys = [](const char* file, std::vector<ProgramKey>& out) {
++        FILE* in = fopen(file, "rb");
++        if (!in) return;
++        char magic[8]; uint32_t size = 0;
++        if (fread(magic, 8, 1, in) == 1 && !memcmp(magic, kKeyMagic, 8) && fread(&size, 4, 1, in) == 1 && size == sizeof(ProgramKey)) {
++            ProgramKey key;
++            while (fread(&key, sizeof key, 1, in) == 1)
++                if (programKeyValid(key) && s_keysKnown.insert(key).second) out.push_back(key);
++        }
++        fclose(in);
++    };
++    readKeys(path, keys);
++    // SMS_GX_KEY_SEED=file: keys that come with the port (the first session's areas), compiled too
++    // but not written into the player's own file
++    if (const char* sp = getenv("SMS_GX_KEY_SEED")) readKeys(sp, seed);
++    // the file again, with what it held that is still valid, then appended to
++    if ((s_keyOut = fopen(path, "wb"))) {
++        uint32_t size = sizeof(ProgramKey);
++        fwrite(kKeyMagic, 8, 1, s_keyOut);
++        fwrite(&size, 4, 1, s_keyOut);
++        for (const ProgramKey& k : keys) fwrite(&k, sizeof k, 1, s_keyOut);
++        fflush(s_keyOut);
++    } else {
++        logmsg("shader cache: cannot write %s", path);
++    }
++    logmsg("shader cache: %zu known programs (%s), %zu more from the port's list", keys.size(), path, seed.size());
++    keys.insert(keys.end(), seed.begin(), seed.end());
++    // what this console prepared before: the rest is prepared now, behind the screen
++    const std::string preparedPath = std::string(path) + ".prepared";
++    std::vector<ProgramKey> prepared;
++    {
++        std::unordered_set<ProgramKey, ProgramKeyHash> keep;
++        keep.swap(s_keysKnown);   // (readKeys files keys into s_keysKnown: the prepared list must not)
++        readKeys(preparedPath.c_str(), prepared);
++        s_keysKnown.swap(keep);
++    }
++    std::unordered_set<ProgramKey, ProgramKeyHash> preparedSet(prepared.begin(), prepared.end());
++    std::vector<ProgramKey> todo;
++    for (const ProgramKey& k : keys) if (!preparedSet.count(k)) todo.push_back(k);
++    const char* pe = getenv("SMS_GX_PREPARE");
++    const bool prepare = !(pe && !strcmp(pe, "0"));
++    if (!todo.empty() && prepare) { port_boost(1); prepareShaders(todo, preparedPath, true); port_boost(0); }
++    // the prepared ones of earlier starts: from the driver's cache, behind the screen too (a few ms
++    // each), so that no compile is left for the game's frames
++    std::vector<ProgramKey> rest;
++    for (const ProgramKey& k : keys) if (!s_programs.count(k)) rest.push_back(k);
++    // made on the fly, from the driver's cache, when first drawn: no wait at each start (SMS_GX_LOAD_ALL=1:
++    // all now). Till then the generic program draws the material (SMS_GX_GENERIC_FALLBACK=1), or the draw
++    // is left out for the few frames the compile takes (SMS_GX_ASYNC_SHADERS)
++    const char* la = getenv("SMS_GX_LOAD_ALL");
++    const bool onTheFly = !(la && atoi(la));
++    if (onTheFly) {
++        s_preparedSet.insert(rest.begin(), rest.end());
++        logmsg("shader cache: %zu prepared programs made on the fly, from the driver's cache", rest.size());
++        rest.clear();
++    }
++    if (!rest.empty() && prepare) {
++        port_boost(1);
++        prepareShaders(rest, preparedPath, false);
++        port_boost(0);
++        std::vector<ProgramKey> left;
++        for (const ProgramKey& k : rest) if (!s_programs.count(k)) left.push_back(k);
++        rest.swap(left);
++    }
++    keys.swap(rest);
++    // SMS_GX_BACKGROUND=0: none compiled while the game runs (a run that only gathers keys)
++    if (const char* bg = getenv("SMS_GX_BACKGROUND")) if (!strcmp(bg, "0")) keys.clear();
++    s_bgQueue = std::move(keys);
++    for (const ProgramKey& k : s_bgQueue) s_bgPending.insert(k);
++    s_bgLeft = int(s_bgQueue.size());
++    s_bgStart = std::chrono::steady_clock::now();
++}
++
++// The background compiles: the GL thread starts a few at a time and Mesa's compiler threads (on the
++// cores beside the game's) make them; each frame the GL thread takes, without waiting, those done.
++// Without parallel compiles in the driver one at a time, so a frame waits for one compile at most.
++
++// Mesa's nouveau driver makes a program's GPU code at its first draw, not at its link (and an
++// emulator makes its pipeline there too): a finished background program draws one point into a
++// 1x1 framebuffer of its own at once, so that cost is paid here and not at the game's first use.
++// Everything it binds is put back as it was (the renderer keeps its own record of GL state).
++static void primeProgram(GLuint p) {  // GL thread
++    static GLuint fbo = 0, tex = 0, vao = 0;
++    GLint fb = 0, rfb = 0, va = 0, prog = 0, vp[4], t2d = 0;
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &fb);
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb);
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &va);
++    glGetIntegerv(GL_CURRENT_PROGRAM, &prog);
++    glGetIntegerv(GL_VIEWPORT, vp);
++    glGetIntegerv(GL_TEXTURE_BINDING_2D, &t2d);
++    if (!fbo) {
++        glGenTextures(1, &tex);
++        glBindTexture(GL_TEXTURE_2D, tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glGenFramebuffers(1, &fbo);
++        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++        glGenVertexArrays(1, &vao);
++    }
++    // the generic programs' material block (binding 1) is the draw's own and not bound yet: a block of
++    // zeros (no stages, no lights) for this draw, so that their loops run no garbage count (an
++    // emulator's GPU hangs on that)
++    static GLuint zeros = 0;
++    if (!zeros) {
++        std::vector<uint8_t> z(4096, 0);   // (also the XF block's size, binding 0, when none is bound yet)
++        glGenBuffers(1, &zeros);
++        glBindBuffer(GL_UNIFORM_BUFFER, zeros);
++        glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(z.size()), z.data(), GL_STATIC_DRAW);
++    }
++    GLint ub = 0, ub1 = 0;
++    GLint64 ub1Start = 0, ub1Size = 0;
++    glGetIntegerv(GL_UNIFORM_BUFFER_BINDING, &ub);
++    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 1, &ub1);
++    glGetInteger64i_v(GL_UNIFORM_BUFFER_START, 1, &ub1Start);
++    glGetInteger64i_v(GL_UNIFORM_BUFFER_SIZE, 1, &ub1Size);
++    GLint ub0 = 0;
++    glGetIntegeri_v(GL_UNIFORM_BUFFER_BINDING, 0, &ub0);
++    glBindBufferBase(GL_UNIFORM_BUFFER, 1, zeros);
++    if (!ub0) glBindBufferBase(GL_UNIFORM_BUFFER, 0, zeros);
++    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++    glViewport(0, 0, 1, 1);
++    glBindVertexArray(vao);
++    glUseProgram(p);
++    glDrawArrays(GL_POINTS, 0, 1);   // (the XF block bound is the renderer's: only the code matters here)
++    if (ub1 && ub1Size) glBindBufferRange(GL_UNIFORM_BUFFER, 1, GLuint(ub1), GLintptr(ub1Start), GLsizeiptr(ub1Size));
++    else glBindBufferBase(GL_UNIFORM_BUFFER, 1, GLuint(ub1));
++    if (!ub0) glBindBufferBase(GL_UNIFORM_BUFFER, 0, 0);
++    glBindBuffer(GL_UNIFORM_BUFFER, GLuint(ub));
++    glUseProgram(GLuint(prog));
++    glBindVertexArray(GLuint(va));
++    glViewport(vp[0], vp[1], vp[2], vp[3]);
++    glBindTexture(GL_TEXTURE_2D, GLuint(t2d));
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(fb));
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(rfb));
++}
++
++static void bgPollOnGl() {  // GL thread
++    for (size_t i = 0; i < s_bgJobs.size();) {
++        BgJob& j = s_bgJobs[i];
++        GLint done = 1;
++        if (s_parallel) glGetProgramiv(j.p, kCompletionStatus, &done);
++        if (!done) { i++; continue; }
++        GLint ok = 0;
++        glGetProgramiv(j.p, GL_LINK_STATUS, &ok);
++        glDeleteShader(j.v);
++        glDeleteShader(j.f);
++        if (ok) {
++            ShaderProgram sp;
++            const auto t0 = std::chrono::steady_clock::now();
++            setupProgram(j.p, sp, true);
++            const double setupMs = msSince(t0);
++            sp.id = -1;
++            const auto t1 = std::chrono::steady_clock::now();
++            primeProgram(j.p);
++            const double drawMs = msSince(t1);
++            if (s_bgTimed < 40) {   // (with the GPU's part: waited for here, for the first ones only)
++                const auto t2 = std::chrono::steady_clock::now();
++                glFinish();
++                s_bgTimed++;
++                logmsg("shader timing: compile+link %.0f ms, setup %.0f ms, first draw %.0f ms, GPU %.0f ms",
++                       j.linkMs, setupMs, drawMs, msSince(t2));
++            }
++            std::lock_guard<std::mutex> l(s_bgLock);
++            s_bgDone.emplace_back(j.key, sp);
++        } else {
++            glDeleteProgram(j.p);
++            ShaderProgram none;   // (handed over as failed: the draw then compiles it itself and logs why)
++            none.prog = 0;
++            std::lock_guard<std::mutex> l(s_bgLock);
++            s_bgDone.emplace_back(j.key, none);
++        }
++        s_bgJobs[i] = s_bgJobs.back();
++        s_bgJobs.pop_back();
++        s_bgInFlight--;
++        if (--s_bgLeft == 0) {
++            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_bgStart).count();
++            logmsg("shader cache: the known programs compiled in the background in %.1f s", secs);
++        }
++    }
++}
++
++// Game thread, at most every 8 ms: starts more compiles, and asks the GL thread for those done.
++static void bgPump() {
++    if (s_bgLeft.load(std::memory_order_relaxed) <= 0 || s_bgStop) return;
++    const auto now = std::chrono::steady_clock::now();
++    if (s_bgUrgent.empty() && now - s_bgLastPump < std::chrono::milliseconds(8)) return;
++    s_bgLastPump = now;
++    const int limit = s_parallel ? 6 : 1;
++    // (with the generic fallback nothing waits for them: one started at a time, so no frame waits either)
++    const bool rush = !s_genericFallback;
++    while ((!s_bgUrgent.empty() || s_bgNext < s_bgQueue.size()) && (s_bgInFlight < limit || (rush && !s_bgUrgent.empty()))) {
++        ProgramKey key;
++        if (!s_bgUrgent.empty()) { key = s_bgUrgent.back(); s_bgUrgent.pop_back(); }
++        else key = s_bgQueue[s_bgNext++];
++        if (s_programs.count(key)) { s_bgLeft--; continue; }
++        s_bgInFlight++;
++        struct Src { ProgramKey key; std::string vs, fs; };
++        struct Start {
++            Src* src;   // (queued commands are copied bytewise: the sources go by pointer)
++            void operator()() const {
++                const auto t0 = std::chrono::steady_clock::now();
++                BgJob j{src->key, startCompile(GL_VERTEX_SHADER, src->vs), startCompile(GL_FRAGMENT_SHADER, src->fs), glCreateProgram(), 0};
++                glAttachShader(j.p, j.v);
++                glAttachShader(j.p, j.f);
++                bindAttributes(j.p);
++                glLinkProgram(j.p);
++                j.linkMs = msSince(t0);
++                s_bgJobs.push_back(j);
++                delete src;
++            }
++        };
++        glt::post(Start{new Src{key, genVS(key.k), genFS(key.k)}});
++    }
++    glt::post([] { bgPollOnGl(); });
++}
++
++#include "gx_shader_generic.inc"
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_fallbackSeen;
++
++// Game thread: takes what the background compiles finished.
++static void bgDrain() {
++    bgPump();
++    if (s_bgLeft.load(std::memory_order_relaxed) <= 0 && s_bgDone.empty()) return;
++    std::vector<std::pair<ProgramKey, ShaderProgram>> got;
++    { std::lock_guard<std::mutex> l(s_bgLock); got.swap(s_bgDone); }
++    for (auto& kv : got) {
++        s_bgPending.erase(kv.first);
++        if (!kv.second.prog) { s_bgFailed.insert(kv.first); continue; }
++        if (s_programs.count(kv.first)) { glDeleteProgram(kv.second.prog); continue; }  // a draw needed it first
++        s_programs.emplace(kv.first, kv.second);
++    }
++}
++
++// the platform's hook: while on (1), the game's sound interrupts are not taken during the renderer's
++// waits (the shader screens: no sound plays then, and on the Switch they slowed the compiles tenfold)
++extern "C" __attribute__((weak)) void port_wait_quiet(int on) { (void)on; }
++static void lineKeysSetup();
++
+ static void shaderSetup() {
++    port_wait_quiet(1);
++    struct Quiet { ~Quiet() { port_wait_quiet(0); } } quiet;
+     glt::sync([] { programCacheLoad(); });
+     warmSetup();
++    port_boost(1);
++    genericSetup();
++    port_boost(0);
++    if (!s_genericReady) keyCacheSetup();
++    lineKeysSetup();
+ }
+ 
+ static void warmTellDone(double ms) {
+@@ -1228,11 +1601,23 @@
+ }
+ 
+ static std::unordered_map<ProgramKey, ShaderProgram, ProgramKeyHash> s_linePrograms;
++// The line programs' keys (SMS_GX_KEY_CACHE + ".lines"): each made while playing is kept, and made
++// again behind the loading screen at the next start (lineKeysSetup), so that none is compiled in a
++// frame (on the console one took 130-170 ms at a battle's end, and the sound stuttered meanwhile)
++static FILE* s_lineKeyOut = nullptr;
++static bool s_linesPreloading = false;
+ 
+ static const ShaderProgram* lineProgram(const ProgramKey& key) {
+     auto it = s_linePrograms.find(key);
+     if (it != s_linePrograms.end()) return &it->second;
+-    g_statShaderCompiles++;
++    if (!s_linesPreloading) {
++        g_statShaderCompiles++;
++        logmsg("shader cache: a line program made while playing (kept for the next start)");
++        if (s_lineKeyOut) {
++            fwrite(&key, sizeof key, 1, s_lineKeyOut);
++            fflush(s_lineKeyOut);
++        }
++    }
+     std::string vs = genLineVS(key.k), gs = genLineGS(), fs = genFS(key.k);
+     ShaderProgram sp;
+     glt::sync([&] {
+@@ -1260,6 +1645,40 @@
+     return &(s_linePrograms[key] = sp);
+ }
+ 
++static void lineKeysSetup() {
++    const char* base = getenv("SMS_GX_KEY_CACHE");
++    if (!base || !*base) return;
++    const std::string path = std::string(base) + ".lines";
++    std::vector<ProgramKey> keys;
++    if (FILE* in = fopen(path.c_str(), "rb")) {
++        char magic[8];
++        uint32_t size = 0;
++        if (fread(magic, 8, 1, in) == 1 && !memcmp(magic, kKeyMagic, 8) && fread(&size, 4, 1, in) == 1 &&
++            size == sizeof(ProgramKey)) {
++            std::unordered_set<ProgramKey, ProgramKeyHash> seen;
++            ProgramKey key;
++            while (fread(&key, sizeof key, 1, in) == 1)
++                if (programKeyValid(key) && seen.insert(key).second) keys.push_back(key);
++        }
++        fclose(in);
++    }
++    // the file again, with what it held that is still valid, then appended to (lineProgram)
++    if ((s_lineKeyOut = fopen(path.c_str(), "wb"))) {
++        const uint32_t size = sizeof(ProgramKey);
++        fwrite(kKeyMagic, 8, 1, s_lineKeyOut);
++        fwrite(&size, 4, 1, s_lineKeyOut);
++        for (const ProgramKey& k : keys) fwrite(&k, sizeof k, 1, s_lineKeyOut);
++        fflush(s_lineKeyOut);
++    }
++    if (keys.empty()) return;
++    const auto t0 = std::chrono::steady_clock::now();
++    s_linesPreloading = true;
++    for (const ProgramKey& k : keys) lineProgram(k);
++    s_linesPreloading = false;
++    logmsg("shader cache: %zu line programs made in %.1f s", keys.size(),
++           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
++}
++
+ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines) {
+     if (s_cacheState < 0) shaderSetup();
+     ProgramKey key;
+@@ -1269,15 +1688,54 @@
+     key.indScale[0] = k.numInd ? g.bp[BP_RAS1_SS0] : 0;
+     key.indScale[1] = k.numInd ? g.bp[BP_RAS1_SS0 + 1] : 0;
+     if (lines) return lineProgram(key);
++    s_curKey = key;
++    if (s_genericReady) {   // SMS_GX_GENERIC_SHADERS: the material goes as uniforms (gx_shader_generic.inc)
++        recordKey(key);
++        const int v = depthOnly ? 0 : int(k.numStages) <= kGenericFixed ? 1 + int(k.numStages) : 1;
++        return &s_generic[k.earlyZ ? 1 : 0][v];
++    }
+     // consecutive batches mostly share a program
+     if (s_lastProgram && key == s_lastKey) return s_lastProgram;
+     recordKey(key);
++    keyRecord(key);
++    bgDrain();
+     auto it = s_programs.find(key);
+     if (it != s_programs.end()) {
+         s_lastKey = key;
+         return s_lastProgram = &it->second;
+     }
+ 
++    // SMS_GX_ASYNC_SHADERS=1: a program not made yet is made in the background and the draws that
++    // need it are left out until it is (a missing object for a few frames, not a frame that waits
++    // for the compiler: on the Switch's cores one compile is tens to hundreds of milliseconds)
++    static int async = -1;
++    if (async < 0) { const char* e = getenv("SMS_GX_ASYNC_SHADERS"); async = e && atoi(e) ? 1 : 0; }
++    if (s_genericFallback) {   // SMS_GX_GENERIC_FALLBACK (gx_shader_generic.inc): drawn now, prepared next start
++        g_statShaderSkips++;
++        s_lastProgram = nullptr;   // (the generic block follows the key: looked up again each batch)
++        if (s_preparedSet.count(key)) {
++            // prepared before: made from the driver's cache in the background, the generic one till then
++            if (!s_bgFailed.count(key) && s_bgPending.insert(key).second) {
++                s_bgUrgent.push_back(key);
++                if (s_bgLeft++ == 0) s_bgStart = std::chrono::steady_clock::now();
++            }
++        } else if (s_fallbackSeen.insert(key).second) {
++            logmsg("shader: new material drawn with the generic program (%zu so far)", s_fallbackSeen.size());
++        }
++        const int v = depthOnly ? 0 : int(k.numStages) <= kGenericFixed ? 1 + int(k.numStages) : 1;
++        return &s_generic[k.earlyZ ? 1 : 0][v];
++    }
++    if (async && !depthOnly && !s_bgFailed.count(key)) {
++        if (s_bgPending.insert(key).second) {
++            s_bgUrgent.push_back(key);
++            if (s_bgLeft++ == 0) s_bgStart = std::chrono::steady_clock::now();
++            bgPump();
++        }
++        g_statShaderSkips++;
++        s_lastProgram = nullptr;
++        return nullptr;
++    }
++
+     g_statShaderCompiles++;
+     std::string vs = genVS(k), fs = genFS(k);
+     ShaderProgram sp;
+@@ -1315,6 +1773,7 @@
+ }
+ 
+ void shaderShutdown() {
++    s_bgStop = true;
+     glt::sync([] { warmPoll(); });
+     warmDrain();
+     s_warmState = -1;

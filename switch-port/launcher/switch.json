@@ -1,0 +1,95 @@
+{
+  "_": "How the launcher (../../src) is built for the Switch by gen.js. Everything else comes from the launcher itself: its pages, settings, labels, help texts and options (src/index.html), what each choice sets for the game (src/port.js buildEnvironment), its changelog, versions and pictures. A setting the pinned game does not read is left out by itself.",
+
+  "_roots": "Each game's folder on the Switch (horizon.h COLO_SWITCH_DIR), in the Orre Launcher's: its mods/ folder (HD textures in mods/textures) is there.",
+  "roots": { "colosseum": "sdmc:/switch/orre-launcher/colosseum", "xd": "sdmc:/switch/orre-launcher/pokemon-xd" },
+
+  "_games": "Each game's NRO on the SD card, in its folder: the Orre Launcher (switch-port/orre, sdmc:/switch/orre-launcher/orre-launcher.nro) starts it through the Homebrew loader; the games and their names are the launcher's own (src/games.js, src/index.html).",
+  "games": { "colosseum": "sdmc:/switch/orre-launcher/colosseum/colosseum.nro", "xd": "sdmc:/switch/orre-launcher/pokemon-xd/xd.nro" },
+
+  "_panes": "Left out: Sound (the pinned game reads no volume), Game Boy Advance (GBA games are set up by the launcher on a PC) and Manage game (where a PC gets the port's source).",
+  "panes": ["gameplay", "battles", "randomizer", "generations", "display", "graphics", "controls", "launcher"],
+
+  "hidden": {
+    "fullscreen": "the game always fills the Switch's screen",
+    "fullscreenMode": "the game always fills the Switch's screen",
+    "exclusiveResolution": "the game always fills the Switch's screen",
+    "display": "the Switch has one screen",
+    "vsync": "always on: the Switch shows each frame at the screen's rate",
+    "renderer": "the Switch draws with OpenGL (Mesa) only",
+    "backgroundInput": "the Switch has no other windows",
+    "triggerClick": "ZL and ZR are buttons, not analog triggers",
+    "shaderWarmup": "the Switch prepares every shader behind its own loading screen (Shaders)",
+    "graphicsPreset": "the presets are made for PC graphics cards; the Switch has its own defaults per mode",
+    "autoUpdate": "updates come as a new NRO",
+    "updateChannel": "updates come as a new NRO",
+    "shareUsage": "the Switch port sends nothing",
+    "discordPresence": "no Discord on the Switch"
+  },
+
+  "launcherOnly": ["darkMode", "autoBackups"],
+
+  "_defaults_hdModels": "HD models (upstream's detailed models of people in the field, about twice the triangles and four times the texture area) cost frames on the console: off on the Switch until turned on (Graphics).",
+  "defaults": {
+    "renderer": "opengl",
+    "anisotropic": 4,
+    "vsync": "on",
+    "shaderWarmup": false,
+    "resolution": "auto",
+    "hdModels": false,
+    "battleSpeed": 1
+  },
+
+  "_dropOptions": "Choices of the launcher's the Switch leaves out: 120 fps (the Switch shows 60 frames a second at most).",
+  "dropOptions": { "frameRate": ["120"] },
+
+  "extraOptions": {
+    "resolution": [{ "value": "auto", "label": "Automatic (720p; Pokémon XD docked: 1080p)", "first": true }]
+  },
+
+  "rangeFormat": {
+    "battleSpeed": "{v1}×",
+    "brightness": "{v}%",
+    "sharpen": "{v}%|0=Off",
+    "stickDeadzone": "{v}%",
+    "rumbleStrength": "{v}%",
+    "gbaVolume": "{v}%"
+  },
+
+  "_locked": "The Graphics tab is tuned for the Switch: its settings stay at these values (the others at their Switch default) and are shown greyed out, until the player turns on the override row, which then comes first on the tab. Measured in Phenac, handheld (ms a frame): HD textures off 34.6, on 38.2 (and a 0.3 s stall on entering); anisotropic 4x 34.6, off 35.0 (the game waits on the CPU there).",
+  "locked": {
+    "pane": "graphics",
+    "values": {
+      "resolution": "auto", "msaa": 0, "fxaa": false, "anisotropic": 4, "sharpen": 0, "presentFilter": "bilinear", "fsrMode": "quality",
+      "textures": false, "textureLoading": "stage", "switch.loadAllShaders": "1"
+    },
+    "_free": "Rows of the tab that stay the player's choice without the override: HD models, off by default (defaults).",
+    "free": ["hdModels"],
+    "override": {
+      "id": "switch.overrideGraphics", "group": "Switch tuning", "label": "Override Switch graphics settings",
+      "help": "The settings below are tuned for the Switch, so the game runs as smoothly as it can, handheld and docked. Turn this on to choose them yourself. Your choices then replace the Switch's tuning, and the frame rate may drop or stutter.",
+      "lockedNote": "Tuned for the Switch. To change it, turn on Override Switch graphics settings at the top of this tab."
+    }
+  },
+
+  "_switchRows": "Rows of the Switch's own, after the launcher's: settings only the console has.",
+  "switchRows": {
+    "graphics": [
+      { "id": "switch.loadAllShaders", "label": "Shaders", "help": "At start: every shader the game has drawn before is prepared behind the loading screen, so nothing stutters while playing (the first start takes a few minutes, later ones seconds). On the fly: a shorter start, but a stutter the first time something is drawn.",
+        "options": [{ "value": "1", "label": "At start", "env": "SMS_GX_LOAD_ALL=1" }, { "value": "0", "label": "On the fly", "env": "SMS_GX_LOAD_ALL=0" }], "default": "1" }
+    ],
+    "display": [
+      { "id": "switch.adaptiveFps", "label": "Hold the frame rate", "help": "Where the console cannot keep 60 fps (Phenac's water), the game moves at the GameCube's even 30 until it can again, instead of stuttering.",
+        "options": [{ "value": "1", "label": "Adaptive", "env": "COLO_FPS_ADAPTIVE=1" }, { "value": "0", "label": "Always 60", "env": "COLO_FPS_ADAPTIVE=0" }], "default": "0" },
+      { "id": "switch.consoleMode", "label": "Console mode", "help": "Draw the game as docked (sharper, slower) or handheld (faster), whatever the console is. Auto follows the console. While playing, hold - and press R to swap.",
+        "options": [{ "value": "auto", "label": "Auto", "env": "COLO_MODE=auto" }, { "value": "docked", "label": "Docked", "env": "COLO_MODE=docked" }, { "value": "handheld", "label": "Handheld", "env": "COLO_MODE=handheld" }], "default": "auto" }
+    ]
+  },
+
+  "_palette": "src/style.css: the launch screen (dark) and the settings sheet, light and in dark mode.",
+  "palette": {
+    "backdrop": "#420d2b", "topbar": "#420c29", "launchFrom": "#551638", "launchTo": "#8a0f6f", "play": "#ffc75a", "playText": "#461732", "playShadow": "#b98127",
+    "light": { "sheet": "#f8faf9", "group": "#ffffff", "groupLine": "#e8dfe8", "rowLine": "#eee9ef", "text": "#3b1930", "label": "#4f3448", "muted": "#8e7b89", "title": "#84256d", "tab": "#6a4c61", "tabActive": "#621654", "tabActiveBg": "#ffffff", "nav": "#efe9ef", "toggleOn": "#821b73", "toggleOff": "#d1c9d2", "focus": "#ffc75a" },
+    "dark": { "sheet": "#2a0c1b", "group": "#3a1427", "groupLine": "#5e2d48", "rowLine": "#4b1d35", "text": "#f7f5ef", "label": "#f3e6f1", "muted": "#c8abc0", "title": "#ffc75a", "tab": "#c8abc0", "tabActive": "#ffc75a", "tabActiveBg": "#5a2342", "nav": "#33111f", "toggleOn": "#ffc75a", "toggleOff": "#6d3257", "focus": "#ffc75a" }
+  }
+}

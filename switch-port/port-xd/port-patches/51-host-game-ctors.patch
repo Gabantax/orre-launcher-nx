@@ -1,0 +1,25 @@
+# The game image's C++ static constructors run on the Switch (Pokémon XD's: Colosseum is C and has none). tools/link_switch.py passes the colo_ctors section's place in the image, host/horizon.c moves it with the image, and main.c's run_ctors reads 8-byte entries there (the Switch's COLO_BASE is a variable, which the preprocessor takes as 0). Without them XD's first frame waited forever for its copy token.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -188,6 +188,11 @@
+ __attribute__((section(".rdata$colo_ctors_z"), aligned(4))) const u32 colo_ctors_z[1] = {0};
+ #define __start_colo_ctors colo_section_bound(colo_ctors_a + 1)
+ #define __stop_colo_ctors colo_section_bound(colo_ctors_z)
++#elif defined(__SWITCH__)
++/* in the image, where horizon.c found it (XD's; Colosseum, C, has none) */
++extern void* colo_game_ctors_start; extern void* colo_game_ctors_stop;
++#define __start_colo_ctors ((u32*)colo_game_ctors_start)
++#define __stop_colo_ctors ((u32*)colo_game_ctors_stop)
+ #else
+ extern u32 __start_colo_ctors[] __attribute__((weak));
+ extern u32 __stop_colo_ctors[] __attribute__((weak));
+@@ -195,7 +200,7 @@
+ static void run_ctors(void)
+ {
+     int n = 0;
+-#if COLO_BASE
++#if defined(__SWITCH__) || COLO_BASE   /* (the Switch's COLO_BASE is a variable, 0 to the preprocessor) */
+     /* a pointer is 8 bytes here (the game image is above 4 GiB): the entries are too */
+     typedef void (*Ctor)(void);
+     for (const Ctor* p = (const Ctor*)__start_colo_ctors; p < (const Ctor*)__stop_colo_ctors; p++) {

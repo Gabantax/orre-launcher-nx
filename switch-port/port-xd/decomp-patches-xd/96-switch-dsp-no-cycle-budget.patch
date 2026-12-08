@@ -1,0 +1,29 @@
+# Port feature (Switch): MusyX without the DSP's cycle budget (host/horizon.c colo_dsp_budget, COLO_DSP_BUDGET=1 keeps it). The port mixes on the CPU (port_src/musyx_dsp.c), so the 5 ms of DSP cycles each voice is counted against are no limit; and the port delivers the audio interrupts at the game's poll points, so after a long frame (an area loading) several frames' sound starts land in one command list, past the budget, and salBuildCommandList dropped every voice after it with message 1: Pokemon XD's music voice among them ("--- Drop Stream Voice!! ---", the song started again; console, 2026-11-25).
+diff --git a/extern/musyx/src/musyx/runtime/hw_dspctrl.c b/extern/musyx/src/musyx/runtime/hw_dspctrl.c
+index f0e4c7b..ba5abdd 100644
+--- a/extern/musyx/src/musyx/runtime/hw_dspctrl.c
++++ b/extern/musyx/src/musyx/runtime/hw_dspctrl.c
+@@ -7,6 +7,14 @@
+ #include "musyx/sal.h"
+ #include "musyx/stream.h"
+ 
++/* (port, Switch: host/horizon.c colo_dsp_budget, COLO_DSP_BUDGET=1 keeps it) No DSP mixes here: the port's mixer
++ * (port_src/musyx_dsp.c) runs on the CPU, so the DSP's 5 ms of cycles that MusyX counts each voice against, dropping
++ * every voice past them, are not a limit. And the port delivers the audio interrupts at the game's poll points: after a
++ * long frame (an area loading) the sounds of several of the console's frames start in one list, past the budget, and
++ * Pokemon XD's music voice went with the dropped ones ("--- Drop Stream Voice!! ---", its song started again; console,
++ * 2026-11-25, salBuildCommandList sending message 1 at each area change). */
++extern int colo_dsp_budget(void);
++
+ #if MUSY_TARGET == MUSY_TARGET_DOLPHIN
+ #include "dolphin/os/OSCache.h"
+ #include <dolphin/os.h>
+@@ -1663,7 +1671,7 @@ void salBuildCommandList(s16* dest, u32 nsDelay) {
+           for (s = 0; s < 5; s++) {
+             cyclesUsed += pb->update.updNum[s] * 4;
+           }
+-          if (cyclesUsed > (__OSBusClock / 400)) {
++          if (cyclesUsed > (__OSBusClock / 400) && colo_dsp_budget()) {
+             if ((newVoice == 0) && (VoiceDone == 0)) {
+               HandleDepopVoice(stp, dsp_vptr);
+             }

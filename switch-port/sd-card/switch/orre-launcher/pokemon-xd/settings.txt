@@ -1,0 +1,26 @@
+# Pokemon XD: Gale of Darkness (Switch port): settings, one KEY=VALUE per line. Lines starting with # are ignored.
+# Without any of them the defaults apply; the launcher's own settings (Settings in the Orre Launcher) are set
+# there. A line here wins over the launcher.
+
+# Internal resolution (default: 1.5 handheld, 2.25 docked). Lower is smoother on a busy screen, higher is sharper:
+#   1 = the GameCube's own (640x528), 1.5 = 720 lines, 2.25 = 1080 lines
+#SMS_GX_SCALE=1
+
+# The GPU's clock while playing (default gpu: its highest stock clock, 460.8 MHz handheld, 768 MHz docked).
+# A higher clock set by an overclocking sysmodule is kept. off = the console's own.
+#COLO_CLOCK_PLAY=off
+
+# Anisotropic filtering of textures seen at an angle (default 4; 1 = off, as on the GameCube)
+#SMS_ANISO=1
+
+# 4:3 instead of widescreen (a quarter fewer pixels for the GPU)
+#COLO_WIDESCREEN=4:3
+
+# Skip the intro movies
+#COLO_SKIP_MOVIES=1
+
+# Where the game cannot hold 60: paced as on the GameCube (an even step) until it can again (default 0: always 60)
+#COLO_FPS_ADAPTIVE=1
+
+# Frames per second in the log (logs/ in this folder), every 10 s
+#COLO_FPS_LOG=1

@@ -1,0 +1,63 @@
+# The TEV's lerp with half the multiplies: (a*(256-c) + b*c + 128) >> 8 is a + (((b-a)*c + 128) >> 8), the same integer (256a drops out of the shift whole); Maxwell makes each 32-bit multiply of three instructions, and at 1.5x the fragment shaders hold the GPU (Gateon Port: 52 fps, 60 with SMS_GX_TEST_FLAT=1). SMS_GX_TEST_FLAT=2: the textures still read, the TEV's arithmetic left out (a measurement). All 2721 seed keys compared on radeonsi and llvmpipe: 0 pixels differ.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -374,8 +374,8 @@
+ out vec4 o_color;
+ ivec4 texi(vec4 c) { return ivec4(round(clamp(c, 0.0, 1.0) * 255.0)); }
+ vec2 proj(vec3 t) { return t.xy / (t.z == 0.0 ? 1.0 : t.z); }
+-ivec3 lerp3(ivec3 a, ivec3 b, ivec3 c) { ivec3 c2 = c + (c >> 7); return (a * (256 - c2) + b * c2 + 128) >> 8; }
+-int lerp1(int a, int b, int c) { int c2 = c + (c >> 7); return (a * (256 - c2) + b * c2 + 128) >> 8; }
++ivec3 lerp3(ivec3 a, ivec3 b, ivec3 c) { ivec3 c2 = c + (c >> 7); return a + (((b - a) * c2 + 128) >> 8); }
++int lerp1(int a, int b, int c) { int c2 = c + (c >> 7); return a + (((b - a) * c2 + 128) >> 8); }
+ )";
+ 
+ static const char* kColorArg[16] = {"cprev.rgb", "cprev.aaa", "creg0.rgb", "creg0.aaa", "creg1.rgb", "creg1.aaa",
+@@ -413,6 +413,12 @@
+     return s;
+ }
+ 
++static int testFlat() {
++    static int flat = -1;
++    if (flat < 0) flat = getenv("SMS_GX_TEST_FLAT") ? atoi(getenv("SMS_GX_TEST_FLAT")) : 0;
++    return flat;
++}
++
+ static std::string genFS(const ShaderKey& k) {
+     std::string s = kFsHeader;
+     if (k.earlyZ) {
+@@ -425,6 +431,7 @@
+          "  ivec4 ras0 = texi(v_c0), ras1 = texi(v_c1);\n"
+          "  ivec4 tex = ivec4(255), ras = ivec4(0), konst = ivec4(0);\n"
+          "  int bumpA = 0; vec2 prevTc = vec2(0.0);\n";
++    if (testFlat() == 2) s += "  ivec4 tacc = ivec4(0);\n";
+     // indirect texture lookups
+     for (uint32_t i = 0; i < k.numInd; i++) {
+         uint32_t map = (k.iref >> (6 * i)) & 7, coord = (k.iref >> (6 * i + 3)) & 7;
+@@ -485,9 +492,11 @@
+                 snprintf(buf, sizeof buf, "    tcx += off%s; prevTc = tcx;\n", fb ? " + prevTc" : "");
+                 s += buf;
+                 snprintf(buf, sizeof buf, "    tex = texi(texture(u_tex[%u], tcx / u_texsize[%u])).%s;\n", map, map, swizzle(texSwap).c_str());
++                if (testFlat() == 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             } else {
+                 snprintf(buf, sizeof buf, "    tex = texi(texture(u_tex[%u], proj(v_tc%u) * u_texscale[%u])).%s;\n", map, coord,
+                          coord, swizzle(texSwap).c_str());
++                if (testFlat() == 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             }
+             s += buf;
+         }
+@@ -623,9 +632,10 @@
+     }
+     // SMS_GX_TEST_FLAT=1: every fragment red, whatever the TEV made (a black picture's cause:
+     // fragments that do not come at all, or that come out invisible)
+-    static int flat = -1;
+-    if (flat < 0) flat = getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")) ? 1 : 0;
+-    s += flat ? "  o_color = vec4(1.0, 0.0, 0.0, 1.0);\n}\n" : "  o_color = color;\n}\n";
++    // =2: the textures still read (their sum is the colour), the TEV's arithmetic left out: what the arithmetic costs
++    const int flat = testFlat();
++    s += flat == 2 ? "  o_color = vec4(tacc & 255) / 255.0;\n}\n"
++         : flat ? "  o_color = vec4(1.0, 0.0, 0.0, 1.0);\n}\n" : "  o_color = color;\n}\n";
+     return s;
+ }
+ 

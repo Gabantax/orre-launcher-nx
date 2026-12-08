@@ -1,0 +1,72 @@
+# Test aid COLO_FLOOR_TOUR: every floor visited in turn, so that the shader key cache learns each area's programs.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/vi.c b/host/vi.c
+--- a/host/vi.c
++++ b/host/vi.c
+@@ -90,6 +90,58 @@
+         at = 0;
+     }
+ }
++/* Test aid: COLO_FLOOR_TOUR=start[,interval[,first]] visits every floor of the game's floor table
++ * (the table fn_800FF81C installs: 0x8047ACD0, entries of 0x4C bytes with the floor's number at 0x0C,
++ * their count at 0x8047ACD4), one every `interval` retraces (default 600) from retrace `start`, from
++ * entry `first` on: each area's shaders are drawn once, so the shader key cache (gx_shader.cpp)
++ * learns them. Floors of the menus and the system (0x380 and above) are left out. */
++static void floor_tour(void)
++{
++#if COLO_XD   /* (Colosseum's floor table) */
++    return;
++#else
++    static int init; static u32 start, interval = 600, next_at, index;
++    static const char* e;
++    if (!init) {
++        init = 1;
++        e = getenv("COLO_FLOOR_TOUR");
++        if (e) {
++            char* end;
++            start = (u32)strtoul(e, &end, 0);
++            if (*end == ',') { interval = (u32)strtoul(end + 1, &end, 0); if (*end == ',') index = (u32)strtoul(end + 1, &end, 0); }
++            if (interval < 60) interval = 60;
++            next_at = start;
++        }
++    }
++    if (!e || retrace_count < next_at) return;
++    const gptr table = rd32(0x8047ACD0);
++    const u32 count = rd32(0x8047ACD4);
++    if (!table || !count) { next_at = retrace_count + 60; return; }
++    while (index < count) {
++        const u32 id = rd32(table + index * 0x4C + 0x0C);
++        index++;
++        if (id == 0 || id >= 0x380) continue;   /* (0: no floor, the game panics) */
++        /* COLO_FLOOR_TOUR_SKIP=id,id,...: floors that need more than a jump (the GBA link's) */
++        const char* skip = getenv("COLO_FLOOR_TOUR_SKIP");
++        int skipped = 0;
++        for (const char* p = skip; p && *p;) {
++            char* end; u32 v = (u32)strtoul(p, &end, 0);
++            if (end == p) break;
++            if (v == id) { skipped = 1; break; }
++            p = *end == ',' ? end + 1 : end;
++        }
++        if (skipped) { colo_log("tour: floor 0x%x skipped\n", id); continue; }
++        extern void floorRequestChange(u32);
++        colo_log("tour: floor 0x%x (%u of %u) at retrace %u\n", id, index, count, retrace_count);
++        floorRequestChange(id);
++        next_at = retrace_count + interval;
++        return;
++    }
++    colo_log("tour: done at retrace %u\n", retrace_count);
++    e = NULL;
++#endif
++}
++
+ /* Test aid: COLO_DUMP_MEM=dir and COLO_DUMP_MEM_AT=retrace,retrace,... write MEM1 to dir/mem<retrace>.bin
+  * there, from the game's frame loop. With COLO_DETERMINISTIC, comparing two builds' dumps shows
+  * the first word of game state that differs. */
+@@ -285,6 +337,7 @@
+     test_crash();
+     dump_mem();
+     boot_floor_check();
++    floor_tour();
+ #if !COLO_XD   /* (XD's frame is its GSgfxRender: host/xd/presence.c) */
+     extern void colo_shader_warmup_frame(void);
+     colo_shader_warmup_frame();

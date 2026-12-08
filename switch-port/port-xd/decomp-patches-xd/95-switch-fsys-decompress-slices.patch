@@ -1,0 +1,30 @@
+# Port feature (Switch): XD decompresses a file in time slices (host/horizon.c colo_fsys_slice_*, 3 ms a call of its background task); the next block waits for the next frame, where it resumes as when the disc had not delivered it yet. The port's disc reads finish at once, so all of a file's blocks were there together and decompressed in one frame: 60-100 ms frames in XD's field as models came in (console, stock clocks, 2026-11-24).
+diff --git a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+index 279b17c..db7ea5c 100644
+--- a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
++++ b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+@@ -1020,7 +1020,11 @@ static void _fsysBackgroundTaskNormalType(FsysBG* bg, u8 copy) {
+     }
+ }
+ 
++/* (port, Switch: host/horizon.c, a time slice for this task's decompression) */
++extern "C" void colo_fsys_slice_start(void);
++extern "C" int colo_fsys_slice_over(void);
+ static void _fsysBackgroundTaskCompressType(FsysBG* bg) {
++    colo_fsys_slice_start();
+     FsysBlock* block;
+     u32 off;
+     u8 b;
+@@ -1180,6 +1184,12 @@ static void _fsysBackgroundTaskCompressType(FsysBG* bg) {
+         if (block == 0) {
+             break;
+         }
++        /* (port, Switch: the slice is over: the next block waits for the next frame, where it resumes as when the
++         * disc had not delivered it yet. The port's reads finish at once, so all of a file's blocks were here
++         * together and decompressed in one frame: 60-100 ms frames in XD's field as models came in) */
++        if (colo_fsys_slice_over()) {
++            break;
++        }
+         in = 0;
+     }
+     bg->count = count;

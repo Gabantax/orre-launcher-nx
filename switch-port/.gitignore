@@ -1,0 +1,6 @@
+# fetched sources, Mesa and the build (setup.sh)
+work/
+port/work/
+port-xd/work/
+orre/work/
+__pycache__/

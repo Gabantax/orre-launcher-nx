@@ -1,0 +1,322 @@
+# The display-list copies of patch 74 made again as the FIFO stretch that calls them runs (gx_gxthread.cpp GXPC_FifoRun, on the game thread before the stretch is queued): Pokemon XD records a call before it has finished the list, as the console's GPU reads it only when the FIFO runs; copied at the call, ~1000 parse errors in Gateon Port came from the copies (patch 78's lines: 'in a FIFO's list copy'). Only reserved as the call is recorded (copying it there too cost the game thread a second copy). A copy carries the write clock it was made at: the display-list cache checks the list's own write stamps against it instead of hashing every copy (24.7 % of the GX thread when it hashed them). The calls are found by where they were recorded (a stretch put together at the ring's end: by their bytes). SMS_GX_STATS logs the copies a frame.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
+--- a/ext/sms_gx/src/gx_api.cpp
++++ b/ext/sms_gx/src/gx_api.cpp
+@@ -27,7 +27,7 @@
+ extern void (*drawSyncCallback)(uint16_t);
+ bool rendererReady();
+ #ifdef __SWITCH__
+-void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size);  // gx_fifo.cpp
++void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size, uint32_t clock);  // gx_fifo.cpp
+ void parseSource(const char* src);  // gx_fifo.cpp (DEBUG)
+ #endif
+ }
+@@ -145,9 +145,9 @@
+ #ifdef __SWITCH__
+ // (GX thread) GXCallDisplayList with a copy of the list made as the game called it (gx_gxthread.cpp): the game may
+ // reuse its list at once (SMS_GX_DL_SNAP)
+-extern "C" void GXPC_CallDisplayListCopy(const void* key, const void* data, u32 nbytes) {
++extern "C" void GXPC_CallDisplayListCopy(const void* key, const void* data, u32 nbytes, u32 clock) {
+     flushDirtyVtx();
+-    gx::callDisplayListCopy(static_cast<const uint8_t*>(key), static_cast<const uint8_t*>(data), uint32_t(nbytes));
++    gx::callDisplayListCopy(static_cast<const uint8_t*>(key), static_cast<const uint8_t*>(data), uint32_t(nbytes), clock);
+ }
+ #endif
+ 
+@@ -537,7 +537,7 @@
+ static bool s_dlOuterRec;
+ #ifdef __SWITCH__
+ static bool s_inDl = false;   // a display list is being recorded (its calls keep their addresses)
+-extern "C" uint32_t GXPC_DlSnapRecord(const void* list, uint32_t phys, uint32_t size);   // gx_fifo.cpp
++extern "C" uint32_t GXPC_DlSnapRecord(const void* list, uint32_t phys, uint32_t size, const void* pos);   // gx_fifo.cpp
+ #endif
+ void GXBeginDisplayList(void* list, u32 size) {
+     flushDirtyVtx();
+@@ -576,7 +576,7 @@
+ #ifdef __SWITCH__
+         // a FIFO being recorded (XD): a copy of the list, which the GX thread plays (gx_fifo.cpp GXPC_DlSnapRecord)
+         if (!s_inDl && s_api != &g)
+-            if (uint32_t h = GXPC_DlSnapRecord(list, phys, uint32_t(nbytes))) phys = h;
++            if (uint32_t h = GXPC_DlSnapRecord(list, phys, uint32_t(nbytes), getPipeRedirect())) phys = h;
+ #endif
+         GXPC_Write8(0x40);
+         GXPC_Write32(phys);
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1078,7 +1078,8 @@
+ namespace {
+ enum : uint32_t { kSnapHandle = 0xE0000000u, kSnapRing = 32u << 20 };
+ struct SnapHead {
+-    uint32_t phys, size, seq, pad[5];  // 32 bytes: the data after it stays 32-byte aligned
++    uint32_t phys, size, seq, clock, pad[4];  // 32 bytes: the data after it stays 32-byte aligned
++    // clock: the write clock as the list was copied (patch 79; 0: not copied, the GX thread reads the list itself)
+ };
+ struct SnapLive {
+     uint32_t seq, at, end;
+@@ -1088,6 +1089,15 @@
+ std::vector<SnapLive> s_snapLive;  // (game thread) copies in the ring, oldest first
+ size_t s_snapFront = 0;
+ std::atomic<uint32_t> s_snapDone{0};  // the last copy the GX thread has played
++// (game thread) copies recorded and not yet run: XD records a call before it has finished the list (the console's GPU
++// reads it when the FIFO runs), so the copy is made again as the FIFO stretch that holds the call is run
++uint64_t g_dlSnapBytes = 0, g_dlSnapCalls = 0;   // (SMS_GX_STATS: what the copies cost the game thread)
++struct SnapPending {
++    const void* list;
++    uint32_t size, seq;
++};
++std::unordered_map<uint32_t, SnapPending> s_snapPending;  // by the copy's offset
++std::map<uintptr_t, uint32_t> s_snapByPos;  // the recorded call's place in the FIFO -> the copy's offset
+ }  // namespace
+ 
+ bool dlSnapOn() {
+@@ -1100,7 +1110,9 @@
+ 
+ // (game thread, as a FIFO records GXCallDisplayList) the handle to write instead of the list's address; 0: write the
+ // address (off, or a list too large for the ring)
+-extern "C" uint32_t GXPC_DlSnapRecord(const void* list, uint32_t phys, uint32_t size) {
++extern "C" uint32_t GXPC_WriteClock(void) { return writeClock(); }
++// pos: where the call's 0x40 goes in the FIFO being recorded
++extern "C" uint32_t GXPC_DlSnapRecord(const void* list, uint32_t phys, uint32_t size, const void* pos) {
+     if (!dlSnapOn() || !list || size == 0 || size > (kSnapRing >> 4)) return 0;
+     if (!s_snap) {
+         s_snap = static_cast<uint8_t*>(aligned_alloc(32, kSnapRing));
+@@ -1131,14 +1143,82 @@
+     h.size = size;
+     h.seq = ++s_snapSeq;
+     memcpy(s_snap + at, &h, sizeof h);
+-    memcpy(s_snap + at + sizeof h, list, size);
++    // (the list itself only as its stretch runs, GXPC_DlSnapRefresh: XD records calls before their lists are done)
+     s_snapLive.push_back(SnapLive{h.seq, at, end});
++    s_snapPending[at] = SnapPending{list, size, h.seq};
++    if (pos) s_snapByPos[reinterpret_cast<uintptr_t>(pos)] = at;
++    if (s_snapPending.size() > 65536) {   // calls recorded and never run: dropped once played past
++        const uint32_t done = s_snapDone.load(std::memory_order_acquire);
++        for (auto it = s_snapPending.begin(); it != s_snapPending.end();)
++            it = int32_t(done - it->second.seq) >= 0 ? s_snapPending.erase(it) : std::next(it);
++        for (auto it = s_snapByPos.begin(); it != s_snapByPos.end();)
++            it = s_snapPending.count(it->second) ? std::next(it) : s_snapByPos.erase(it);
++    }
+     s_snapAt = end;
+     return kSnapHandle | at;
+ }
+ 
++// SMS_GX_STATS (gx_render.cpp): the display lists copied a frame (read across threads: a statistic)
++void dlSnapStats(uint32_t frames) {
++    static uint64_t b0 = 0, c0 = 0;
++    if (!frames || g_dlSnapCalls == c0) return;
++    logmsg("stats: display lists copied as their FIFO runs: %.0f a frame, %.0f KiB a frame",
++           double(g_dlSnapCalls - c0) / frames, double(g_dlSnapBytes - b0) / 1024.0 / frames);
++    b0 = g_dlSnapBytes;
++    c0 = g_dlSnapCalls;
++}
++
++// (game thread, gx_gxthread.cpp's GXPC_FifoRun, before the stretch is queued) the copies of the lists the stretch
++// calls, made again now: the lists as the console's GPU would find them as it ran the stretch. The stretch is not
++// parsed here (that needs the GX thread's vertex formats): a call is 0x40, a handle and the list's size, and a handle
++// counts only if a copy of that size was recorded at that offset and is not yet run.
++static void snapCopyNow(std::unordered_map<uint32_t, SnapPending>::iterator it) {
++    const uint32_t clock = writeClock();   // (before the copy: a write during it is newer than the copy's clock)
++    memcpy(s_snap + it->first + sizeof(SnapHead), it->second.list, it->second.size);
++    memcpy(s_snap + it->first + offsetof(SnapHead, clock), &clock, 4);
++    g_dlSnapBytes += it->second.size;
++    g_dlSnapCalls++;
++    s_snapPending.erase(it);
++}
++static bool snapCallAt(const uint8_t* p, uint32_t* handle, uint32_t* n) {
++    if (p[0] != 0x40 || (p[1] & 0xF0) != 0xE0) return false;
++    *handle = uint32_t(p[1]) << 24 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 8 | p[4];
++    *n = uint32_t(p[5]) << 24 | uint32_t(p[6]) << 16 | uint32_t(p[7]) << 8 | p[8];
++    return true;
++}
++extern "C" void GXPC_DlSnapRefresh(const void* data, uint32_t size) {
++    if (s_snapPending.empty() || !data || size < 9) return;
++    const uint8_t* p = static_cast<const uint8_t*>(data);
++    const uintptr_t lo = reinterpret_cast<uintptr_t>(p), hi = lo + size;
++    if (lo >= reinterpret_cast<uintptr_t>(s_memBase) && hi <= reinterpret_cast<uintptr_t>(s_memBase) + s_memSize) {
++        // the stretch where it was recorded: the calls by their places
++        for (auto it = s_snapByPos.lower_bound(lo); it != s_snapByPos.end() && it->first + 9 <= hi;) {
++            uint32_t handle, n;
++            auto pi = s_snapPending.find(it->second);
++            if (pi != s_snapPending.end() && snapCallAt(reinterpret_cast<const uint8_t*>(it->first), &handle, &n) &&
++                (handle & ~kSnapHandle) == it->second && n == pi->second.size)
++                snapCopyNow(pi);
++            it = s_snapByPos.erase(it);
++        }
++        return;
++    }
++    // a stretch put together (the ring's end and start, host/xd/gxfifo.c): the calls by their bytes
++    for (const uint8_t* q = p; q + 9 <= p + size;) {
++        q = static_cast<const uint8_t*>(memchr(q, 0x40, size_t(p + size - q) - 8));
++        if (!q) break;
++        uint32_t handle, n;
++        auto pi = snapCallAt(q, &handle, &n) ? s_snapPending.find(handle & ~kSnapHandle) : s_snapPending.end();
++        if (pi != s_snapPending.end() && pi->second.size == n) {
++            snapCopyNow(pi);
++            q += 9;
++        } else {
++            q++;
++        }
++    }
++}
++
+ // (GX thread) a handle's copy, its list's own address (the cache's key) and its size
+-static const uint8_t* dlSnapResolve(uint32_t handle, const uint8_t** key, uint32_t* size) {
++static const uint8_t* dlSnapResolve(uint32_t handle, const uint8_t** key, uint32_t* size, uint32_t* clock) {
+     const uint32_t at = handle & ~kSnapHandle;
+     if (!s_snap || at + sizeof(SnapHead) > kSnapRing) return nullptr;
+     SnapHead h;
+@@ -1146,13 +1226,20 @@
+     s_snapDone.store(h.seq, std::memory_order_release);
+     *key = static_cast<const uint8_t*>(physToPtr(h.phys));
+     *size = h.size;
++    *clock = h.clock;
++    if (!h.clock) {   // never copied (its run not seen): the list itself, as before
++        static int n;
++        if (n++ < 10) logmsg("display list copies: one recorded was never copied; the list itself is read");
++        return *key;
++    }
+     return s_snap + at + sizeof h;
+ }
+-static void callDisplayListAt(const uint8_t* key, const uint8_t* data, uint32_t size, bool copy);
++// copyClock: 0, data is the list at key; else data is a copy of it made at that write clock
++static void callDisplayListAt(const uint8_t* key, const uint8_t* data, uint32_t size, uint32_t copyClock);
+ // (GX thread) a list GXCallDisplayList copied as the game called it outside a FIFO recording (gx_gxthread.cpp)
+-void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size) {
++void callDisplayListCopy(const uint8_t* key, const uint8_t* data, uint32_t size, uint32_t clock) {
+     SrcScope sc("a called list's copy", ptrToPhys(key));
+-    callDisplayListAt(key, data, size, true);
++    callDisplayListAt(key, data, size, clock ? clock : 1);
+ }
+ #endif
+ 
+@@ -1215,11 +1302,12 @@
+             if ((be32(p + 1) & 0xF0000000u) == kSnapHandle) {   // a copy recorded with the call
+                 const uint8_t* key = nullptr;
+                 uint32_t n = 0;
+-                const uint8_t* copy = dlSnapResolve(be32(p + 1), &key, &n);
++                uint32_t clock = 0;
++                const uint8_t* copy = dlSnapResolve(be32(p + 1), &key, &n, &clock);
+                 if (copy && n == sz && s_dlDepth < 4) {
+                     SrcScope sc("a FIFO's list copy", key ? ptrToPhys(key) : 0);
+                     s_dlDepth++;
+-                    callDisplayListAt(key, copy, sz, true);
++                    callDisplayListAt(key, copy, sz, clock);
+                     s_dlDepth--;
+                 }
+                 p += len;
+@@ -1454,8 +1542,11 @@
+     }
+ }
+ 
+-// copy: data is a copy (SMS_GX_DL_SNAP), which the write stamps of game memory say nothing about: hashed every time
+-static bool dlReusable(DlEntry& e, const uint8_t* data, uint32_t size, bool copy = false) {
++// copyClock (SMS_GX_DL_SNAP): data is a copy of the list at key, made at that write clock: the write stamps are the
++// list's own, and what the entry was last checked against is the copy's time, not now (a write between the copy and
++// now is in the next copy, which then has to be hashed)
++static bool dlReusable(DlEntry& e, const uint8_t* data, uint32_t size, const uint8_t* key = nullptr,
++                       uint32_t copyClock = 0) {
+     if (!e.valid || e.size != size) return false;
+     if (!e.stateOnly && (e.vcdLo != g.cpVcdLo || e.vcdHi != g.cpVcdHi)) return false;
+     for (int v = 0; v < 8; v++)
+@@ -1465,11 +1556,11 @@
+     for (const DlArray& a : e.arrays)
+         if (a.base != g.arrayBase[a.slot] || a.stride != g.arrayStride[a.slot] || a.be != g.arrayBigEndian[a.slot])
+             return false;
+-    bool unwritten = !copy && trustWriteStamps() && !e.hashAlways && unwrittenSince(data, size, e.checkedClock);
++    bool unwritten = trustWriteStamps() && !e.hashAlways && unwrittenSince(copyClock ? key : data, size, e.checkedClock);
+     for (size_t i = 0; unwritten && i < e.arrays.size(); i++)
+         unwritten = unwrittenSince(e.arrays[i].base + e.arrays[i].lo, e.arrays[i].hi - e.arrays[i].lo, e.checkedClock);
+     if (unwritten && g_displayFrames - e.checkedFrame < kDlRecheckFrames) return true;
+-    uint32_t clock = writeClock();
++    uint32_t clock = copyClock ? copyClock : writeClock();
+     bool same = hashChange(data, size) == e.hash;
+     for (size_t i = 0; same && i < e.arrays.size(); i++)
+         same = hashChange(e.arrays[i].base + e.arrays[i].lo, e.arrays[i].hi - e.arrays[i].lo) == e.arrays[i].hash;
+@@ -1559,9 +1650,9 @@
+ }
+ 
+ #ifdef __SWITCH__
+-void callDisplayList(const uint8_t* data, uint32_t size) { callDisplayListAt(data, data, size, false); }
+-// key: the list's own address, which the cache keeps it by; data: its bytes there, or a copy of them (copy)
+-static void callDisplayListAt(const uint8_t* key, const uint8_t* data, uint32_t size, bool copy) {
++void callDisplayList(const uint8_t* data, uint32_t size) { callDisplayListAt(data, data, size, 0); }
++// key: the list's own address, which the cache keeps it by; data: its bytes there, or a copy of them (copyClock)
++static void callDisplayListAt(const uint8_t* key, const uint8_t* data, uint32_t size, uint32_t copyClock) {
+     if (!key) {
+         runCommands(data, size);
+         return;
+@@ -1569,7 +1660,7 @@
+ #else
+ void callDisplayList(const uint8_t* data, uint32_t size) {
+     const uint8_t* key = data;
+-    const bool copy = false;
++    const uint32_t copyClock = 0;
+ #endif
+     if (!data || !dlCacheEnabled() || !rendererReady() || s_dlRec) {
+         runCommands(data, size);
+@@ -1581,7 +1672,7 @@
+         runCommands(data, size);
+         return;
+     }
+-    if (dlReusable(e, data, size, copy)) {
++    if (dlReusable(e, data, size, key, copyClock)) {
+         if (e.stateOnly) {
+             dlReplayState(e);
+             e.misses = 0;
+@@ -1627,7 +1718,7 @@
+         s_dlHi[i] = 0;
+         s_dlElem[i] = 0;
+     }
+-    e.checkedClock = writeClock();
++    e.checkedClock = copyClock ? copyClock : writeClock();
+     e.checkedFrame = g_displayFrames;
+     s_dlRec = &e;
+     s_dlRecFail = false;
+diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
+--- a/ext/sms_gx/src/gx_gxthread.cpp
++++ b/ext/sms_gx/src/gx_gxthread.cpp
+@@ -506,8 +506,10 @@
+ }
+ unsigned int __real_GXPC_FifoRun(const void* data, unsigned int size);
+ unsigned int GXPC_FifoRunPlayback(const void* data, unsigned int size);   // gx_api.cpp: the run alone
++extern "C" void GXPC_DlSnapRefresh(const void* data, uint32_t size);   // gx_fifo.cpp
+ unsigned int __wrap_GXPC_FifoRun(const void* data, unsigned int size) {
+     if (!gxt::forwardAlways() || !data || !size) return __real_GXPC_FifoRun(data, size);
++    GXPC_DlSnapRefresh(data, size);   // the copies of the lists it calls, as they are now (gx_fifo.cpp)
+     void* copy = malloc(size);
+     if (!copy) return __real_GXPC_FifoRun(data, size);
+     memcpy(copy, data, size);
+@@ -621,15 +623,17 @@
+ // token being the GX thread's, a frame behind): with SMS_GX_DL_SNAP the call carries a copy of the list (gx_fifo.cpp;
+ // the copies of the lists a FIFO recording calls are made there). Without it, a flickering Gateon Port.
+ extern "C" void __real_GXCallDisplayList(void* list, u32 nbytes);
+-extern "C" void GXPC_CallDisplayListCopy(const void* key, const void* data, u32 nbytes);
++extern "C" void GXPC_CallDisplayListCopy(const void* key, const void* data, u32 nbytes, u32 clock);
++extern "C" uint32_t GXPC_WriteClock(void);
+ extern "C" int GXPC_DlSnapOn(void);
+ extern "C" void __wrap_GXCallDisplayList(void* list, u32 nbytes) {
+     if (gxt::alwaysQueued("GXCallDisplayList") ? gxt::forwardAlways() : gxt::forward()) {
+         if (s_fifoRecorded && list && nbytes && nbytes <= (4u << 20) && GXPC_DlSnapOn()) {   // (XD only)
+             if (void* copy = malloc(nbytes)) {
++                const uint32_t clock = GXPC_WriteClock();   // (before the copy: see gx_fifo.cpp dlReusable)
+                 memcpy(copy, list, nbytes);
+                 gxt::post([=] {
+-                    GXPC_CallDisplayListCopy(list, copy, nbytes);
++                    GXPC_CallDisplayListCopy(list, copy, nbytes, clock);
+                     free(copy);
+                 });
+                 return;
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -2109,6 +2109,8 @@
+         merged0 = s_mergedDraws;
+         static uint32_t seg0 = 0, wb0 = 0;
+         logmsg("stats: GPU waits: %u for a stream segment, %u for a texture copy's write-back", s_segWaits - seg0, s_wbWaits - wb0);
++        void dlSnapStats(uint32_t frames);   // gx_fifo.cpp (patch 79)
++        dlSnapStats(uint32_t(frames));
+         seg0 = s_segWaits;
+         wb0 = s_wbWaits;
+     }

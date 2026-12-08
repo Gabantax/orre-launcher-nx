@@ -1,0 +1,187 @@
+# The GX thread (Switch, SMS_GX_THREAD=1: on in the Switch's settings, patch 32): the GameCube GPU front end's work (parsing the pipe, decoding vertices, batching, uploads; ~8 ms of a Phenac frame on the game's thread) on a thread of its own on core 1 (beside the GL thread: on core 2 it delayed the DSP mix and the sound broke), src/ext/sms_gx/src/gx_gxthread.cpp, built here. The linker queues the game's GX calls for it (--wrap, src/tools/link_switch.py); this patch gives it its end of the pipe (pipeTakeOver, pipeConsume), keeps the event pump and the GL thread's sound-while-waiting hooks to the game's thread, and logs a renderer call made from another thread while it runs (GXT_CHECK). Everything under __SWITCH__.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -85,6 +85,8 @@
+     target_compile_definitions(sms_gx PRIVATE SMS_GX_SWITCH=1)
+     # every other host (x86, Apple's arm64) has a signed char, and this code was only built there
+     target_compile_options(sms_gx PRIVATE -fsigned-char)
++    # the GX thread (SMS_GX_THREAD=1): the game's GX calls queued for a thread of their own
++    target_sources(sms_gx PRIVATE src/gx_gxthread.cpp)
+ endif()
+ # The SDK functions here that compute in floats round every operation as the
+ # DOL's objects do, which MWCC built without contraction: no host compiler may
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -3,6 +3,9 @@
+ #include <arm_acle.h>   // (hashChange)
+ #endif
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "gx_gxthread.h"
++#endif
+ #include <dolphin/types.h>  // PORT_GAME_HI
+ #ifndef PORT_GAME_HI   // older sms-pc-port headers: game addresses are host addresses
+ #define PORT_GAME_HI 0
+@@ -252,6 +255,9 @@
+ bool g_gxReplay;   // a stretch run again (split-screen co-op: GXPC_SetReplay)
+ void setReplay(bool on) { g_gxReplay = on; }
+ void writeBP(uint32_t value) {
++#ifdef __SWITCH__
++    GXT_CHECK("writeBP");
++#endif
+     uint32_t reg = value >> 24;
+     uint32_t data = value & 0xFFFFFF;
+     if (reg == BP_MASK) {
+@@ -322,6 +328,9 @@
+ }
+ 
+ void writeCP(uint8_t reg, uint32_t value) {
++#ifdef __SWITCH__
++    GXT_CHECK("writeCP");
++#endif
+     switch (reg & 0xF0) {
+     case CP_MATIDX_A: g.cpMatA = value; break;
+     case CP_MATIDX_B: g.cpMatB = value; break;
+@@ -388,6 +397,9 @@
+ static void (*s_lightHook)(int light, uint32_t words[16]);
+ 
+ void writeXF(uint16_t addr, uint32_t count, const uint32_t* words) {
++#ifdef __SWITCH__
++    GXT_CHECK("writeXF");
++#endif
+     uint32_t fixed[128];
+     if (s_projScale != 1.0f && count <= 64) {
+         memcpy(fixed, words, count * 4);
+@@ -1493,10 +1505,26 @@
+ uint8_t* GXPC_PipeBuf = nullptr;
+ uint32_t GXPC_PipeLen = 0, GXPC_PipeFast = 0;
+ }
++#ifdef __SWITCH__
++// With the GX thread (gx_gxthread.cpp) the buffer is that thread's (pipeTakeOver), and GXPC_Pipe* are
++// left empty: the game's writes are queued for it, none goes inline.
++static uint8_t* s_gxtPipeBuf = nullptr;
++static uint32_t s_gxtPipeLen = 0;
++static uint8_t** s_pipeBufAt = &GXPC_PipeBuf;
++static uint32_t* s_pipeLenAt = &GXPC_PipeLen;
++#define s_pipeBuf (*s_pipeBufAt)
++#define s_pipeLen (*s_pipeLenAt)
++#else
+ #define s_pipeBuf GXPC_PipeBuf
+ #define s_pipeLen GXPC_PipeLen
++#endif
+ namespace gx {
+-static void pipeFastUpdate() { GXPC_PipeFast = s_redirect ? 0 : std::min(s_pipeCap, s_pipeNeed - 1); }
++static void pipeFastUpdate() {
++#ifdef __SWITCH__
++    if (s_pipeBufAt != &GXPC_PipeBuf) return;
++#endif
++    GXPC_PipeFast = s_redirect ? 0 : std::min(s_pipeCap, s_pipeNeed - 1);
++}
+ 
+ // Writes through a redirected pipe go to memory directly (uncached on the
+ // GameCube, so the game flushes nothing): stamp them when the redirect ends.
+@@ -1576,6 +1604,35 @@
+ 
+ void pipeWrite(const uint8_t* bytes, uint32_t n) { pipePut(bytes, n); }
+ 
++#ifdef __SWITCH__
++void pipeTakeOver() {
++    s_gxtPipeBuf = GXPC_PipeBuf;
++    s_gxtPipeLen = GXPC_PipeLen;
++    s_pipeBufAt = &s_gxtPipeBuf;
++    s_pipeLenAt = &s_gxtPipeLen;
++    GXPC_PipeBuf = nullptr;
++    GXPC_PipeLen = GXPC_PipeFast = 0;
++}
++
++// The GX thread's end of the pipe: the game's bytes in the order it wrote them. Whole commands are
++// parsed where they are (in the queue); only an unfinished one is kept, as pipePut keeps it.
++void pipeConsume(const uint8_t* bytes, uint32_t n) {
++    if (s_redirect || s_pipeLen) {
++        pipePut(bytes, n);
++        return;
++    }
++    uint32_t need = 1;
++    const uint32_t used = parse(bytes, n, &need);
++    if (used < n) {
++        const uint32_t rest = n - used;
++        if (rest > s_pipeCap) pipeGrow(rest);
++        memcpy(s_pipeBuf, bytes + used, rest);
++        s_pipeLen = rest;
++        s_pipeNeed = need;
++    }
++}
++#endif
++
+ }  // namespace gx
+ 
+ // ------------------------------------------------------------------ C entry points
+diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
+--- a/ext/sms_gx/src/gx_glthread.cpp
++++ b/ext/sms_gx/src/gx_glthread.cpp
+@@ -1,6 +1,9 @@
+ // The GL thread and its command queue (see gx_glthread.h).
+ #include "gx_glthread.h"
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "gx_gxthread.h"
++#endif
+ 
+ #include <stdlib.h>
+ #include <chrono>
+@@ -173,6 +176,17 @@
+         return;
+     }
+ #endif
++#ifdef __SWITCH__
++    // the GX thread's waits are not the game's: the hooks below are for the game's thread
++    // (port_wait_end would end the game's own wait for the GX thread)
++    if (gxt::onGxThread()) {
++        std::unique_lock<std::mutex> l(s_mtx);
++        s_mainSleeping.store(true);
++        while (!cond()) s_mainCv.wait_for(l, std::chrono::milliseconds(1));
++        s_mainSleeping.store(false);
++        return;
++    }
++#endif
+     double tell = 5;  // seconds waited when the wait is logged next
+     // (the platform may let the game's interrupts run while its thread waits here: port_wait_begin)
+     port_wait_begin();
+@@ -261,6 +275,9 @@
+ void markOwnContext() { t_onGl = true; }
+ 
+ void* reserve(Thunk fn, size_t bytes) {
++#ifdef __SWITCH__
++    GXT_CHECK("GL");  // the GL thread's one producer is the GX thread while it runs
++#endif
+     const size_t total = 16 + align16(bytes);
+     if (total > kRing / 2) fatal("GL thread: a %zu-byte command does not fit its queue", bytes);
+     size_t at = size_t(s_head % kRing);
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -17,6 +17,9 @@
+ #include "gx_game_panel.h"
+ #include "gx_ext_overlay.h"
+ #include "gx_glthread.h"
++#ifdef __SWITCH__
++#include "gx_gxthread.h"
++#endif
+ #include "gx_settings_extra.h"
+ #include "gx_window_layout.h"
+ #include "sms_gx/gx_pc.h"
+@@ -2119,6 +2122,11 @@
+ void sms_gx_pump_events(void) {
+ #ifdef SMS_GX_HAVE_SDL2
+     if (s_mode != MODE_WINDOW || s_inHeld) return;
++#ifdef __SWITCH__
++    // the GX thread presents (gx_gxthread.cpp): the events stay the game's thread's, which pumps them
++    // as it reads the pad
++    if (gx::gxt::onGxThread()) return;
++#endif
+ #ifdef __APPLE__
+     // AppKit's events (and the window) belong to the main thread: a host that runs the game on
+     // several threads pumps them only when the main thread asks

@@ -1,0 +1,165 @@
+# DEBUG, removable: SMS_GX_GPU_EXP=1 cycles every 600 frames through GPU experiments and logs each one's average frame
+# time ("gpu experiment: mode ..."): 0 normal, 4 every draw's fragments cut to 8x8 pixels by the scissor (the vertex
+# work alone), 2 every opaque batch drawn twice (what a draw costs the GPU without state changes); modes 1 (texture
+# binds after a unit's first left out) and 3 (glFlush kicks off) are out of the cycle. To find what makes each of the
+# ~530 batches at Colosseum's building site cost the GPU ~35-40 us at stock clocks (2026-11-24; measured: the draws'
+# own work, ~40 us each drawn again, not texture binds; no kicks: 21 -> 27 ms). And SMS_GX_DUMP_PROGS=1248,1293 writes
+# those GL programs' sources (as "gpu times" names them) to the game's folder. Switch only; without the settings
+# nothing changes.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -1763,6 +1763,13 @@
+         sh = b - t;
+     }
+     GLint sc[4] = {scaled(left), scaled(top), scaled(left + sw) - scaled(left), scaled(top + sh) - scaled(top)};
++#ifdef __SWITCH__
++    extern int g_gpuExp;  // DEBUG (59a): mode 4, every draw's fragments cut to 8x8 pixels (the vertex work alone)
++    if (g_gpuExp == 4) {
++        sc[0] = sc[1] = 0;
++        sc[2] = sc[3] = 8;
++    }
++#endif
+     if (memcmp(sc, c.sc, sizeof sc) != 0) {
+         memcpy(c.sc, sc, sizeof sc);
+         glScissor(sc[0], sc[1], sc[2], sc[3]);
+@@ -2988,7 +2995,37 @@
+ void tegraBatchDone();
+ #endif
+ 
++#ifdef __SWITCH__
++// DEBUG (59a, removable): SMS_GX_GPU_EXP=1 cycles every 600 frames through GPU experiments, logging each one's
++// average frame time: 0 normal, 4 every draw's fragments cut to 8x8 pixels (scissor: the vertex work alone), 2 every
++// opaque batch drawn twice (what a draw costs the GPU without state changes); 1 texture binds after a unit's first left
++// out and 3 the glFlush kicks (gx_tegra.cpp) off are out of the cycle (measured: no help).
++int g_gpuExp = 0;
++static void gpuExpStep() {
++    static int on = -1;
++    static double t0 = 0;
++    static uint32_t f0 = 0;
++    if (on < 0) on = getenv("SMS_GX_GPU_EXP") && atoi(getenv("SMS_GX_GPU_EXP")) == 1;
++    if (!on) return;
++    static const int kCycle[] = {0, 4, 2};  // (1 and 3 measured on 2026-11-24: no help)
++    const int m = kCycle[(g_displayFrames / 600) % 3];
++    if (m == g_gpuExp && t0 != 0) return;
++    static const char* const kName[] = {"normal", "one texture per unit", "opaque batches drawn twice", "no glFlush kicks",
++                                        "fragments cut to 8x8 pixels"};
++    const double now = monoSeconds();
++    if (t0 != 0 && g_displayFrames > f0)
++        logmsg("gpu experiment: mode %d (%s): %.2f ms/frame over %u frames", g_gpuExp, kName[g_gpuExp],
++               (now - t0) * 1000.0 / double(g_displayFrames - f0), g_displayFrames - f0);
++    g_gpuExp = m;
++    t0 = now;
++    f0 = g_displayFrames;
++}
++void shaderDumpProgram(unsigned prog);  // DEBUG (59a, gx_shader.cpp)
++#endif
+ static void drawBatch() {
++#ifdef __SWITCH__
++    gpuExpStep();  // DEBUG (59a)
++#endif
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+     const ShaderProgram* sp = shaderForCurrentState(false, s_bclass == PRIM_LINES);
+@@ -2996,6 +3033,9 @@
+         resetBatch();
+         return;
+     }
++#ifdef __SWITCH__
++    shaderDumpProgram(sp->prog);  // DEBUG (59a)
++#endif
+     glcUseProgram(sp->prog);
+     {   // SMS_GX_TEST_PROGLOG=1: each program's first draw (an emulator that fails on one names it last)
+         static int on = -1;
+@@ -3333,6 +3373,11 @@
+             if (j == i + 1) {
+                 glDrawElementsBaseVertex(mode, ranges[i].count, GL_UNSIGNED_INT,
+                                          reinterpret_cast<const void*>(ranges[i].iOff), ranges[i].base);
++#ifdef __SWITCH__
++                if (g_gpuExp == 2 && !(g.bp[BP_CMODE0] & 1))  // DEBUG (59a)
++                    glDrawElementsBaseVertex(mode, ranges[i].count, GL_UNSIGNED_INT,
++                                             reinterpret_cast<const void*>(ranges[i].iOff), ranges[i].base);
++#endif
+             } else {
+                 counts.clear();
+                 offsets.clear();
+@@ -3344,6 +3389,11 @@
+                 }
+                 glMultiDrawElementsBaseVertex(mode, counts.data(), GL_UNSIGNED_INT, offsets.data(), GLsizei(j - i),
+                                               bases.data());
++#ifdef __SWITCH__
++                if (g_gpuExp == 2 && !(g.bp[BP_CMODE0] & 1))  // DEBUG (59a)
++                    glMultiDrawElementsBaseVertex(mode, counts.data(), GL_UNSIGNED_INT, offsets.data(), GLsizei(j - i),
++                                                  bases.data());
++#endif
+             }
+             i = j;
+         }
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -1862,4 +1862,38 @@
+     s_earlyFragmentTests = -1;
+ }
+ 
++#ifdef __SWITCH__
++// DEBUG (59a, removable): SMS_GX_DUMP_PROGS=1248,1293 writes those GL programs' sources (as the "gpu times" lines name
++// them) once each, at their first batch, to <SMS_GX_DUMP_PROGS_DIR or the game's folder>/prog-<name>.vs/.fs. Programs
++// loaded from the driver's cache have no compile to dump at (SMS_GX_DUMP_SHADERS); their keys make the sources again.
++void shaderDumpProgram(unsigned prog) {
++    static int init = 0;
++    static std::string list;
++    static std::vector<unsigned> done;
++    if (!init) {
++        init = 1;
++        if (const char* e = getenv("SMS_GX_DUMP_PROGS")) list = std::string(",") + e + ",";
++    }
++    if (list.empty()) return;
++    char tok[24];
++    snprintf(tok, sizeof tok, ",%u,", prog);
++    if (list.find(tok) == std::string::npos) return;
++    for (unsigned d : done)
++        if (d == prog) return;
++    done.push_back(prog);
++    for (const auto& kv : s_programs) {
++        if (kv.second.prog != prog) continue;
++        const char* dir = getenv("SMS_GX_DUMP_PROGS_DIR");
++        if (!dir) dir = "sdmc:/switch/orre-launcher/colosseum";
++        char path[1024];
++        snprintf(path, sizeof path, "%s/prog-%u.vs", dir, prog);
++        if (FILE* f = fopen(path, "w")) { fputs(genVS(kv.first.k).c_str(), f); fclose(f); }
++        snprintf(path, sizeof path, "%s/prog-%u.fs", dir, prog);
++        if (FILE* f = fopen(path, "w")) { fputs(genFS(kv.first.k).c_str(), f); fclose(f); }
++        logmsg("shader: program %u written to %s", prog, dir);
++        return;
++    }
++    logmsg("shader: program %u not found to write", prog);
++}
++#endif
+ }  // namespace gx
+diff --git a/ext/sms_gx/src/gx_tegra.cpp b/ext/sms_gx/src/gx_tegra.cpp
+--- a/ext/sms_gx/src/gx_tegra.cpp
++++ b/ext/sms_gx/src/gx_tegra.cpp
+@@ -20,6 +20,8 @@
+     static FlushFn flush;  // (the GL thread's)
+     static int every = -1, n = 0;
+     if (every < 0) every = getenv("SMS_GX_KICK_EVERY") ? atoi(getenv("SMS_GX_KICK_EVERY")) : 64;
++    extern int g_gpuExp;  // DEBUG (59a): mode 3, no kicks
++    if (g_gpuExp == 3) return;
+     if (every <= 0 || ++n < every) return;
+     n = 0;
+     glt::post([] {
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -907,6 +907,10 @@
+         e.checkedGen = s_gen;
+         e.bytes = total;
+     }
++#ifdef __SWITCH__
++    extern int g_gpuExp;  // DEBUG (59a): mode 1 keeps a unit's first texture (an upload still binds its own)
++    if (!(g_gpuExp == 1 && !upload && g_glc.tex[map] != 0))
++#endif
+     glcBindTexture(map, e.tex);
+     // the pack names' _m: mipmap filtering with a maximum LOD above 0
+     bool mipmapped = ((mode0 >> 5) & 3) != 0 && ((mode1 >> 8) & 0xFF) != 0;

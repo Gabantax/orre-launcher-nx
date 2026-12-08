@@ -1,0 +1,43 @@
+# The XF block (the matrices, normal and post matrices and lights a batch reads) goes into the stream in its four parts
+# straight from XF memory, instead of being copied into a staging array first and from there into the stream: it is
+# written for nearly every batch (each object's matrices change it), so memcpy was the GX thread's largest item at
+# Colosseum's building site (530 batches a frame, 2026-11-24). The pieces follow each other in one append, so the
+# uniform block reads them as before. Switch only.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3049,7 +3049,11 @@
+     static size_t s_matOffset = 0, s_matBytes = 0;
+     static bool s_matValid = false;
+     const size_t matBytes = shaderGenericBlock(sp, matBlock);
++#ifdef __SWITCH__
++    StreamPiece pc[9];   // (58h: the XF block in its four parts)
++#else
+     StreamPiece pc[6];
++#endif
+     int np = 0;
+     size_t worst = sizeof(xfBlock) + sizeof(matBlock) + 2 * size_t(s_uboAlign) + s_bdata.size + s_bstride + s_bidx.size * 4 + 4;
+ #ifdef __SWITCH__
+@@ -3069,11 +3073,22 @@
+     const bool matWritten = matBytes && (!s_matValid || matBytes != s_matBytes || memcmp(matBlock, matLast, matBytes) != 0);
+     bool xfWritten = s_xfDirty;
+     if (s_xfDirty) {
++#ifdef __SWITCH__
++        // its four parts straight from XF memory, one after another (4-byte aligned pieces of 4-byte multiples follow
++        // each other in one append): copied once, not first into xfBlock (Colosseum's building site: 530 batches a
++        // frame, the block written for nearly each, memcpy the GX thread's largest item, 2026-11-24)
++        pc[np++] = {&g.xfMem[0], 256 * 4, size_t(s_uboAlign), 0};
++        pc[np++] = {&g.xfMem[0x400], 96 * 4, 4, 0};
++        pc[np++] = {&g.xfMem[0x500], 256 * 4, 4, 0};
++        pc[np++] = {&g.xfMem[0x600], 128 * 4, 4, 0};
++        (void)xfBlock;
++#else
+         memcpy(xfBlock, &g.xfMem[0], 256 * 4);
+         memcpy(xfBlock + 256, &g.xfMem[0x400], 96 * 4);
+         memcpy(xfBlock + 352, &g.xfMem[0x500], 256 * 4);
+         memcpy(xfBlock + 608, &g.xfMem[0x600], 128 * 4);
+         pc[np++] = {xfBlock, sizeof(xfBlock), size_t(s_uboAlign), 0};
++#endif
+         s_xfDirty = false;
+     }
+     const int matPiece = matWritten ? np : -1;

@@ -1,0 +1,27 @@
+# Pokemon Colosseum (Switch port): controller buttons.
+# Every line below is commented out: these are the defaults. Remove the # and change a line to
+# rebind that GameCube button. Up to 8 buttons per line; FIRST+SECOND = both held together.
+#
+# The names are SDL's, by position on an Xbox controller. On a Switch controller that means:
+#   PAD_A = B (bottom)   PAD_B = A (right)   PAD_X = Y (left)   PAD_Y = X (top)
+#   PAD_LB = L   PAD_RB = R   PAD_LT = ZL   PAD_RT = ZR   PAD_START = +   PAD_BACK = -
+#   PAD_LSTICK / PAD_RSTICK = stick clicks   PAD_DPUP PAD_DPDOWN PAD_DPLEFT PAD_DPRIGHT
+#
+# Defaults: the GameCube buttons on the Switch buttons of the same name.
+# A = PAD_B
+# B = PAD_A
+# X = PAD_Y
+# Y = PAD_X
+# Z = PAD_RB
+# L = PAD_LT
+# R = PAD_RT
+# START = PAD_START
+# DPAD_UP = PAD_DPUP
+# DPAD_DOWN = PAD_DPDOWN
+# DPAD_LEFT = PAD_DPLEFT
+# DPAD_RIGHT = PAD_DPRIGHT
+# FAST_FORWARD = PAD_LB+PAD_RB
+#
+# The GameCube's layout instead (A on the bottom button, B on the left one), for example:
+# A = PAD_A
+# B = PAD_X

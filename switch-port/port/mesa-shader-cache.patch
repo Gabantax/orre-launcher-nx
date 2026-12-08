@@ -1,0 +1,828 @@
+diff -ru a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -833,7 +833,7 @@
+ with_shader_cache = false
+ _shader_cache = get_option('shader-cache')
+ if _shader_cache != 'false'
+-  if ['windows','horizon'].contains(host_machine.system())
++  if ['windows'].contains(host_machine.system())   # (horizon: disk_cache.c keeps its index in memory, no locks)
+     if _shader_cache == 'true'
+       error('Shader Cache does not currently work on Windows')
+     endif
+@@ -1305,7 +1305,9 @@
+   dep_thread = dependency('threads')
+   if dep_thread.found() and host_machine.system() != 'windows'
+     pre_args += '-DHAVE_PTHREAD'
+-    if cc.has_function(
++    # (horizon: today's newlib has the function, but its cpu_set_t is not what this Mesa fills in;
++    # the port places its threads itself)
++    if host_machine.system() != 'horizon' and cc.has_function(
+         'pthread_setaffinity_np',
+         dependencies : dep_thread,
+         prefix : '#include <pthread.h>',
+diff -ru a/src/compiler/glsl/shader_cache.cpp b/src/compiler/glsl/shader_cache.cpp
+--- a/src/compiler/glsl/shader_cache.cpp
++++ b/src/compiler/glsl/shader_cache.cpp
+@@ -44,6 +44,7 @@
+  * corrupt, etc) we will use a fallback path to compile and link the IR.
+  */
+ 
++#include <time.h>
+ #include "compiler/shader_info.h"
+ #include "glsl_symbol_table.h"
+ #include "glsl_parser_extras.h"
+@@ -210,8 +211,17 @@
+    ralloc_free(buf);
+ 
+    size_t size;
++#ifdef __SWITCH__
++   struct timespec ts0; clock_gettime(CLOCK_MONOTONIC, &ts0);
++#endif
+    uint8_t *buffer = (uint8_t *) disk_cache_get(cache, prog->data->sha1,
+                                                 &size);
++#ifdef __SWITCH__
++   struct timespec ts1; clock_gettime(CLOCK_MONOTONIC, &ts1);
++   static int timed;
++   const bool timeit = timed < 30;
++   if (timeit) timed++;
++#endif
+    if (buffer == NULL) {
+       /* Cached program not found. We may have seen the individual shaders
+        * before and skipped compiling but they may not have been used together
+@@ -237,6 +247,14 @@
+    blob_reader_init(&metadata, buffer, size);
+ 
+    bool deserialized = deserialize_glsl_program(&metadata, ctx, prog);
++#ifdef __SWITCH__
++   if (timeit) {
++      struct timespec ts2; clock_gettime(CLOCK_MONOTONIC, &ts2);
++      fprintf(stderr, "mesa cache: program read %.0f ms, rebuilt %.0f ms\n",
++              (ts1.tv_sec - ts0.tv_sec) * 1e3 + (ts1.tv_nsec - ts0.tv_nsec) / 1e6,
++              (ts2.tv_sec - ts1.tv_sec) * 1e3 + (ts2.tv_nsec - ts1.tv_nsec) / 1e6);
++   }
++#endif
+ 
+    if (!deserialized || metadata.current != metadata.end || metadata.overrun) {
+       /* Something has gone wrong discard the item from the cache and rebuild
+diff -ru a/src/gallium/drivers/nouveau/codegen/nv50_ir_driver.h b/src/gallium/drivers/nouveau/codegen/nv50_ir_driver.h
+--- a/src/gallium/drivers/nouveau/codegen/nv50_ir_driver.h
++++ b/src/gallium/drivers/nouveau/codegen/nv50_ir_driver.h
+@@ -212,6 +212,12 @@
+                      bool force_per_sample, bool flatshade,
+                      uint8_t alphatest);
+ 
++#ifdef __SWITCH__
++extern size_t nv50_ir_reloc_size(const void *relocData);
++extern size_t nv50_ir_fixup_serialize(const void *fixupData, uint8_t *out);
++extern void *nv50_ir_fixup_deserialize(const uint8_t *in, size_t len);
++#endif
++
+ /* obtain code that will be shared among programs */
+ extern void nv50_ir_get_target_library(uint32_t chipset,
+                                        const uint32_t **code, uint32_t *size);
+diff -ru a/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp b/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp
+--- a/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp
++++ b/src/gallium/drivers/nouveau/codegen/nv50_ir_emit_gm107.cpp
+@@ -4610,4 +4610,10 @@
+    return emit;
+ }
+ 
++#ifdef __SWITCH__
++/* (the Switch's GPU code cache, nv50_ir_target.cpp: the fixups' functions by number) */
++extern "C" FixupApply gm107FixupFns[2];   /* (C linkage: nv50_ir_target.cpp names it from its extern "C" block) */
++FixupApply gm107FixupFns[2] = { selpFlip, interpApply };
++#endif
++
+ } // namespace nv50_ir
+diff -ru a/src/gallium/drivers/nouveau/codegen/nv50_ir_target.cpp b/src/gallium/drivers/nouveau/codegen/nv50_ir_target.cpp
+--- a/src/gallium/drivers/nouveau/codegen/nv50_ir_target.cpp
++++ b/src/gallium/drivers/nouveau/codegen/nv50_ir_target.cpp
+@@ -525,6 +525,70 @@
+       info->entry[i].apply(&info->entry[i], code, data);
+ }
+ 
++#ifdef __SWITCH__
++/* (the Switch's cache of finished GPU code, nvc0_program.c): relocations are plain data; a fixup's
++ * function is kept as its number in the GM107 emitter's list (an address would not hold from one
++ * link of the executable to the next). A fixup of another function: not cached (0). */
++namespace nv50_ir { extern FixupApply gm107FixupFns[2]; }
++
++size_t
++nv50_ir_reloc_size(const void *relocData)
++{
++   const nv50_ir::RelocInfo *info = reinterpret_cast<const nv50_ir::RelocInfo *>(relocData);
++   return sizeof(nv50_ir::RelocInfo) + info->count * sizeof(nv50_ir::RelocEntry);
++}
++
++size_t
++nv50_ir_fixup_serialize(const void *fixupData, uint8_t *out)
++{
++   const nv50_ir::FixupInfo *info = reinterpret_cast<const nv50_ir::FixupInfo *>(fixupData);
++   const size_t n = 4 + info->count * 8;
++   if (out)
++      memcpy(out, &info->count, 4);
++   for (unsigned i = 0; i < info->count; ++i) {
++      uint32_t fn = ~0u;
++      for (uint32_t f = 0; f < 2; ++f)
++         if (info->entry[i].apply == nv50_ir::gm107FixupFns[f])
++            fn = f;
++      if (fn == ~0u)
++         return 0;
++      if (out) {
++         memcpy(out + 4 + i * 8, &fn, 4);
++         memcpy(out + 4 + i * 8 + 4, &info->entry[i].val, 4);
++      }
++   }
++   return n;
++}
++
++void *
++nv50_ir_fixup_deserialize(const uint8_t *in, size_t len)
++{
++   uint32_t count;
++   if (len < 4)
++      return NULL;
++   memcpy(&count, in, 4);
++   if (len != 4 + (size_t)count * 8)
++      return NULL;
++   nv50_ir::FixupInfo *info = reinterpret_cast<nv50_ir::FixupInfo *>(
++      MALLOC(sizeof(nv50_ir::FixupInfo) + count * sizeof(nv50_ir::FixupEntry)));
++   if (!info)
++      return NULL;
++   info->count = count;
++   for (unsigned i = 0; i < count; ++i) {
++      uint32_t fn, val;
++      memcpy(&fn, in + 4 + i * 8, 4);
++      memcpy(&val, in + 4 + i * 8 + 4, 4);
++      if (fn >= 2) {
++         FREE(info);
++         return NULL;
++      }
++      info->entry[i].apply = nv50_ir::gm107FixupFns[fn];
++      info->entry[i].val = val;
++   }
++   return info;
++}
++#endif
++
+ void
+ nv50_ir_get_target_library(uint32_t chipset,
+                            const uint32_t **code, uint32_t *size)
+diff -ru a/src/gallium/drivers/nouveau/nouveau_screen.c b/src/gallium/drivers/nouveau/nouveau_screen.c
+--- a/src/gallium/drivers/nouveau/nouveau_screen.c
++++ b/src/gallium/drivers/nouveau/nouveau_screen.c
+@@ -170,8 +170,16 @@
+    screen->disk_shader_cache =
+       disk_cache_create(nouveau_screen_get_name(&screen->base),
+                         cache_id, driver_flags);
++#ifdef __SWITCH__
++   nouveau_switch_code_cache = screen->disk_shader_cache;
++#endif
+ }
+ 
++#ifdef __SWITCH__
++/* the finished GPU code's cache (nvc0_program.c): one screen in the process */
++struct disk_cache *nouveau_switch_code_cache;
++#endif
++
+ int
+ nouveau_screen_init(struct nouveau_screen *screen, struct nouveau_device *dev)
+ {
+diff -ru a/src/gallium/drivers/nouveau/nouveau_screen.h b/src/gallium/drivers/nouveau/nouveau_screen.h
+--- a/src/gallium/drivers/nouveau/nouveau_screen.h
++++ b/src/gallium/drivers/nouveau/nouveau_screen.h
+@@ -20,6 +20,11 @@
+ #define NOUVEAU_SHADER_CACHE_FLAGS_IR_TGSI 0 << 0
+ #define NOUVEAU_SHADER_CACHE_FLAGS_IR_NIR  1 << 0
+ 
++#ifdef __SWITCH__
++struct disk_cache;
++extern struct disk_cache *nouveau_switch_code_cache;
++#endif
++
+ struct nouveau_screen {
+    struct pipe_screen base;
+    struct nouveau_drm *drm;
+diff -ru a/src/gallium/drivers/nouveau/nvc0/nvc0_program.c b/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_program.c
+@@ -568,6 +568,171 @@
+ }
+ #endif
+ 
++#ifdef __SWITCH__
++/* The Switch: the finished GPU code of a shader, kept in Mesa's disk cache (this Mesa keeps only the
++ * GLSL compiler's TGSI there, and nv50_ir made the code anew at each start: 70-300 ms a shader on the
++ * console). The key is the TGSI and what else the translation reads; the entry is the program as the
++ * translation left it, its code, relocations and fixups. */
++#include "util/disk_cache.h"
++#include <time.h>
++
++#define NVC0_CODE_CACHE_MAGIC 0x3243434eu   /* "NCC2" */
++
++static double
++nvc0_cc_ms(void)
++{
++   struct timespec t;
++   clock_gettime(CLOCK_MONOTONIC, &t);
++   return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
++}
++
++static unsigned nvc0_cc_hits, nvc0_cc_misses, nvc0_cc_logged;
++static double nvc0_cc_hit_ms, nvc0_cc_miss_ms;
++
++static bool
++nvc0_code_cache_usable(const struct nvc0_program *prog)
++{
++   return nouveau_switch_code_cache && prog->type != PIPE_SHADER_COMPUTE &&
++          prog->pipe.type == PIPE_SHADER_IR_TGSI && prog->pipe.tokens &&
++          !prog->pipe.stream_output.num_outputs;
++}
++
++static bool
++nvc0_code_cache_key(const struct nvc0_program *prog, uint16_t chipset, cache_key key)
++{
++   struct {
++      uint32_t magic, prog_size, smem_size;
++      uint16_t chipset;
++      uint8_t type, num_ucps;
++   } h;
++   memset(&h, 0, sizeof(h));
++   h.magic = NVC0_CODE_CACHE_MAGIC;
++   h.prog_size = sizeof(struct nvc0_program);
++   h.smem_size = prog->cp.smem_size;
++   h.chipset = chipset;
++   h.type = prog->type;
++   h.num_ucps = prog->vp.num_ucps;
++   const size_t ntok = tgsi_num_tokens(prog->pipe.tokens) * sizeof(struct tgsi_token);
++   uint8_t *buf = MALLOC(sizeof(h) + ntok);
++   if (!buf)
++      return false;
++   memcpy(buf, &h, sizeof(h));
++   memcpy(buf + sizeof(h), prog->pipe.tokens, ntok);
++   disk_cache_compute_key(nouveau_switch_code_cache, buf, sizeof(h) + ntok, key);
++   FREE(buf);
++   return true;
++}
++
++struct nvc0_code_cache_head {
++   uint32_t magic, prog_size, code_size, reloc_size, fixup_size;
++};
++
++static bool
++nvc0_code_cache_load(struct nvc0_program *prog, const cache_key key)
++{
++   size_t size = 0;
++   uint8_t *b = disk_cache_get(nouveau_switch_code_cache, key, &size);
++   struct nvc0_code_cache_head h;
++   struct nvc0_program snap;
++   uint32_t *code = NULL;
++   void *relocs = NULL, *fixups = NULL;
++   if (!b)
++      return false;
++   if (size < sizeof(h))
++      goto fail;
++   memcpy(&h, b, sizeof(h));
++   if (h.magic != NVC0_CODE_CACHE_MAGIC || h.prog_size != sizeof(snap) ||
++       size != sizeof(h) + (size_t)h.prog_size + h.code_size + h.reloc_size + h.fixup_size)
++      goto fail;
++   const uint8_t *p = b + sizeof(h);
++   memcpy(&snap, p, sizeof(snap));
++   p += sizeof(snap);
++   if (h.code_size) {
++      code = MALLOC(h.code_size);
++      if (!code)
++         goto fail;
++      memcpy(code, p, h.code_size);
++      p += h.code_size;
++   }
++   if (h.reloc_size) {
++      relocs = MALLOC(h.reloc_size);
++      if (!relocs)
++         goto fail;
++      memcpy(relocs, p, h.reloc_size);
++      p += h.reloc_size;
++   }
++   if (h.fixup_size) {
++      fixups = nv50_ir_fixup_deserialize(p, h.fixup_size);
++      if (!fixups)
++         goto fail;
++   }
++   {
++      const struct pipe_shader_state pipe = prog->pipe;
++      *prog = snap;
++      prog->pipe = pipe;
++   }
++   prog->code = code;
++   prog->code_size = h.code_size;
++   prog->relocs = relocs;
++   prog->fixups = fixups;
++   prog->tfb = NULL;
++   prog->mem = NULL;
++   prog->code_base = 0;
++   prog->cp.syms = NULL;
++   prog->cp.num_syms = 0;
++   free(b);
++   return true;
++fail:
++   FREE(code);
++   FREE(relocs);
++   free(b);
++   fprintf(stderr, "nvc0 code cache: an entry not usable (%zu bytes), made anew\n", size);
++   return false;
++}
++
++static void
++nvc0_code_cache_store(const struct nvc0_program *prog, const cache_key key)
++{
++   struct nvc0_code_cache_head h;
++   h.magic = NVC0_CODE_CACHE_MAGIC;
++   h.prog_size = sizeof(struct nvc0_program);
++   h.code_size = prog->code ? prog->code_size : 0;
++   h.reloc_size = prog->relocs ? nv50_ir_reloc_size(prog->relocs) : 0;
++   h.fixup_size = prog->fixups ? nv50_ir_fixup_serialize(prog->fixups, NULL) : 0;
++   if (prog->fixups && !h.fixup_size)
++      return;   /* (a fixup this cache cannot name) */
++   const size_t size = sizeof(h) + h.prog_size + h.code_size + h.reloc_size + h.fixup_size;
++   uint8_t *b = MALLOC(size), *p;
++   if (!b)
++      return;
++   memcpy(b, &h, sizeof(h));
++   p = b + sizeof(h);
++   memcpy(p, prog, sizeof(*prog));
++   p += sizeof(*prog);
++   if (h.code_size) { memcpy(p, prog->code, h.code_size); p += h.code_size; }
++   if (h.reloc_size) { memcpy(p, prog->relocs, h.reloc_size); p += h.reloc_size; }
++   if (h.fixup_size) nv50_ir_fixup_serialize(prog->fixups, p);
++   disk_cache_put(nouveau_switch_code_cache, key, b, size, NULL);
++   FREE(b);
++}
++
++static void
++nvc0_code_cache_log(bool hit, double lookup_ms, double total_ms)
++{
++   if (hit) { nvc0_cc_hits++; nvc0_cc_hit_ms += total_ms; }
++   else { nvc0_cc_misses++; nvc0_cc_miss_ms += total_ms; }
++   if (nvc0_cc_logged < 20) {
++      nvc0_cc_logged++;
++      fprintf(stderr, "nvc0 code cache: %s, %.1f ms (lookup %.1f ms)\n",
++              hit ? "hit" : "miss, translated and stored", total_ms, lookup_ms);
++   }
++   if ((nvc0_cc_hits + nvc0_cc_misses) % 100 == 0)
++      fprintf(stderr, "nvc0 code cache: %u hits (%.1f ms each), %u misses (%.1f ms each)\n",
++              nvc0_cc_hits, nvc0_cc_hits ? nvc0_cc_hit_ms / nvc0_cc_hits : 0.0,
++              nvc0_cc_misses, nvc0_cc_misses ? nvc0_cc_miss_ms / nvc0_cc_misses : 0.0);
++}
++#endif
++
+ bool
+ nvc0_program_translate(struct nvc0_program *prog, uint16_t chipset,
+                        struct pipe_debug_callback *debug)
+@@ -575,6 +740,21 @@
+    struct nv50_ir_prog_info *info;
+    int ret;
+ 
++#ifdef __SWITCH__
++   cache_key ckey;
++   const double cc_t0 = nvc0_cc_ms();
++   double cc_lookup = 0;
++   bool cacheable = nvc0_code_cache_usable(prog) && nvc0_code_cache_key(prog, chipset, ckey);
++   if (cacheable) {
++      const bool hit = nvc0_code_cache_load(prog, ckey);
++      cc_lookup = nvc0_cc_ms() - cc_t0;
++      if (hit) {
++         nvc0_code_cache_log(true, cc_lookup, cc_lookup);
++         return true;
++      }
++   }
++#endif
++
+    info = CALLOC_STRUCT(nv50_ir_prog_info);
+    if (!info)
+       return false;
+@@ -723,6 +903,13 @@
+       nvc0_program_dump(prog);
+ #endif
+ 
++#ifdef __SWITCH__
++   if (cacheable) {
++      nvc0_code_cache_store(prog, ckey);
++      nvc0_code_cache_log(false, cc_lookup, nvc0_cc_ms() - cc_t0);
++   }
++#endif
++
+ out:
+ #ifndef __SWITCH__
+    if (info->bin.sourceRep == PIPE_SHADER_IR_NIR)
+diff -ru a/src/util/disk_cache.c b/src/util/disk_cache.c
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -31,7 +31,9 @@
+ #include <sys/file.h>
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#ifndef __SWITCH__
+ #include <sys/mman.h>
++#endif
+ #include <unistd.h>
+ #include <fcntl.h>
+ #include <pwd.h>
+@@ -81,6 +83,16 @@
+ /* 3 is the recomended level, with 22 as the absolute maximum */
+ #define ZSTD_COMPRESSION_LEVEL 3
+ 
++#ifdef __SWITCH__
++/* (temporary: where a cache read's time goes on the console, for the first reads) */
++#include <time.h>
++static double dc_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++static int dc_timed, dc_put_timed, dc_miss_logged;
++#define DC_T(n) double n = dc_ms()
++#else
++#define DC_T(n) double n = 0
++#endif
++
+ struct disk_cache {
+    /* The path to the cache directory. */
+    char *path;
+@@ -111,6 +123,10 @@
+ 
+    disk_cache_put_cb blob_put_cb;
+    disk_cache_get_cb blob_get_cb;
++#ifdef __SWITCH__
++   /* the keys disk_cache_put_key was given, appended (the index file is not kept on Horizon) */
++   FILE *keys_out;
++#endif
+ };
+ 
+ struct disk_cache_put_job {
+@@ -331,10 +347,50 @@
+     * guarantees of the cryptographic hash, a corrupt entry is
+     * unlikely to ever match a real cache key).
+     */
++#ifdef __SWITCH__
++   /* Horizon has no mmap: the index lives in memory, read from its file at start (one process
++    * uses the cache, so nothing else updates it meanwhile; only the size accounting and the
++    * has-key hints come from it) */
++   /* (The index file is not read: it was never written back, so it holds only what the SD card's
++    * file system left in it when it was made that size - its first word, the cache's size, then made
++    * every write evict up to eight entries, a scan of the card each.) The size starts at 0 each
++    * start; no entry is evicted on Horizon (cache_put). The has-key hints come from the keys file. */
++   cache->index_mmap = calloc(1, size);
++   if (!cache->index_mmap)
++      goto path_fail;
++   {
++      uint64_t old_size = 0;
++      if (sb.st_size == size && pread(fd, &old_size, 8, 0) == 8)
++         fprintf(stderr, "mesa cache: %s, the index's size word was %llu (not used)\n",
++                 cache->path, (unsigned long long)old_size);
++      else
++         fprintf(stderr, "mesa cache: %s (new index)\n", cache->path);
++   }
++   {
++      char *keys_path = ralloc_asprintf(local, "%s/keys", cache->path);
++      FILE *kf = keys_path ? fopen(keys_path, "rb") : NULL;
++      unsigned nkeys = 0;
++      if (kf) {
++         uint8_t k[CACHE_KEY_SIZE];
++         while (fread(k, CACHE_KEY_SIZE, 1, kf) == 1) {
++            const uint32_t *chunk = (const uint32_t *)k;
++            memcpy(cache->index_mmap + sizeof(uint64_t) +
++                   (CPU_TO_LE32(*chunk) & CACHE_INDEX_KEY_MASK) * CACHE_KEY_SIZE, k, CACHE_KEY_SIZE);
++            nkeys++;
++         }
++         fclose(kf);
++      }
++      cache->keys_out = keys_path ? fopen(keys_path, "ab") : NULL;
++      if (cache->keys_out)
++         setvbuf(cache->keys_out, NULL, _IONBF, 0);
++      fprintf(stderr, "mesa cache: %u keys known%s\n", nkeys, cache->keys_out ? "" : " (cannot append)");
++   }
++#else
+    cache->index_mmap = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                             MAP_SHARED, fd, 0);
+    if (cache->index_mmap == MAP_FAILED)
+       goto path_fail;
++#endif
+    cache->index_mmap_size = size;
+ 
+    cache->size = (uint64_t *) cache->index_mmap;
+@@ -385,10 +441,12 @@
+     * The queue will resize automatically when it's full, so adding new jobs
+     * doesn't stall.
+     */
++#ifndef __SWITCH__   /* (Horizon: the writes are made in place, see disk_cache_put) */
+    util_queue_init(&cache->cache_queue, "disk$", 32, 4,
+                    UTIL_QUEUE_INIT_RESIZE_IF_FULL |
+                    UTIL_QUEUE_INIT_USE_MINIMUM_PRIORITY |
+                    UTIL_QUEUE_INIT_SET_FULL_THREAD_AFFINITY);
++#endif
+ 
+    cache->path_init_failed = false;
+ 
+@@ -446,9 +504,17 @@
+ disk_cache_destroy(struct disk_cache *cache)
+ {
+    if (cache && !cache->path_init_failed) {
++#ifndef __SWITCH__
+       util_queue_finish(&cache->cache_queue);
+       util_queue_destroy(&cache->cache_queue);
++#endif
++#ifdef __SWITCH__
++      free(cache->index_mmap);
++      if (cache->keys_out)
++         fclose(cache->keys_out);
++#else
+       munmap(cache->index_mmap, cache->index_mmap_size);
++#endif
+    }
+ 
+    ralloc_free(cache);
+@@ -457,7 +523,9 @@
+ void
+ disk_cache_wait_for_idle(struct disk_cache *cache)
+ {
++#ifndef __SWITCH__
+    util_queue_finish(&cache->cache_queue);
++#endif
+ }
+ 
+ /* Return a filename within the cache's directory corresponding to 'key'. The
+@@ -531,7 +599,14 @@
+          break;
+ 
+       struct stat sb;
++#ifdef __SWITCH__
++      /* (Horizon's newlib has neither dirfd nor fstatat) */
++      char entry_path[1024];
++      snprintf(entry_path, sizeof entry_path, "%s/%s", dir_path, entry->d_name);
++      if (stat(entry_path, &sb) == 0) {
++#else
+       if (fstatat(dirfd(dir), entry->d_name, &sb, 0) == 0) {
++#endif
+          if (!lru_atime || (sb.st_atime < lru_atime)) {
+             size_t len = strlen(entry->d_name);
+ 
+@@ -895,10 +970,101 @@
+    uint32_t uncompressed_size;
+ };
+ 
++#ifdef __SWITCH__
++/* Horizon: an entry made whole in memory, then written with one fopen/fwrite/fclose (no temporary file,
++ * rename or flock: one process uses the cache). On the console the descriptor path (open O_CREAT of a
++ * .tmp, then rename) wrote no entry at all; stdio files, as the keys file, are written. Each failure
++ * is logged with its step. Same file layout as the readers expect. */
++static int dc_put_failed_logged;
++
++static void
++cache_put_switch(struct disk_cache_put_job *dc_job)
++{
++   const double t0 = dc_ms();
++   struct disk_cache *cache = dc_job->cache;
++   const char *step = "name";
++   char *filename = get_cache_file(cache, dc_job->key);
++   uint8_t *file = NULL;
++   FILE *f = NULL;
++   if (!filename)
++      goto fail;
++
++   step = "directory";
++   make_cache_file_directory(cache, dc_job->key);
++
++   step = "compress";
++   uLongf zsize = compressBound(dc_job->size);
++   size_t md_size = sizeof(uint32_t);
++   if (dc_job->cache_item_metadata.type == CACHE_ITEM_TYPE_GLSL)
++      md_size += sizeof(uint32_t) + dc_job->cache_item_metadata.num_keys * sizeof(cache_key);
++   const size_t head = cache->driver_keys_blob_size + md_size + sizeof(struct cache_entry_file_data);
++   file = malloc(head + zsize);
++   if (!file)
++      goto fail;
++   if (compress2(file + head, &zsize, dc_job->data, dc_job->size, Z_BEST_SPEED) != Z_OK)
++      goto fail;
++
++   uint8_t *p = file;
++   memcpy(p, cache->driver_keys_blob, cache->driver_keys_blob_size);
++   p += cache->driver_keys_blob_size;
++   memcpy(p, &dc_job->cache_item_metadata.type, sizeof(uint32_t));
++   p += sizeof(uint32_t);
++   if (dc_job->cache_item_metadata.type == CACHE_ITEM_TYPE_GLSL) {
++      memcpy(p, &dc_job->cache_item_metadata.num_keys, sizeof(uint32_t));
++      p += sizeof(uint32_t);
++      memcpy(p, dc_job->cache_item_metadata.keys[0],
++             dc_job->cache_item_metadata.num_keys * sizeof(cache_key));
++      p += dc_job->cache_item_metadata.num_keys * sizeof(cache_key);
++   }
++   struct cache_entry_file_data cf_data;
++   cf_data.crc32 = util_hash_crc32(dc_job->data, dc_job->size);
++   cf_data.uncompressed_size = dc_job->size;
++   memcpy(p, &cf_data, sizeof(cf_data));
++
++   step = "open";
++   errno = 0;
++   f = fopen(filename, "wb");
++   if (!f)
++      goto fail;
++   step = "write";
++   if (fwrite(file, head + zsize, 1, f) != 1)
++      goto fail;
++   step = "close";
++   if (fclose(f) != 0) {
++      f = NULL;
++      goto fail;
++   }
++   f = NULL;
++   if (dc_put_timed < 20) {
++      dc_put_timed++;
++      fprintf(stderr, "mesa cache write: %.0f ms, %zu bytes\n", dc_ms() - t0, head + (size_t)zsize);
++   }
++   free(file);
++   free(filename);
++   return;
++fail:
++   if (dc_put_failed_logged < 10) {
++      dc_put_failed_logged++;
++      fprintf(stderr, "mesa cache write failed at %s (%s): %s\n", step, strerror(errno),
++              filename ? filename : "?");
++   }
++   if (f) {
++      fclose(f);
++      unlink(filename);   /* (a part-written entry would only be rejected by its CRC, but costs a read) */
++   }
++   free(file);
++   free(filename);
++}
++#endif
++
+ static void
+ cache_put(void *job, int thread_index)
+ {
+    assert(job);
++#ifdef __SWITCH__
++   cache_put_switch((struct disk_cache_put_job *) job);
++   return;
++#endif
+ 
+    int fd = -1, fd_final = -1, err, ret;
+    unsigned i = 0;
+@@ -910,11 +1076,16 @@
+       goto done;
+ 
+    /* If the cache is too large, evict something else first. */
++#ifndef __SWITCH__   /* (Horizon: nothing evicted, the cache is a few MB; see disk_cache_create) */
+    while (*dc_job->cache->size + dc_job->size > dc_job->cache->max_size &&
+           i < 8) {
+       evict_lru_item(dc_job->cache);
+       i++;
+    }
++#else
++   (void)i;
++   const double t_put0 = dc_ms();
++#endif
+ 
+    /* Write to a temporary file to allow for an atomic rename to the
+     * final destination filename, (to prevent any readers from seeing
+@@ -942,7 +1113,9 @@
+     * open with the flock held. So just let that file be responsible
+     * for writing the file.
+     */
+-#ifdef HAVE_FLOCK
++#if defined(__SWITCH__)
++   err = 0;   /* one process uses the cache */
++#elif defined(HAVE_FLOCK)
+    err = flock(fd, LOCK_EX | LOCK_NB);
+ #else
+    struct flock lock = {
+@@ -1050,6 +1223,12 @@
+    }
+ 
+    p_atomic_add(dc_job->cache->size, sb.st_blocks * 512);
++#ifdef __SWITCH__
++   if (dc_put_timed < 20) {
++      dc_put_timed++;
++      fprintf(stderr, "mesa cache write: %.0f ms, %ld bytes\n", dc_ms() - t_put0, (long)sb.st_size);
++   }
++#endif
+ 
+  done:
+    if (fd_final != -1)
+@@ -1080,9 +1259,15 @@
+       create_put_job(cache, key, data, size, cache_item_metadata);
+ 
+    if (dc_job) {
++#ifdef __SWITCH__
++      /* Horizon: written in place rather than by a queue's threads (a few small files) */
++      cache_put(dc_job, 0);
++      destroy_put_job(dc_job, 0);
++#else
+       util_queue_fence_init(&dc_job->fence);
+       util_queue_add_job(&cache->cache_queue, dc_job, &dc_job->fence,
+                          cache_put, destroy_put_job, dc_job->size);
++#endif
+    }
+ }
+ 
+@@ -1133,6 +1318,7 @@
+ void *
+ disk_cache_get(struct disk_cache *cache, const cache_key key, size_t *size)
+ {
++   DC_T(t_begin);
+    int fd = -1, ret;
+    struct stat sb;
+    char *filename = NULL;
+@@ -1169,12 +1355,22 @@
+    if (filename == NULL)
+       goto fail;
+ 
++   DC_T(t_open0);
+    fd = open(filename, O_RDONLY | O_CLOEXEC);
+-   if (fd == -1)
++   if (fd == -1) {
++#ifdef __SWITCH__
++      if (dc_miss_logged < 10) {
++         dc_miss_logged++;
++         fprintf(stderr, "mesa cache miss: %s not there\n", filename + strlen(cache->path));
++      }
++#endif
+       goto fail;
++   }
++   DC_T(t_open1);
+ 
+    if (fstat(fd, &sb) == -1)
+       goto fail;
++   DC_T(t_stat);
+ 
+    data = malloc(sb.st_size);
+    if (data == NULL)
+@@ -1237,6 +1433,7 @@
+    if (ret == -1)
+       goto fail;
+ 
++   DC_T(t_read);
+    /* Uncompress the cache data */
+    uncompressed_data = malloc(cf_data.uncompressed_size);
+    if (!inflate_cache_data(data, cache_data_size, uncompressed_data,
+@@ -1248,10 +1445,20 @@
+                                         cf_data.uncompressed_size))
+       goto fail;
+ 
++   DC_T(t_crc);
+    free(data);
+    free(filename);
+    free(file_header);
+    close(fd);
++#ifdef __SWITCH__
++   if (dc_timed < 30) {
++      dc_timed++;
++      double t_end = dc_ms();
++      fprintf(stderr, "mesa cache read: %.0f ms (name %.0f, open %.0f, stat %.0f, read %.0f, unpack+crc %.0f, close %.0f), %ld -> %u bytes\n",
++              t_end - t_begin, t_open0 - t_begin, t_open1 - t_open0, t_stat - t_open1, t_read - t_stat,
++              t_crc - t_read, t_end - t_crc, (long)sb.st_size, cf_data.uncompressed_size);
++   }
++#endif
+ 
+    if (size)
+       *size = cf_data.uncompressed_size;
+@@ -1259,6 +1466,10 @@
+    return uncompressed_data;
+ 
+  fail:
++#ifdef __SWITCH__
++   if (fd != -1)
++      fprintf(stderr, "mesa cache: an entry not readable (%ld bytes), left out\n", (long)sb.st_size);
++#endif
+    if (data)
+       free(data);
+    if (uncompressed_data)
+@@ -1290,6 +1501,10 @@
+ 
+    entry = &cache->stored_keys[i * CACHE_KEY_SIZE];
+ 
++#ifdef __SWITCH__
++   if (cache->keys_out && memcmp(entry, key, CACHE_KEY_SIZE) != 0)
++      fwrite(key, CACHE_KEY_SIZE, 1, cache->keys_out);
++#endif
+    memcpy(entry, key, CACHE_KEY_SIZE);
+ }
+ 
+diff -ru a/src/util/disk_cache.h b/src/util/disk_cache.h
+--- a/src/util/disk_cache.h
++++ b/src/util/disk_cache.h
+@@ -138,8 +138,17 @@
+ static inline bool
+ disk_cache_get_function_identifier(void *ptr, struct mesa_sha1 *ctx)
+ {
++#ifdef __SWITCH__
++   /* Horizon has no dladdr to date the driver by: the version and this build's moment stand for it,
++    * so a cache made by another build of Mesa is not used */
++   static const char id[] = "mesa " PACKAGE_VERSION " " __DATE__ " " __TIME__;
++   (void)ptr;
++   _mesa_sha1_update(ctx, id, sizeof(id));
++   return true;
++#else
+    return false;
+ #endif
++#endif
+ }
+ 
+ /* Provide inlined stub functions if the shader cache is disabled. */

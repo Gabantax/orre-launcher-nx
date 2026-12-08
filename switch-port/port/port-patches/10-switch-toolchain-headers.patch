@@ -1,0 +1,73 @@
+# Switch port: the port's own headers (dolphin/types.h, execinfo.h) for devkitPro's AArch64 toolchain.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/port_headers/port_include/dolphin/types.h b/ext/port_headers/port_include/dolphin/types.h
+--- a/ext/port_headers/port_include/dolphin/types.h
++++ b/ext/port_headers/port_include/dolphin/types.h
+@@ -26,6 +26,10 @@
+  * Argument passing is unaffected. */
+ typedef signed long long int s64 __attribute__((aligned(8)));
+ typedef unsigned long long int u64 __attribute__((aligned(8)));
++#elif defined(__SWITCH__)
++/* libnx spells them (u)int64_t, long: the same, so its headers and these can meet in one unit */
++typedef signed long int s64;
++typedef unsigned long int u64;
+ #else
+ typedef signed long long int s64;
+ typedef unsigned long long int u64;
+@@ -82,6 +86,15 @@
+ /* (Pokémon Colosseum: one window, host/colo.h's COLO_BASE, for both halves) */
+ #define PORT_GAME_LO 0x10000000000ull
+ #define PORT_GAME_HI 0x10000000000ull
++#elif defined(__SWITCH__)
++/* (Nintendo Switch: the window is chosen at start, host/horizon.c's colo_base) */
++#ifdef __cplusplus
++extern "C" unsigned long colo_base;
++#else
++extern unsigned long colo_base;
++#endif
++#define PORT_GAME_LO ((unsigned long long)colo_base)
++#define PORT_GAME_HI ((unsigned long long)colo_base)
+ #else
+ #define PORT_GAME_LO 0ull
+ #define PORT_GAME_HI 0ull
+diff --git a/ext/port_headers/port_include/execinfo.h b/ext/port_headers/port_include/execinfo.h
+--- a/ext/port_headers/port_include/execinfo.h
++++ b/ext/port_headers/port_include/execinfo.h
+@@ -43,6 +43,37 @@
+ 	}
+ 	return out;
+ }
++#elif defined(__SWITCH__)
++/* newlib has none: a frame-pointer walk, and the addresses as they are */
++#include <stdio.h>
++#include <stdlib.h>
++static inline int backtrace(void** frames, int capacity)
++{
++	void** fp = (void**)__builtin_frame_address(0);
++	int n = 0;
++	while (fp && n < capacity) {
++		frames[n++] = fp[1];
++		void** next = (void**)fp[0];
++		if (next <= fp) break;
++		fp = next;
++	}
++	return n;
++}
++static inline void backtrace_symbols_fd(void* const* frames, int count, int fd)
++{
++	(void)fd;
++	for (int i = 0; i < count; ++i) fprintf(stderr, "[port] frame %d: %p\n", i, frames[i]);
++}
++static inline char** backtrace_symbols(void* const* frames, int count)
++{
++	enum { kLen = 32 };
++	if (count <= 0) return NULL;
++	char** out = (char**)malloc(count * (sizeof(char*) + kLen));
++	if (!out) return NULL;
++	char* text = (char*)(out + count);
++	for (int i = 0; i < count; ++i) { out[i] = text + i * kLen; snprintf(out[i], kLen, "%p", frames[i]); }
++	return out;
++}
+ #else
+ #include_next <execinfo.h>
+ #endif

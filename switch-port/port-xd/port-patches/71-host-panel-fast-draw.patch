@@ -1,0 +1,92 @@
+# The port's panels (Settings screen, arrival, quit menu, save slots, EXP panel) draw faster on the Switch: whole-covered pixels blend in integers, (a rounded rectangle's inside: the PC port's own, since 00ce997), glyphs are rasterised once (same character, size and sub-pixel place), and the Settings screen's panel is drawn once a size. The same pixels (compared on the PC); each redraw of the Settings screen had taken ~125 ms on the console, a stall at every press. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/panelkit.h b/host/panelkit.h
+--- a/host/panelkit.h
++++ b/host/panelkit.h
+@@ -28,6 +28,18 @@
+ {
+     if (x < 0 || y < 0 || x >= c->w || y >= c->h || cover <= 0.0f) return;
+     u8* d = c->px + ((size_t)y * c->w + x) * 4;
++#ifdef __SWITCH__
++    /* fully covered over an empty or an opaque pixel (nearly all of a panel): in integers, no division by the result's
++     * alpha. The float path below took ~100 ms a redraw of the Settings screen on the console, a stall at every press */
++    if (cover >= 1.0f && (d[3] == 0 || d[3] == 255 || s.a == 255)) {
++        if (s.a == 255 || d[3] == 0) { d[0] = s.r; d[1] = s.g; d[2] = s.b; d[3] = s.a; return; }
++        const u32 a = s.a, na = 255 - a;
++        d[0] = (u8)((s.r * a + d[0] * na + 127) / 255);
++        d[1] = (u8)((s.g * a + d[1] * na + 127) / 255);
++        d[2] = (u8)((s.b * a + d[2] * na + 127) / 255);
++        return;
++    }
++#endif
+     const float sa = s.a / 255.0f * (cover > 1.0f ? 1.0f : cover), da = d[3] / 255.0f;
+     const float oa = sa + da * (1.0f - sa);
+     if (oa <= 0.0f) return;
+@@ -161,11 +173,36 @@
+         stbtt_GetCodepointBitmapBoxSubpixel(&font, u, scale, scale, shift, 0, &x0, &y0, &x1, &y1);
+         const int gw = x1 - x0, gh = y1 - y0;
+         if (gw > 0 && gh > 0 && gw <= 256 && gh <= 256) {
++#ifdef __SWITCH__
++            /* the glyphs as drawn before (same character, size and sub-pixel place: the same bitmap), kept: a redraw
++             * of the Settings screen rasterised its ~700 glyphs anew at every press */
++            static struct { int u; float scale, shift; int gw, gh; u8* px; } cache[1024];
++            u32 key = (u32)u * 2654435761u;
++            u32 bits;
++            memcpy(&bits, &scale, 4); key ^= bits * 2246822519u;
++            memcpy(&bits, &shift, 4); key ^= bits * 3266489917u;
++            key ^= key >> 15;
++            __typeof__(&cache[0]) e = &cache[key & 1023];
++            const u8* gpx;
++            if (e->px && e->u == u && e->scale == scale && e->shift == shift && e->gw == gw && e->gh == gh) {
++                gpx = e->px;
++            } else {
++                stbtt_MakeCodepointBitmapSubpixel(&font, glyph, gw, gh, gw, scale, scale, shift, 0, u);
++                gpx = glyph;
++                u8* keep = realloc(e->px, (size_t)gw * gh);
++                if (keep) {   /* (no memory: the old entry stays as it was) */
++                    memcpy(keep, glyph, (size_t)gw * gh);
++                    e->px = keep; e->u = u; e->scale = scale; e->shift = shift; e->gw = gw; e->gh = gh;
++                }
++            }
++#else
+             stbtt_MakeCodepointBitmapSubpixel(&font, glyph, gw, gh, gw, scale, scale, shift, 0, u);
++            const u8* gpx = glyph;
++#endif
+             const int ox = (int)ix + x0, oy = (int)floorf(y + 0.5f) + y0;
+             for (int j = 0; j < gh; j++)
+                 for (int i = 0; i < gw; i++)
+-                    if (glyph[j * gw + i]) blend(c, ox + i, oy + j, col, glyph[j * gw + i] / 255.0f);
++                    if (gpx[j * gw + i]) blend(c, ox + i, oy + j, col, gpx[j * gw + i] / 255.0f);
+         }
+         x += adv * scale;
+     }
+diff --git a/host/settingsmenu.c b/host/settingsmenu.c
+--- a/host/settingsmenu.c
++++ b/host/settingsmenu.c
+@@ -287,9 +287,26 @@
+         c.w = w; c.h = h;
+         if (!c.px) { c.w = c.h = 0; return; }
+     }
++#ifdef __SWITCH__
++    /* the panel itself is the same at every redraw: drawn once a size, then copied (the console's CPU took tens of ms
++     * for its half a million pixels, at every press) */
++    static u8* bg;
++    static int bg_w, bg_h;
++    if (!bg || bg_w != w || bg_h != h) {
++        memset(c.px, 0, (size_t)w * h * 4);
++        round_rect(&c, 0, 0, w, h, 16 * u, C_BORDER, NULL);
++        round_rect(&c, 1.5f * u, 1.5f * u, w - 1.5f * u, h - 1.5f * u, 15 * u, C_PANEL_TOP, &C_PANEL_BOTTOM);
++        free(bg);
++        bg = malloc((size_t)w * h * 4);
++        if (bg) { memcpy(bg, c.px, (size_t)w * h * 4); bg_w = w; bg_h = h; }
++    } else {
++        memcpy(c.px, bg, (size_t)w * h * 4);
++    }
++#else
+     memset(c.px, 0, (size_t)w * h * 4);
+     round_rect(&c, 0, 0, w, h, 16 * u, C_BORDER, NULL);
+     round_rect(&c, 1.5f * u, 1.5f * u, w - 1.5f * u, h - 1.5f * u, 15 * u, C_PANEL_TOP, &C_PANEL_BOTTOM);
++#endif
+ 
+     text(&c, pad, 60 * u, 32 * u, C_TITLE, 0, "Settings");
+ 

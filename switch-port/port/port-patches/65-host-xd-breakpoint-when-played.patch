@@ -1,0 +1,50 @@
+# XD's FIFO breakpoint interrupt when the GX thread has played the stretch up to it (as the console's GPU raises it once it gets there), not when the stretch is queued: the frame's last interrupt waited there for the whole frame to be played, so XD recorded and the GX thread played one after the other (reflection rooms at stock clocks: 22 ms frames). Now the game records the next frame while this one plays, as XD does on the console. COLO_XD_BP_AT_PLAY=0: as before. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/xd/gxfifo.c b/host/xd/gxfifo.c
+--- a/host/xd/gxfifo.c
++++ b/host/xd/gxfifo.c
+@@ -17,6 +17,7 @@
+ #include "../colo.h"
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ extern void* GXInit(void* base, u32 size);   /* sms_gx: the renderer */
+ extern void GXPC_FifoRecord(void* dest, void* base, unsigned int size);
+@@ -177,6 +178,26 @@
+     if (dbg) colo_log("breakpoint interrupt done\n");
+ }
+ 
++#ifdef __SWITCH__
++/* The breakpoint's interrupt when the GX thread has played the stretch up to it, as the console's GPU raises it once it
++ * gets there, not when the stretch is queued. Raised at the queueing, the frame's last interrupt (render.cpp
++ * copyEFBImpl) waited there, in the game's thread, for its token, so for the GX thread to play the whole frame: XD's
++ * frame was its recording, then the GX thread's playing, one after the other (XD's reflection rooms at stock clocks,
++ * 2026-12-05: 22 ms frames, 12 recording and 9.5 waiting). Raised when played, the game records the next frame while
++ * the GX thread plays this one, as XD does on the console (its next GSgfxRender waits for this frame's copy:
++ * waitForDrawCompleteImpl). COLO_XD_BP_AT_PLAY=0: at the queueing, as before. */
++extern void GXPC_FifoAfterRuns(void (*fn)(void*), void* arg);   /* sms_gx gx_gxthread.cpp */
++static int bp_at_play(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("COLO_XD_BP_AT_PLAY"); on = !(e && !strcmp(e, "0")) && !colo_det; }
++    return on;
++}
++static void breakpoint_irq(void* p);
++static void bp_delivered(void* p) { (void)p; bp_hit = 1; breakpoint_irq(NULL); }   /* (the game's thread) */
++static void bp_played(void* p) { colo_defer(bp_delivered, p); }                  /* (the GX thread) */
++#endif
++
+ /* the GPU runs its FIFO from the read pointer to the breakpoint, or to the write pointer */
+ static void run_gp(void)
+ {
+@@ -236,6 +257,9 @@
+       if (colo_xd_gp_hook) colo_xd_gp_hook(gp, rd, end, 1); }
+     wr32(gp + F_RD, end);
+     if (bp_on && end == bp) {
++#ifdef __SWITCH__
++        if (bp_at_play()) { GXPC_FifoAfterRuns(bp_played, NULL); return; }
++#endif
+         bp_hit = 1;
+         colo_defer(breakpoint_irq, NULL);
+     }

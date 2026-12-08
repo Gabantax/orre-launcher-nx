@@ -1,0 +1,22 @@
+# Pokemon XD records its frame into FIFOs, and the display lists those call went to runCommands, past the display-list cache
+# GXCallDisplayList uses: every model decoded anew each frame. On the Switch (2026-11-22, XD field, handheld, stock clocks)
+# that was ~100k vertices a frame and 40 % of the GX thread, which the game waits for (38-46 fps). Calls from a FIFO go
+# through callDisplayList now, on the Switch only.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1083,7 +1083,14 @@
+             const uint8_t* dl = callableList(be32(p + 1), sz);
+             if (s_dlDepth < 4 && dl) {
+                 s_dlDepth++;
++#ifdef __SWITCH__
++                // a list called from a FIFO goes through the display-list cache too, as GXCallDisplayList's: Pokemon XD
++                // records its frame into FIFOs, whose calls the cache never saw (all of its models decoded anew each
++                // frame: ~100k vertices, 40 % of the GX thread's time on the console)
++                callDisplayList(dl, sz);
++#else
+                 runCommands(dl, sz);
++#endif
+                 s_dlDepth--;
+             }
+         } else if (op == 0x61) {

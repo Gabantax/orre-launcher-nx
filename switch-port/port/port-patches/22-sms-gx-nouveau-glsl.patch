@@ -1,0 +1,105 @@
+# GLSL in forms Mesa's nouveau compiler for the Switch's Maxwell GPU gets right: no early return from main, no integer division by a variable, no vector indexed by a variable in a uniform block, inversesqrt for a light's distance.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -486,8 +486,9 @@
+     else if (f == 10) o_color = vec4(lo);                  // Z8L
+     else if (f == 12) o_color = vec4(lo, lo, lo, mid);     // Z16L
+     else o_color = vec4(hi);
+-    return;
+-  }
++  } else {
++  // (no early return from main: Mesa's nouveau compiler makes it a PRET/RET pair, which some
++  // emulators of the Switch's GPU cannot follow)
+   vec4 c = colourAt();
+   if (u_alphaOne != 0) c.a = 1.0;
+   if ((u_mode & 16) != 0) {
+@@ -497,8 +498,7 @@
+     else if (f == 2) o_color = vec4(vec3(q(y, 4.0)), q(c.a, 4.0));
+     else if (f == 3) o_color = vec4(vec3(y), c.a);
+     else o_color = c;
+-    return;
+-  }
++  } else {
+   if (f == 0) o_color = vec4(q(c.r, 4.0));                                // R4
+   else if (f == 2) o_color = vec4(vec3(q(c.r, 4.0)), q(c.a, 4.0));        // RA4
+   else if (f == 3) o_color = vec4(c.rrr, c.a);                            // RA8
+@@ -512,6 +512,8 @@
+   else if (f == 11) o_color = vec4(c.ggg, c.r);                           // RG8 read as IA8
+   else if (f == 12) o_color = vec4(c.bbb, c.g);                           // GB8 read as IA8
+   else o_color = c;                                                       // RGBA8 / YUVA8
++  }
++  }
+ }
+ )";
+ 
+@@ -537,26 +539,30 @@
+   ivec2 s = clamp(ivec2(floor((at + 0.5 - u_map.xy) / u_step)), ivec2(0), u_size.zw - 1);
+   return uvec4(texelFetch(u_src, s, 0) * 255.0 + 0.5);
+ }
+-uint enc4(uint v) { return (v * 15u + 127u) / 255u; }
++// (no integer division by a variable here: Mesa's nouveau compiler makes it a library call, whose
++// return some emulators of the Switch's GPU cannot follow; the divisors are powers of two, and
++// x / 255 is (x + (x >> 8) + 1) >> 8 for x < 65535)
++uint enc4(uint v) { uint x = v * 15u + 127u; return (x + (x >> 8) + 1u) >> 8; }
+ uint byteAt(int b) {
+   if (b >= u_bytes) return 0u;
+   int L = u_layout;
+-  int tileW = L <= 2 ? 8 : 4, tileH = L == 0 ? 8 : 4, tileBytes = L == 6 ? 64 : 32;
+-  int cols = (u_size.x + tileW - 1) / tileW;
+-  int tile = b / tileBytes, off = b - tile * tileBytes;
+-  int tx = (tile % cols) * tileW, ty = (tile / cols) * tileH;
++  int wS = L <= 2 ? 3 : 2, hS = L == 0 ? 3 : 2, bS = L == 6 ? 6 : 5;
++  int cols = (u_size.x + (1 << wS) - 1) >> wS;
++  int tile = b >> bS, off = b & ((1 << bS) - 1);
++  int row = int((float(tile) + 0.5) / float(cols));   // exact: tiles and columns are far below 2^22
++  int tx = (tile - row * cols) << wS, ty = row << hS;
+   if (L == 0) {
+     int i = off * 2;
+-    return enc4(texel(tx + i % 8, ty + i / 8).r) << 4 | enc4(texel(tx + (i + 1) % 8, ty + (i + 1) / 8).r);
++    return enc4(texel(tx + (i & 7), ty + (i >> 3)).r) << 4 | enc4(texel(tx + ((i + 1) & 7), ty + ((i + 1) >> 3)).r);
+   }
+-  if (L == 1) return texel(tx + off % 8, ty + off / 8).r;
++  if (L == 1) return texel(tx + (off & 7), ty + (off >> 3)).r;
+   if (L == 2) {
+-    uvec4 t = texel(tx + off % 8, ty + off / 8);
++    uvec4 t = texel(tx + (off & 7), ty + (off >> 3));
+     return enc4(t.a) << 4 | enc4(t.r);
+   }
+-  int i = (off & 31) / 2;
++  int i = (off & 31) >> 1;
+   bool lo = (off & 1) != 0;
+-  uvec4 t = texel(tx + i % 4, ty + i / 4);
++  uvec4 t = texel(tx + (i & 3), ty + (i >> 2));
+   if (L == 3) return lo ? t.r : t.a;
+   if (L == 4) {
+     uint v = (t.r >> 3) << 11 | (t.g >> 2) << 5 | (t.b >> 3);
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -120,10 +120,13 @@
+ out vec4 v_c0; out vec4 v_c1;
+ out vec3 v_tc0; out vec3 v_tc1; out vec3 v_tc2; out vec3 v_tc3;
+ out vec3 v_tc4; out vec3 v_tc5; out vec3 v_tc6; out vec3 v_tc7;
+-float X(int i) { return uintBitsToFloat(xf[i >> 2][i & 3]); }
++// a word of the block without indexing a vector by a variable (Mesa's nouveau compiler for the
++// Switch's Maxwell GPU reads such a component wrong from a uniform block: every word came out 0)
++uint W(int i) { uvec4 v = xf[i >> 2]; int c = i & 3; return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
++float X(int i) { return uintBitsToFloat(W(i)); }
+ vec4 R4(int w) { return vec4(X(w), X(w + 1), X(w + 2), X(w + 3)); }
+ vec3 R3(int w) { return vec3(X(w), X(w + 1), X(w + 2)); }
+-vec4 C(int w) { uint u = xf[w >> 2][w & 3];
++vec4 C(int w) { uint u = W(w);
+   return vec4(float((u >> 24) & 255u), float((u >> 16) & 255u), float((u >> 8) & 255u), float(u & 255u)) / 255.0; }
+ // light block: word 608 + 16 * light
+ vec4 lightColor(int l) { return C(608 + l * 16 + 3); }
+@@ -150,7 +153,7 @@
+                  light, comp);
+     } else if (spot) {
+         snprintf(buf, sizeof buf,
+-                 "  { vec3 L = lightPos(%d) - vpos; float d2 = dot(L, L); float d = sqrt(d2); L /= d;\n"
++                 "  { vec3 L = lightPos(%d) - vpos; float d2 = dot(L, L); float rd = inversesqrt(d2); float d = d2 * rd; L *= rd;\n"
+                  "    float cs = max(dot(L, lightDir(%d)), 0.0); vec3 a = lightA(%d); vec3 k = lightK(%d);\n"
+                  "    float at = max(a.x + a.y * cs + a.z * cs * cs, 0.0) / max(k.x + k.y * d + k.z * d2, 1e-30);\n"
+                  "    %s += at * (%s) * lightColor(%d)%s; }\n",

@@ -1,0 +1,57 @@
+# XD on the Switch paces as Colosseum does (patch 35): COLO_FPS_ADAPTIVE measures each frame's work (colo_frame_wait_mode, which XD never called) and, where the console can't hold 60 (the field), gives XD its own frame lock again: 30 fps evenly instead of steps of 1 and 2 retraces. Back at 60 once the place is calm (the launcher's Hold the frame rate; off by default). Each frame's work is measured either way, so COLO_TASK_TIMES=1 logs XD's work and retrace waits per frame every 600 frames too. Colosseum and other platforms are unchanged.
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -472,6 +472,10 @@
+ }
+ static void fp_task_report(u32 frames, double work_ms, double wait_ms)
+ {
++#ifdef __SWITCH__
++    /* (XD: no task of its own is timed, but its frames are: the switch is read here too) */
++    if (fp_task_on < 0) { const char* e = getenv("COLO_TASK_TIMES"); fp_task_on = e && atoi(e); }
++#endif
+     if (fp_task_on <= 0) return;
+     int order[FP_TASKS], n = 0;
+     for (int i = 0; i < FP_TASKS && fp_task[i].fn; i++) order[n++] = i;
+@@ -638,6 +642,11 @@
+  * in Colosseum the game's clock (the time between two frames) keeps it at the console's speed. */
+ int colo_xd_lock_hold(int rate)
+ {
++#ifdef __SWITCH__
++    /* COLO_FPS_ADAPTIVE (the Switch's default): where the console can't hold 60 (colo_frame_wait_mode, measured once
++     * a frame by colo_xd_frame_start), the game's own lock again: 30 fps, evenly, in the field and in battles */
++    if (fp_paced_low) return rate;
++#endif
+     return frame_rate() >= 60 ? 0 : rate;
+ }
+ 
+@@ -651,6 +660,9 @@
+     xd_frame_retrace = colo_retrace_count();
+     xd_last_vsync = xd_frame_vsync;
+     xd_frame_vsync = vsync;
++#ifdef __SWITCH__
++    (void)colo_frame_wait_mode(1);   /* the frame's work, for the adaptive pacing (colo_xd_lock_hold) */
++#endif
+     xd_console_step = active == 1 && rate > 0 ? (u32)rate + 1 : 1;
+     xd_port_step = active == 1 && rate > 0 ? (u32)colo_xd_lock_hold(rate) + 1 : 1;
+     xd_frame_len = xd_next_len > 0.0f ? xd_next_len : 0.5f;
+diff --git a/host/xd/movie.c b/host/xd/movie.c
+--- a/host/xd/movie.c
++++ b/host/xd/movie.c
+@@ -71,9 +71,16 @@
+ extern u8 colo_thp_edge_colour(gptr tex, u32 w, u32 h);
+ extern void colo_gx_invalidate(gptr addr, u32 len);
+ extern gptr colo_xd_texture_alloc(u32 size);
++#ifdef __SWITCH__
++#include <time.h>
++volatile u64 colo_movie_drawn_ns;   /* when a movie frame was last drawn (host/sdk.c's adaptive pacing: movies keep theirs) */
++#endif
+ u16 __wrap_THPGXYuv2RgbDraw(gptr yTex, gptr uTex, gptr vTex, s16 x, s16 y, u16 textureW, u16 textureH,
+                             s16 polygonW, s16 polygonH)
+ {
++#ifdef __SWITCH__
++    { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); colo_movie_drawn_ns = (u64)t.tv_sec * 1000000000ull + (u64)t.tv_nsec; }
++#endif
+     static gptr fill;   /* in MEM1: XD's GX layer names a texture by its physical address (host/xd/menutex.c) */
+     if (!fill && (playing == TPC || playing == GENIUS)) fill = colo_xd_texture_alloc(3 * 64);
+     if (fill && (playing == TPC || playing == GENIUS) && textureW >= 16 && textureH >= 16) {

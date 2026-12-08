@@ -1,0 +1,35 @@
+# Host code the Switch has no POSIX for: the port's own mapping of MEM1 (XD's 16 MiB more, main.c) and of the low region (os.c's reserve_low) use mmap, where horizon.c maps both on the Switch; the stuck check reads a thread's registers in a signal handler (ucontext), where the Switch keeps the stub macOS has.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -294,7 +294,7 @@
+ }
+ #endif
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__SWITCH__)   /* (the Switch maps MEM1 in horizon.c) */
+ /* MEM1 from `from` to `to` (XD's 16 MiB more: colo.h COLO_MEM_WINDOW_WANT), at its cached addresses, and if those are
+  * free, at its uncached and physical ones too; where they aren't, MEM1 stays as it was */
+ static void* map_at(gptr at, u32 len, int memfd, u32 off)
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -149,7 +149,7 @@
+ /* ---------------------------------------------------------------- low memory */
+ #ifndef _WIN32   /* win32.c */
+ static gptr low_next = COLO_LOW_BASE;
+-#ifndef __APPLE__   /* (macOS reserves it in colo_macos_load_game) */
++#if !defined(__APPLE__) && !defined(__SWITCH__)   /* (macOS reserves it in colo_macos_load_game; the Switch maps it in horizon.c) */
+ /* The region, reserved before main. Linux starts the heap (brk) at a random point up to 1 GiB past
+  * the executable's end (6.9 and later; 32 MiB before), and malloc grows it upward from there. The
+  * executable ends near 0x21600000, so the heap can start as high as 0x61600000, and the packs the
+@@ -1083,7 +1083,7 @@
+ extern void colo_log_stack_scan(u64 pc, u64 sp, int max);
+ #ifdef _WIN32
+ extern int colo_thread_pc_sp(pthread_t t, u64* pc, u64* sp);
+-#elif !defined(__APPLE__)
++#elif !defined(__APPLE__) && !defined(__SWITCH__)   /* (the Switch: no signals to another thread, the stub below) */
+ #include <ucontext.h>
+ /* on Linux the thread reads its own registers, in a signal's handler */
+ static volatile u64 sig_pc, sig_sp; static volatile int sig_done;

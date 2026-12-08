@@ -1,0 +1,120 @@
+# The disc image read from the SD card (the first .iso or .gcm in sdmc:/switch/colosseum/), and the disc id the build's addresses come from (COLO_DISC_ID).
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/dvd.c b/host/dvd.c
+--- a/host/dvd.c
++++ b/host/dvd.c
+@@ -32,6 +32,23 @@
+ static int noverlays;
+ static u64 overlay_base = OVERLAY_BASE;
+ 
++#ifdef __SWITCH__
++/* the SD card's file system directly: a read at an offset, with no
++ * stdio buffer or seek in between; the CPU runs at its boost clock while reads come in */
++#include <switch.h>
++static FsFile sd_disc;
++static int sd_open;
++static int sd_disc_open(const char* path)
++{
++    if (strncmp(path, "sdmc:/", 6)) return 0;
++    FsFileSystem* fs = fsdevGetDeviceFileSystem("sdmc");
++    char p[FS_MAX_PATH]; snprintf(p, sizeof p, "%s", path + 5);
++    if (!fs || R_FAILED(fsFsOpenFile(fs, p, FsOpenMode_Read, &sd_disc))) return 0;
++    sd_open = 1;
++    return 1;
++}
++#endif
++
+ s64 colo_disc_read(void* dst, u64 off, u64 len)
+ {
+     if (noverlays && off >= overlay_base) {
+@@ -55,6 +72,42 @@
+         }
+         return 0;
+     }
++#ifdef __SWITCH__
++    if (sd_open) {
++        u64 got = 0;
++        colo_horizon_io_begin();
++        const u64 t0 = armGetSystemTick();
++        /* through a buffer of ours: while the file service writes into memory the kernel takes those pages
++         * from the process, and another thread touching the game's memory there (the GX thread) faults */
++        static u8 bounce[0x80000];
++        Result rc = 0;
++        pthread_mutex_lock(&disc_lock);
++        while (R_SUCCEEDED(rc) && got < len) {
++            u64 n = 0, want = len - got < sizeof bounce ? len - got : sizeof bounce;
++            rc = fsFileRead(&sd_disc, (s64)(off + got), bounce, want, FsReadOption_None, &n);
++            memcpy((u8*)dst + got, bounce, n);
++            got += n;
++            if (n < want) break;
++        }
++        pthread_mutex_unlock(&disc_lock);
++        const u64 t1 = armGetSystemTick();
++        colo_horizon_io_end();
++        {   /* COLO_DISC_LOG=1: how much each burst of reads took (a burst ends after 300 ms without one) */
++            static int log = -1; static u64 bytes, ticks, reads, first, last;
++            if (log < 0) log = getenv("COLO_DISC_LOG") != NULL;
++            if (log) {
++                if (reads && armTicksToNs(t0 - last) > 300000000ull) {
++                    colo_log("disc: %llu reads, %.2f MiB in %.1f ms of reading (burst over %.1f ms)\n", (unsigned long long)reads,
++                             bytes / 1048576.0, armTicksToNs(ticks) / 1e6, armTicksToNs(last - first) / 1e6);
++                    bytes = ticks = reads = 0;
++                }
++                if (!reads) first = t0;
++                reads++; bytes += got; ticks += t1 - t0; last = t1;
++            }
++        }
++        return R_SUCCEEDED(rc) ? (s64)got : 0;
++    }
++#endif
+     if (embedded) {
+         if (off >= embedded_size) return 0;
+         if (len > embedded_size - off) len = embedded_size - off;
+@@ -98,6 +151,10 @@
+         embedded = 1;
+         disc_size = embedded_size;
+         if (colo_disc_read(h, 0, sizeof h) != sizeof h) return 0;
++#ifdef __SWITCH__
++    } else if (sd_disc_open(path)) {
++        if (colo_disc_read(h, 0, sizeof h) != sizeof h) return 0;
++#endif
+     } else {
+         disc = fopen(path, "rb");
+         if (!disc) return 0;
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -316,6 +316,23 @@
+     const char* e = getenv("COLO_DISC");
+     if (e) return e;
+     if (colo_bundle_find("disc.iso", NULL, NULL)) return "bundle:disc.iso";   /* a standalone executable */
++#ifdef __SWITCH__
++    /* the first .iso/.gcm in the port's folder on the SD card */
++    static char found[512];
++    DIR* d = opendir(COLO_SWITCH_DIR);
++    if (d) {
++        struct dirent* e;
++        while ((e = readdir(d))) {
++            const char* x = strrchr(e->d_name, '.');
++            if (x && (!strcasecmp(x, ".iso") || !strcasecmp(x, ".gcm"))) {
++                snprintf(found, sizeof found, COLO_SWITCH_DIR "/%s", e->d_name);
++                closedir(d);
++                return found;
++            }
++        }
++        closedir(d);
++    }
++#endif
+ #if COLO_XD
+     static const char* cands[] = {"rom/GXXE01.iso", "rom/Pokemon XD - Gale of Darkness (USA).iso", "../rom/Pokemon XD - Gale of Darkness (USA).iso", NULL};
+ #else
+@@ -341,6 +358,9 @@
+     sms_gx_set_fatal_handler(gx_fatal);
+     disc_path = argc > 1 && argv[1][0] != '-' ? argv[1] : find_disc();
+     if (!disc_path || !colo_disc_open(disc_path)) {
++#ifdef __SWITCH__
++        colo_fatal("Put your own " GAME_NAME " disc image (" GAME_ID ", .iso) in " COLO_SWITCH_DIR "/");
++#endif
+         fprintf(stderr, GAME_NAME " (" GAME_ID ") disc image needed: pass its path, set COLO_DISC, or put it in rom/\n");
+         return 1;
+     }

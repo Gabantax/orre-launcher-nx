@@ -1,0 +1,46 @@
+# Stream ring segments without a stop: before the drawing thread writes a segment of the vertex ring again it waited
+# for the segment's fence, through the GL thread (it has no context of its own), which first ran everything it had
+# queued: a stop of the whole pipeline at each segment (XD's field on the console, 2026-11-22, frame trace).
+# A fence made four presents before (58a counts them) is passed for sure, the window having three buffers, and is not
+# waited for. Switch only (without 58a's present the count stays 0 and every fence is waited for, as before).
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -208,6 +208,9 @@
+     GLuint buf = 0;
+     size_t size = 0, pos = 0;
+     GLsync fence[kSegments] = {};
++#ifdef __SWITCH__
++    uint32_t fenceAt[kSegments] = {};  // presents queued when the segment's fence was made
++#endif
+ 
+     // With ARB_buffer_storage (GL 4.4; not macOS) the buffer stays mapped:
+     // writes go straight into it, without a map/unmap pair per batch.
+@@ -257,10 +260,26 @@
+     // segments from `unfenced` through `last`.
+     void fenceThrough(size_t last) {
+         for (size_t sg = unfenced; sg <= last && sg < kSegments; sg++)
+-            if (!fence[sg]) fence[sg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++            if (!fence[sg]) {
++                fence[sg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++#ifdef __SWITCH__
++                fenceAt[sg] = g_presentsQueued.load(std::memory_order_relaxed);
++#endif
++            }
+     }
+     void waitSegment(size_t seg) {
+         if (!fence[seg]) return;
++#ifdef __SWITCH__
++        // A fence four presents old is passed: the GL thread has swapped four frames since, and with the window's
++        // three buffers it could only draw the fourth once the GPU had shown the second, so done everything before
++        // it. Waiting on it went through the GL thread (the drawing thread has no context), which first ran all it
++        // had queued: a stop of the whole pipeline at each segment (XD's field on the console, 2026-11-22).
++        if (g_presentsShown.load(std::memory_order_acquire) >= fenceAt[seg] + 4) {
++            glDeleteSync(fence[seg]);
++            fence[seg] = 0;
++            return;
++        }
++#endif
+         GxTimer tw(&s_waitSeconds);
+         glClientWaitSync(fence[seg], GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+         glDeleteSync(fence[seg]);

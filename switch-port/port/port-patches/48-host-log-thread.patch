@@ -1,0 +1,15 @@
+# The log file written by a background thread on the Switch (host/horizon.c colo_horizon_background) instead of by whichever thread logs a line: stderr was flushed to the SD card per line, and the game, GX or GL thread waited for the card 30-100 ms at times (a long run on the console: 1088 frames over 40 ms, 810 of them waiting for the GL thread). The same thread keeps the playing clock (COLO_CLOCK_PLAY), which held the retrace thread before. From nxlink the log goes to the PC as before.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -497,8 +497,8 @@
+     socketInitializeDefault();
+     if (nxlinkStdio() < 0) {
+         socketExit();
+-        freopen(COLO_SWITCH_DIR "/colosseum.log", "w", stderr);
+-    }
++        colo_horizon_background(1);   /* the log to the SD card, written by a thread of its own (horizon.c) */
++    } else colo_horizon_background(0);
+     setvbuf(stderr, NULL, _IOLBF, 0);
+     colo_horizon_init();   /* the window, MEM1 and the game's code: before anything calls them */
+     /* the launcher (launcher.c): Play, or back to the Homebrew Menu. After the game's memory is placed: the

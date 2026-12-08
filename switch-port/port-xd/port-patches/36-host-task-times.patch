@@ -1,0 +1,65 @@
+# COLO_TASK_TIMES=1: the game's tasks timed one by one (switch/decomp-patches/42-task-times), every 600 frames in the log, for where a frame's time goes.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -450,6 +450,40 @@
+ }
+ volatile u64 colo_retrace_waited_ns;   /* (vi.c) */
+ 
++/* The game's tasks (GSgappUpdate, switch/decomp-patches/42-task-times), timed for COLO_TASK_TIMES=1: every 600 frames
++ * the most costly, by their game address, with the frame's work and wait. */
++#define FP_TASKS 64
++static struct { u32 fn; u64 ns; u32 calls; } fp_task[FP_TASKS];
++static int fp_task_on = -1;
++static u64 fp_task_t0, fp_task_wait0;
++void colo_task_begin(void)
++{
++    if (fp_task_on < 0) { const char* e = getenv("COLO_TASK_TIMES"); fp_task_on = e && atoi(e); }
++    if (!fp_task_on) return;
++    fp_task_t0 = fp_now_ns();
++    fp_task_wait0 = colo_retrace_waited_ns;
++}
++void colo_task_end(u32 fn)
++{
++    if (!fp_task_on) return;
++    u64 ns = fp_now_ns() - fp_task_t0 - (colo_retrace_waited_ns - fp_task_wait0);
++    for (int i = 0; i < FP_TASKS; i++)
++        if (fp_task[i].fn == fn || !fp_task[i].fn) { fp_task[i].fn = fn; fp_task[i].ns += ns; fp_task[i].calls++; return; }
++}
++static void fp_task_report(u32 frames, double work_ms, double wait_ms)
++{
++    if (fp_task_on <= 0) return;
++    int order[FP_TASKS], n = 0;
++    for (int i = 0; i < FP_TASKS && fp_task[i].fn; i++) order[n++] = i;
++    for (int i = 1; i < n; i++)
++        for (int j = i; j > 0 && fp_task[order[j]].ns > fp_task[order[j - 1]].ns; j--) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
++    char b[640]; int len = snprintf(b, sizeof b, "tasks: work %.1f ms/frame, retrace waits %.1f ms/frame;", work_ms, wait_ms);
++    for (int k = 0; k < n && k < 10 && len < (int)sizeof b - 40; k++)
++        len += snprintf(b + len, sizeof b - len, " %08x %.2f", fp_task[order[k]].fn, fp_task[order[k]].ns / 1e6 / frames);
++    colo_log("%s\n", b);
++    memset(fp_task, 0, sizeof fp_task);
++}
++
+ /* Whether the game's step stays even when a frame is late (GSgfxWaitRetrace, switch/decomp-patches/43-fixed-step):
+  * while paced as the console (COLO_FPS=30, or COLO_FPS_ADAPTIVE at a place that cannot hold 60). There a
+  * frame that takes three retraces still steps two: the game runs a few percent slow where the console
+@@ -477,7 +511,8 @@
+     colo_vi_frame_wait();
+     static u64 last, last_wait;
+     static double work[120];
+-    static u32 frame, in_mode;
++    static u32 frame, in_mode, rep_frames;
++    static double rep_work, rep_wait;
+     if (adaptive < 0) { const char* e = getenv("COLO_FPS_ADAPTIVE"); adaptive = e ? atoi(e) : 0; }
+     /* this frame's work: the time since the last call less the retrace waits in it */
+     const u64 now = fp_now_ns(), waited = colo_retrace_waited_ns;
+@@ -485,6 +520,8 @@
+         const double frame_ms = (now - last) / 1e6, wait_ms = (waited - last_wait) / 1e6;
+         double w = frame_ms - wait_ms; if (w < 0) w = 0;
+         work[frame % 120] = w; frame++; in_mode++;
++        rep_work += w; rep_wait += wait_ms;
++        if (++rep_frames == 600) { fp_task_report(rep_frames, rep_work / rep_frames, rep_wait / rep_frames); rep_frames = 0; rep_work = rep_wait = 0; }
+     }
+     last = now; last_wait = waited;
+     /* a movie is 30 frames a second: while one plays (a frame of it drawn in the last 200 ms) the

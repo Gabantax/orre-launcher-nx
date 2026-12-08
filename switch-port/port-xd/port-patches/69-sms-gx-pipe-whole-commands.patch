@@ -1,0 +1,123 @@
+# Each GX command the API encodes while it writes the pipe itself (Pokemon XD's FIFO recording, display lists on the GX thread) goes in as one write, and a word into XD's FIFO ring is one store unless the ring's end is in the way. XD recorded ~30000 XF words a frame, each a wrapped GXPC_Write32 call and two memcpy calls; the pipe write path was ~15 % of XD's game thread on the console. The bytes are the same. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
+--- a/ext/sms_gx/src/gx_api.cpp
++++ b/ext/sms_gx/src/gx_api.cpp
+@@ -45,11 +45,31 @@
+ }
+ static inline uint32_t getField(uint32_t reg, int size, int shift) { return (reg >> shift) & ((1u << size) - 1u); }
+ 
++#ifdef __SWITCH__
++// A command's bytes in one write where GXPC_Write* would put them into the pipe themselves (Pokémon XD's FIFO recording,
++// display lists on the GX thread): XD records ~30000 XF words a frame, each a wrapped call and two memcpy calls before.
++static inline bool pipeDirect() { return !gx::gxt::forwardPipe(); }
++static inline uint8_t* putBE32(uint8_t* p, uint32_t v) {
++    v = __builtin_bswap32(v);
++    memcpy(p, &v, 4);
++    return p + 4;
++}
++#endif
++
+ static void apiBP(uint32_t reg, uint32_t data) {
+     uint32_t v = (reg << 24) | (data & 0xFFFFFF);
+     if (s_recording) {
++#ifdef __SWITCH__
++        if (pipeDirect()) {
++            uint8_t b[5] = {0x61};
++            putBE32(b + 1, v);
++            pipeWrite(b, 5);
++        } else
++#endif
++        {
+         GXPC_Write8(0x61);
+         GXPC_Write32(v);
++        }
+         if (s_api != &g) {   // the CPU side's copy, as writeBP would leave it
+             uint32_t d = data & 0xFFFFFF;
+             if (reg == BP_MASK) { ST.bpMask = d; return; }
+@@ -65,9 +85,18 @@
+ 
+ static void apiCP(uint8_t reg, uint32_t v) {
+     if (s_recording) {
++#ifdef __SWITCH__
++        if (pipeDirect()) {
++            uint8_t b[6] = {0x08, reg};
++            putBE32(b + 2, v);
++            pipeWrite(b, 6);
++        } else
++#endif
++        {
+         GXPC_Write8(0x08);
+         GXPC_Write8(reg);
+         GXPC_Write32(v);
++        }
+         if (s_api != &g) {
+             switch (reg & 0xF0) {
+             case CP_MATIDX_A: ST.cpMatA = v; break;
+@@ -112,9 +141,23 @@
+ 
+ static void apiXF(uint16_t addr, uint32_t n, const uint32_t* w) {
+     if (s_recording) {
++#ifdef __SWITCH__
++        if (pipeDirect()) {
++            uint8_t b[5 + 4 * 32];
++            b[0] = 0x10;
++            uint8_t* p = putBE32(b + 1, ((n - 1) << 16) | addr);
++            for (uint32_t i = 0; i < n; i++) {
++                if (p + 4 > b + sizeof b) { pipeWrite(b, uint32_t(p - b)); p = b; }
++                p = putBE32(p, w[i]);
++            }
++            pipeWrite(b, uint32_t(p - b));
++        } else
++#endif
++        {
+         GXPC_Write8(0x10);
+         GXPC_Write32(((n - 1) << 16) | addr);
+         for (uint32_t i = 0; i < n; i++) GXPC_Write32(w[i]);
++        }
+         if (s_api != &g)
+             for (uint32_t i = 0; i < n; i++) {
+                 uint32_t a = addr + i;
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1611,9 +1611,39 @@
+     pipeFastUpdate();
+ }
+ 
++#ifdef __SWITCH__
++// the FIFO ring's end in the way (rare): out of line, so that pipePut's one store needs no stack frame
++static __attribute__((noinline)) void pipePutRing(const uint8_t* bytes, uint32_t n) {
++    while (n > 0) {
++        uint32_t space = s_redirect < s_ringEnd ? uint32_t(s_ringEnd - s_redirect) : 0;
++        if (n < space) {
++            memcpy(s_redirect, bytes, n);
++            s_redirect += n;
++            return;
++        }
++        if (space > 0) {
++            memcpy(s_redirect, bytes, space);
++            bytes += space;
++            n -= space;
++        }
++        s_redirect = s_ringBase;
++        s_ringWraps++;
++    }
++}
++#endif
+ static inline void pipePut(const uint8_t* bytes, uint32_t n) {
+     if (s_redirect) {
+         if (s_ringEnd && s_ringBase && s_ringEnd > s_ringBase) {   // the FIFO wraps: on at its base
++#ifdef __SWITCH__
++            // (not at its end: one store for GXPC_Write*'s constant n, where the loop below calls memcpy twice a word)
++            if (s_redirect + n < s_ringEnd) {
++                memcpy(s_redirect, bytes, n);
++                s_redirect += n;
++                return;
++            }
++            pipePutRing(bytes, n);
++            return;
++#endif
+             while (n > 0) {
+                 uint32_t space = s_redirect < s_ringEnd ? uint32_t(s_ringEnd - s_redirect) : 0;
+                 if (n < space) {

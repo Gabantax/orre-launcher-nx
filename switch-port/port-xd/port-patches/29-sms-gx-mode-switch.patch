@@ -1,0 +1,37 @@
+# Docked and handheld swapped while playing (Switch): at each present the mode the platform names (port_display_docked, host/horizon.c: the console's own, or the launcher's Console mode) is compared with the last, and on a change the window and the internal resolution are made as a start in that mode makes them (1920x1080 at 2x, 1280x720 at 1x). Off the Switch nothing changes.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -1697,9 +1697,31 @@
+         }
+ }
+ 
++#ifdef __SWITCH__
++// The mode to draw for, docked (1) or handheld (0), as the platform has it now (host/horizon.c: the console,
++// the launcher's choice); -1 when it does not know.
++extern "C" __attribute__((weak)) int port_display_docked(void) { return -1; }
++#endif
+ void GXPC_Present(const void* xfb) {
+ #ifdef SMS_GX_HAVE_SDL2
+     if (s_mode == MODE_WINDOW && s_window) {
++#ifdef __SWITCH__
++        {   // the mode changed while playing: the window and the resolution follow, as at a start in that mode
++            // (shortcut: a resolution chosen in the launcher's override is replaced by the mode's at a change)
++            static int s_docked = -1;
++            const int d = port_display_docked();
++            if (d >= 0 && d != s_docked) {
++                if (s_docked >= 0) {
++                    SDL_SetWindowSize(s_window, d ? 1920 : 1280, d ? 1080 : 720);
++                    glt::sync([&] {
++                        if (rendererResize(d ? 2.0f : 1.0f, rendererMsaa())) textureResetSamplers(textureAniso());
++                    });
++                    logmsg("%s now: drawing at %dx", d ? "docked" : "handheld", d ? 2 : 1);
++                }
++                s_docked = d;
++            }
++        }
++#endif
+         int w = 0, h = 0;
+         windowDrawableSize(&w, &h);
+         double t0 = 0, t1 = 0, tSwapped = 0;

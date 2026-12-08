@@ -1,0 +1,15 @@
+# Pokemon XD's game thread, polling a draw sync token while it records (modelShadowRender waits for the last frame's shadow copy, ~5 ms a frame in the reflection room), sleeps until the GX thread passes the next token instead of until everything queued has run: the GX thread wakes it here. SMS_GX_TOKEN_SLEEP=0: as before. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -293,6 +293,9 @@
+     case BP_PE_TOKEN:
+         g.bp[reg] = data;
+         g.drawSyncToken = uint16_t(data & 0xFFFF);
++#ifdef __SWITCH__
++        gxt::tokenPassed();   // (Pokemon XD's game thread may sleep until it: gx_gxthread.cpp waitToken)
++#endif
+         if (reg == BP_PE_TOKEN_INT && drawSyncCallback && !g_gxReplay) {
+             flushBatch();
+             drawSyncCallback(g.drawSyncToken);

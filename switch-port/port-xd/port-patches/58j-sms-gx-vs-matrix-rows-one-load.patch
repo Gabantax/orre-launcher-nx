@@ -1,0 +1,32 @@
+# The vertex shader reads a matrix row of the XF block as one uvec4 load: every R4 starts at a multiple of 4 words
+# (position rows pm*4, texture rows n*4, post rows 352 + n*4). Picked word by word (W, the workaround for nouveau
+# reading a component chosen by a variable as 0) a row was four loads and four select chains, about 40 loads a vertex:
+# the vertex shaders held the GPU at Colosseum's building site (2026-11-24, stock clocks: frame 20.0 ms, 19.2 with every
+# draw's pixels cut to 8x8 by the scissor, 33.9 with the opaque draws drawn twice). Same values, same picture. Every
+# program's source changes, so the first start compiles all of them again. Switch only.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -139,8 +139,20 @@
+ // Switch's Maxwell GPU reads such a component wrong from a uniform block: every word came out 0)
+ uint W(int i) { uvec4 v = xf[i >> 2]; int c = i & 3; return c == 0 ? v.x : c == 1 ? v.y : c == 2 ? v.z : v.w; }
+ float X(int i) { return uintBitsToFloat(W(i)); }
+-vec4 R4(int w) { return vec4(X(w), X(w + 1), X(w + 2), X(w + 3)); }
+-vec3 R3(int w) { return vec3(X(w), X(w + 1), X(w + 2)); }
++)"
++#ifdef __SWITCH__
++// A matrix row read as one load: every R4 starts at a multiple of 4 words (position rows pm*4, texture rows n*4, post
++// rows 352 + n*4), so it is a whole uvec4 of the block. Picked word by word it was four loads and four select chains
++// per row, about 40 loads a vertex: the vertex shader held the GPU at Colosseum's building site (2026-11-24, stock
++// clocks: the frame 20.0 ms, 19.2 with every draw's pixels cut to 8x8, 33.9 with the opaque draws drawn twice).
++// Indexing the array by a variable is fine on nouveau; picking a vector's component by one is what reads 0 (W above).
++R"(vec4 R4(int w) { return uintBitsToFloat(xf[w >> 2]); }
++)"
++#else
++R"(vec4 R4(int w) { return vec4(X(w), X(w + 1), X(w + 2), X(w + 3)); }
++)"
++#endif
++R"(vec3 R3(int w) { return vec3(X(w), X(w + 1), X(w + 2)); }
+ vec4 C(int w) { uint u = W(w);
+   return vec4(float((u >> 24) & 255u), float((u >> 16) & 255u), float((u >> 8) & 255u), float(u & 255u)) / 255.0; }
+ // light block: word 608 + 16 * light

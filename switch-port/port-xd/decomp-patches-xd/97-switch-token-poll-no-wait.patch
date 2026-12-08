@@ -1,0 +1,42 @@
+# Port feature (Switch): XD's token polls (GSgfxTokenCleared, GSgfxTokenIfClearedReset: peBankUpdate, _modelRender) read the draw sync token without waiting (host/xd/gxfifo.c colo_GXReadDrawSyncPoll), as the console's register read; only the wait loops (GSgfxTokenWaitForClear*) sleep for the GX thread. The polls had waited 220-250 ms a second in XD's field (console, stock clocks, 2026-12-07).
+diff --git a/src/game/pxdvs/GSAPI/GSgfxM/token.cpp b/src/game/pxdvs/GSAPI/GSgfxM/token.cpp
+--- a/src/game/pxdvs/GSAPI/GSgfxM/token.cpp
++++ b/src/game/pxdvs/GSAPI/GSgfxM/token.cpp
+@@ -13,6 +13,9 @@
+ extern "C" {
+ u16 GXReadDrawSync(void);
+ void GXSetDrawSync(u16 token);
++/* (port, Switch: host/xd/gxfifo.c, the token as it is now; GXReadDrawSync sleeps until the renderer's thread passes
++ * the next one, for the wait loops below) */
++u16 colo_GXReadDrawSyncPoll(void);
+ }
+ 
+ struct TokenRegister {
+@@ -83,11 +86,26 @@
+     return true;
+ }
+ 
++/* (port, Switch: a poll, as _tokenIsCleared, but it does not wait: the console's register read never does, and the
++ * game goes on whatever the answer. Waiting, every model's and particle bank's poll each frame waited for the next
++ * token, 220-250 ms a second in the field on the console) */
++static inline bool _tokenIsClearedPoll(u16 token) {
++    u16 sync;
++    if (_tokenPassed(token, _tokenLastGPU)) {
++        return true;
++    }
++    sync = colo_GXReadDrawSyncPoll();
++    if (sync >= _tokenMaximum) {
++        return false;
++    }
++    return _tokenPassed(token, sync);
++}
++
+ static inline bool _tokenCleared(u16 token) {
+     if (!_tokenIsValid(token)) {
+         return true;
+     }
+-    return _tokenIsCleared(token);
++    return _tokenIsClearedPoll(token);
+ }
+ 
+ extern "C" {

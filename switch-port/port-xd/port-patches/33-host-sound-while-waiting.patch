@@ -1,0 +1,277 @@
+# The sound goes on while the game's thread waits for its renderer (a shader compiled, a texture uploaded): the DSP's part is mixed on from the voices as last set, and when the game falls behind anyway the sound fades out and in instead of clicking. The AI interrupt runs once when queued twice, and a full interrupt queue drops its oldest entry.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/audio.c b/host/audio.c
+--- a/host/audio.c
++++ b/host/audio.c
+@@ -118,37 +118,98 @@
+ static void res_fire(void* p);
+ 
+ void colo_gba_mix(s16* buf, int frames, int rate);   /* gba.c */
+-/* the latched block plays; it has started, so the game queues the next one */
+-static void ai_block(s16* buf)
++/* the last block that played, for the fade when the game falls behind (ai_main) */
++static s16 last_block[BLOCK_FRAMES * 2];
++static unsigned stall_count;   /* times the game fell behind (COLO_AUDIO_LOG) */
++
++/* a block faded linearly: in (0 -> 1) or out (1 -> 0) across its frames */
++static void fade(s16* b, int in)
++{
++    for (u32 f = 0; f < BLOCK_FRAMES; f++) {
++        s32 w = in ? (s32)f : (s32)(BLOCK_FRAMES - 1 - f);
++        b[2 * f] = (s16)((s32)b[2 * f] * w / (BLOCK_FRAMES - 1));
++        b[2 * f + 1] = (s16)((s32)b[2 * f + 1] * w / (BLOCK_FRAMES - 1));
++    }
++}
++
++/* a block to the device: at the Settings screen's volume, converted to the device's rate */
++static void queue_out(s16* buf)
+ {
+-    u32 n = ai_len / 4 < BLOCK_FRAMES ? ai_len / 4 : BLOCK_FRAMES;
+-    memset(buf, 0, BLOCK_FRAMES * 4);
+-    if (ai_addr) for (u32 i = 0; i < n * 2; i++) buf[i] = (s16)rd16(ai_addr + i * 2);
+-    colo_gba_mix(buf, BLOCK_FRAMES, RATE);   /* a GBA's sound (gba.c) */
+     const int volume = colo_volume_master();   /* the Settings screen's (settings.c) */
+     if (volume != 256) for (u32 i = 0; i < BLOCK_FRAMES * 2; i++) buf[i] = (s16)(buf[i] * volume >> 8);
+     if (dev && resampler) {
+         const int n = colo_resample(resampler, buf, BLOCK_FRAMES, dev_buf, (int)(sizeof dev_buf / 4));
+         if (n) SDL_QueueAudio(dev, dev_buf, (Uint32)n * 4);
+     } else if (dev) SDL_QueueAudio(dev, buf, BLOCK_FRAMES * 4);
++}
++
++/* the latched block plays; it has started, so the game queues the next one. fade_in: the first after
++ * the game fell behind, which comes after silence */
++static void ai_block(s16* buf, int fade_in)
++{
++    u32 n = ai_len / 4 < BLOCK_FRAMES ? ai_len / 4 : BLOCK_FRAMES;
++    memset(buf, 0, BLOCK_FRAMES * 4);
++    if (ai_addr) for (u32 i = 0; i < n * 2; i++) buf[i] = (s16)rd16(ai_addr + i * 2);
++    colo_gba_mix(buf, BLOCK_FRAMES, RATE);   /* a GBA's sound (gba.c) */
++    if (fade_in) fade(buf, 1);
++    memcpy(last_block, buf, sizeof last_block);
++    queue_out(buf);
+     if (wav) { fwrite(buf, 1, BLOCK_FRAMES * 4, wav); wav_bytes += BLOCK_FRAMES * 4; if ((wav_bytes & 0xFFFF) < BLOCK_FRAMES * 4) wav_header(); }
+     cb_pending = 1;
+     raise_irq(&ai_owed, &ai_queued, ai_fire);
+ }
+ 
++#ifdef __SWITCH__
++static void* mix_call(void* p)
++{
++    extern void colo_musyx_mix(gptr dest);
++    colo_musyx_mix(*(gptr*)p);
++    return NULL;
++}
++#endif
++
++/* While the game's thread waits for its renderer (a shader compiled, a texture uploaded: os.c's
++ * colo_game_waiting) no game code runs, and the DSP's part of the sound is the port's own mixer
++ * (port_src/musyx_dsp.c): it mixes the next block from the voices as the game last set them, as the
++ * console's DSP would go on playing them. Notes held and samples playing go on; the music's sequence
++ * waits for the game. Game-compiled code, so it runs on a stack in the game's window. Returns 0 when
++ * the game is not waiting (then nothing ran). */
++static unsigned mixed_on;   /* blocks mixed so (COLO_AUDIO_LOG) */
++static int mix_on(s16* out)
++{
++#ifdef __SWITCH__
++    extern volatile int colo_game_waiting, colo_audio_mixing;
++    static gptr stack, dest;
++    if (!__atomic_load_n(&colo_game_waiting, __ATOMIC_SEQ_CST)) return 0;
++    if (!stack) { stack = colo_low_alloc(64u << 10); dest = colo_low_alloc(BLOCK_FRAMES * 4); }
++    __atomic_store_n(&colo_audio_mixing, 1, __ATOMIC_SEQ_CST);
++    if (!__atomic_load_n(&colo_game_waiting, __ATOMIC_SEQ_CST)) {   /* it ended meanwhile */
++        __atomic_store_n(&colo_audio_mixing, 0, __ATOMIC_SEQ_CST);
++        return 0;
++    }
++    struct Mix { gptr dest; } m = { dest };
++    colo_run_on_stack(stack, 64u << 10, mix_call, &m);
++    __atomic_store_n(&colo_audio_mixing, 0, __ATOMIC_SEQ_CST);
++    for (u32 i = 0; i < BLOCK_FRAMES * 2; i++) out[i] = (s16)rd16(dest + i * 2);
++    return 1;
++#else
++    (void)out;
++    return 0;
++#endif
++}
++
+ static void* ai_main(void* arg)
+ {
+     (void)arg;
+ #ifdef __SWITCH__
+     colo_horizon_set_core(2);   /* beside the retrace; the game has core 0, the renderer core 1 */
+     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x20);   /* above the driver's shader compilers */
+-    const unsigned queued = 16;   /* 80 ms: the console's slower frames must not empty it */
+-#else
+-    const unsigned queued = 6;    /* 30 ms */
+ #endif
+     u64 next = now_ns();
+     const u64 period = 5000000ull;   /* 160 frames at 32 kHz */
+     s16 buf[BLOCK_FRAMES * 2];
++    int stalled = 0;   /* the game fell behind: silence is playing (see below) */
++    const u32 dev_block = (u32)((u64)BLOCK_FRAMES * (u64)dev_rate / RATE) * 4;   /* a block's bytes at the device */
+     while (ai_running) {
+         if (dev) {
+             while (ai_running && SDL_GetQueuedAudioSize(dev) > dev_queue_max) usleep(1000);
+@@ -170,9 +231,42 @@
+                 queue_owed(&ai_owed, &ai_queued, ai_fire);
+             }
+             if (!cb_pending || !ai_running || now_ns() - since >= 60000000ull) break;
++            /* with a device: only until it is about to run dry (10 ms left), then the stall below */
++            if (dev && SDL_GetQueuedAudioSize(dev) <= 2 * dev_block) break;
+             usleep(200);
+         }
+-        ai_block(buf);
++        if (dev && cb_pending && ai_running && mix_on(buf)) {
++            /* the game waits for its renderer: the DSP mixed on by itself (mix_on), the sound goes on */
++            if (stalled) { fade(buf, 1); stalled = 0; }
++            memcpy(last_block, buf, sizeof last_block);
++            queue_out(buf);
++            mixed_on++;
++            continue;
++        }
++        if (dev && cb_pending && ai_running) {
++            /* The game is held up (a shader compiled, an area loaded) and has mixed nothing new.
++             * Replaying the old block over and over buzzes, and stopping dead clicks: the block that
++             * played last fades out, silence follows, and the game's next block fades in. */
++            if (!stalled) { memcpy(buf, last_block, sizeof buf); fade(buf, 0); stalled = 1; stall_count++; }
++            else memset(buf, 0, sizeof buf);
++            queue_out(buf);
++            continue;
++        }
++        {   /* COLO_AUDIO_LOG=1: when the device ran dry (a gap you hear) and how late the game mixed */
++            static int log = -1; static unsigned dry, late; static u64 last_report;
++            if (log < 0) log = getenv("COLO_AUDIO_LOG") != NULL;
++            if (log) {
++                if (dev && SDL_GetQueuedAudioSize(dev) == 0) dry++;
++                if (now_ns() - since > 20000000ull) late++;
++                if (now_ns() - last_report > 2000000000ull) {
++                    if (dry || late || stall_count || mixed_on)
++                        colo_log("audio: %u dry, %u late mixes, %u stalls bridged, %u blocks mixed on in the last 2 s\n", dry, late, stall_count, mixed_on);
++                    dry = late = 0; stall_count = 0; mixed_on = 0; last_report = now_ns();
++                }
++            }
++        }
++        ai_block(buf, stalled);
++        stalled = 0;
+     }
+     return NULL;
+ }
+@@ -185,7 +279,7 @@
+     if (!det_blocks || cb_pending) return;
+     s16 buf[BLOCK_FRAMES * 2];
+     det_blocks--;
+-    ai_block(buf);
++    ai_block(buf, 0);
+ }
+ void colo_audio_retrace(void)
+ {
+@@ -230,7 +324,12 @@
+             } else colo_log("audio: no output device (%s)\n", SDL_GetError());
+         }
+     }
+-    dev_queue_max = (u32)((u64)6 * BLOCK_FRAMES * (u64)dev_rate / RATE) * 4;   /* 6 blocks: 30 ms */
++#ifdef __SWITCH__
++    const u64 queued = 16;   /* 80 ms: the console's slower frames must not empty it */
++#else
++    const u64 queued = 6;    /* 30 ms */
++#endif
++    dev_queue_max = (u32)(queued * BLOCK_FRAMES * (u64)dev_rate / RATE) * 4;
+     const char* w = getenv("COLO_AUDIO_WAV");
+     if (w && (wav = fopen(w, "wb"))) wav_header();
+     ai_running = 1;
+@@ -340,6 +439,9 @@
+     raise_irq(&dsp_owed, &dsp_queued, res_fire);
+ }
+ 
++/* the sound's interrupts (os.c's port_wait_poll takes these while the game waits in its renderer) */
++int colo_audio_irq_fn(void (*fn)(void*)) { return fn == ai_fire || fn == res_fire || fn == task_cb; }
++
+ /* Windows holds the game's thread in the window's event pump while the player drags or resizes the window or holds
+  * its title bar (DefWindowProc's modal loop: SDL_PumpEvents returns when the mouse button is let go), and sms_gx calls
+  * this there about every 10 ms (sms_gx_set_held_callback), in PADRead's pump only (pad.cpp: the games read their
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -202,6 +202,11 @@
+ void colo_defer(void (*fn)(void*), void* arg)
+ {
+     pthread_mutex_lock(&L);
++    if (dq_tail - dq_head >= 1024) {   /* full: an entry overwritten would run another's handler */
++        static unsigned warned;
++        if (!warned++) colo_log("os: interrupt queue full (%u), the oldest entry dropped\n", dq_tail - dq_head);
++        dq_head++;
++    }
+     dq[dq_tail++ & 1023] = (Deferred){fn, arg};
+     pending = 1; colo_irq_hint = 1;
+     pthread_cond_broadcast(&ev_cv);
+@@ -332,6 +337,71 @@
+ /* completion callbacks the async thread runs beside the game (see async_thread): like an
+  * interrupt, never inside a section that has interrupts off */
+ static volatile int async_busy;
++/* The game's running thread is blocked in the renderer, waiting for its GL thread (a shader being
++ * compiled, a texture uploaded): no game code runs then, so the audio thread may run the DSP's mix
++ * meanwhile and the sound goes on (audio.c). port_wait_end waits for a mix it is running. */
++volatile int colo_game_waiting;
++volatile int colo_audio_mixing;   /* audio.c */
++void port_wait_begin(void)
++{
++    if (self && self == cur) __atomic_store_n(&colo_game_waiting, 1, __ATOMIC_SEQ_CST);
++}
++void port_wait_end(void)
++{
++    if (!__atomic_load_n(&colo_game_waiting, __ATOMIC_SEQ_CST)) return;
++    __atomic_store_n(&colo_game_waiting, 0, __ATOMIC_SEQ_CST);
++    while (__atomic_load_n(&colo_audio_mixing, __ATOMIC_SEQ_CST)) sched_yield();
++}
++
++/* While the game's thread waits in the renderer (each millisecond): the sound's interrupts (the AI's,
++ * the DSP's: audio.c) are taken on it, as the console takes an interrupt during GXDrawDone, so the
++ * game's own handler mixes the next block, with its streams (a movie's sound) fed. Only those: the
++ * others (the retrace's callbacks, alarms) could draw or switch threads in the middle of a frame.
++ * Not inside a handler or with interrupts off; and never beside the audio thread's mix_on. */
++static void noop_deferred(void* p) { (void)p; }
++static volatile int wait_quiet;   /* the renderer's shader screens (gx_shader.cpp's port_wait_quiet) */
++void port_wait_quiet(int on) { wait_quiet = on; }
++void port_wait_poll(void)
++{
++    extern int colo_audio_irq_fn(void (*fn)(void*));
++    static int off = -1;
++    /* (opt-in, COLO_WAIT_IRQ=1: on the console each wait it took lasted 3.3 s, a shader compile or a
++     * texture upload then held the game that long) */
++    if (off < 0) { const char* e = getenv("COLO_WAIT_IRQ"); off = !(e && atoi(e)); }
++    HThread* me = self;
++    if (off || wait_quiet || !me || cur != me || !me->ie || in_interrupt || !pending) return;
++    __atomic_store_n(&colo_game_waiting, 0, __ATOMIC_SEQ_CST);   /* no mix_on from now */
++    while (__atomic_load_n(&colo_audio_mixing, __ATOMIC_SEQ_CST)) sched_yield();
++    pthread_mutex_lock(&L);
++    if (!in_interrupt) {
++        in_interrupt = 1;
++        /* The sound's entries are taken out of the queue and the others closed up behind them, in
++         * their order (leaving holes, the queue never got shorter while another interrupt waited at
++         * its head: past its 1024 places it overwrote itself, and the scan each millisecond grew) */
++        Deferred run[64];
++        int n;
++        do {
++            n = 0;
++            unsigned w = dq_head;
++            for (unsigned i = dq_head; i != dq_tail; i++) {
++                Deferred d = dq[i & 1023];
++                if (n < 64 && colo_audio_irq_fn(d.fn)) run[n++] = d;
++                else if (d.fn != noop_deferred) dq[w++ & 1023] = d;
++            }
++            dq_tail = w;
++            for (int k = 0; k < n; k++) {
++                pthread_mutex_unlock(&L);
++                me->ie = 0;   /* handlers run with interrupts off, as on the console */
++                run[k].fn(run[k].arg);
++                me->ie = 1;
++                pthread_mutex_lock(&L);
++            }
++        } while (n == 64);
++        in_interrupt = 0;
++    }
++    pthread_mutex_unlock(&L);
++    __atomic_store_n(&colo_game_waiting, 1, __ATOMIC_SEQ_CST);
++}
+ 
+ s32 OSDisableInterrupts(void)
+ {

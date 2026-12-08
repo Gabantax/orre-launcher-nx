@@ -1,0 +1,44 @@
+# The vertex shader reads a normal matrix (9 words from 256 + pm * 3, any alignment) as the three uvec4 that hold it,
+# its rows picked by constant swizzles. Picked word by word (R3 three times, through the W workaround for nouveau
+# reading a component chosen by a variable as 0) it was 9 loads and 9 select chains a vertex, and pm changes per vertex
+# in skinned models: XD's field draws 128k vertices a frame and its lit, skinned programs led the GPU's time
+# (2026-11-24, stock clocks, 50 fps after 58j). Same values, same picture; every program compiles again once.
+# Switch only.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -161,7 +161,22 @@
+ vec3 lightK(int l) { return R3(608 + l * 16 + 7); }
+ vec3 lightPos(int l) { return R3(608 + l * 16 + 10); }
+ vec3 lightDir(int l) { return R3(608 + l * 16 + 13); }
+-)";
++)"
++#ifdef __SWITCH__
++// A normal matrix (9 words from 256 + pm * 3, any alignment) from the three uvec4 that hold it, its rows picked by
++// constant swizzles: picked word by word (R3 three times) it was 9 loads and 9 select chains a vertex, and its index
++// changes per vertex (skinned models, XD's field: 128k vertices a frame, the vertex shaders held the GPU)
++R"(mat3 NM(int nm) {
++  int b = nm >> 2; int o = nm & 3;
++  vec4 a = uintBitsToFloat(xf[b]), c = uintBitsToFloat(xf[b + 1]), d = uintBitsToFloat(xf[b + 2]);
++  if (o == 0) return mat3(a.xyz, vec3(a.w, c.xy), vec3(c.zw, d.x));
++  if (o == 1) return mat3(a.yzw, c.xyz, vec3(c.w, d.xy));
++  if (o == 2) return mat3(vec3(a.zw, c.x), c.yzw, d.xyz);
++  return mat3(vec3(a.w, c.xy), vec3(c.zw, d.x), d.yzw);
++}
++)"
++#endif
++;
+ 
+ // Attenuation divides by k0 + k1*d + k2*d^2.  A light loaded with all-zero
+ // coefficients (J3D leaves unused lights like that) must contribute nothing
+@@ -206,8 +221,8 @@
+          "  vec3 vpos; vec3 N;\n"
+          "  if (pm < 64) {\n"
+          "    vpos = vec3(dot(R4(pm * 4), p), dot(R4(pm * 4 + 4), p), dot(R4(pm * 4 + 8), p));\n"
+-         "    int nm = 256 + pm * 3;\n"
+-         "    N = vec3(dot(R3(nm), a_nrm), dot(R3(nm + 3), a_nrm), dot(R3(nm + 6), a_nrm));\n"
++         "    mat3 nmx = NM(256 + pm * 3);\n"
++         "    N = vec3(dot(nmx[0], a_nrm), dot(nmx[1], a_nrm), dot(nmx[2], a_nrm));\n"
+          "  } else {\n"
+          "    int b = (pm - 64) * 6;\n"
+          "    vpos = vec3(dot(mx[b], p), dot(mx[b + 1], p), dot(mx[b + 2], p));\n"
