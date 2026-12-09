@@ -274,6 +274,9 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     // A Shadow Pokémon's black aura stays on it all battle once you know it's one (host/shadowaura.c), in both games. Off
     // unless turned on.
     shadowAura: Boolean(input.shadowAura),
+    // Every Pokémon's battle model is drawn at the size its personality gives it, in both games, Microscopic to Gigantic
+    // (host/pokemonsize.c). Off unless turned on.
+    pokemonSizes: Boolean(input.pokemonSizes),
     // XD: a Poké Spot draws from every Pokémon a player could find in the wild, not only its own three. Off unless chosen.
     pokeSpotPool: input.pokeSpotPool !== false,
     // A New Game asks who to play as (Wes, or a Game Boy Advance hero Mt. Battle shows) before the name, and the save
@@ -499,6 +502,7 @@ const FEATURE_ENVIRONMENT = {
   partnerPass: ['COLO_PARTNER_PASS'],
   battleLighting: ['COLO_BATTLE_LIGHT'],
   shadowAura: ['COLO_SHADOW_AURA'],
+  pokemonSizes: ['COLO_POKEMON_SIZES'],
   muteAlarm: ['COLO_MUTE_ALARM'],
   mtBattleQuestion: ['COLO_SKIP_MT_BATTLE_QUESTION'],
   pokeSpots: ['COLO_POKESPOT_POOL'],
@@ -590,6 +594,7 @@ function buildEnvironment(settings, disc, root, { customTextures = null, pbrText
   if (settings.battleLighting === false) env.COLO_BATTLE_LIGHT = '0';
   // Said either way: unset is off in the game, but was on in the games Beta built before it changed.
   env.COLO_SHADOW_AURA = settings.shadowAura ? '1' : '0';
+  if (settings.pokemonSizes) env.COLO_POKEMON_SIZES = '1';
   if (settings.pokeSpotPool === false) env.COLO_POKESPOT_POOL = '0';
   if (settings.chooseHero === false) env.COLO_CHOOSE_HERO = '0';
   env.COLO_COOP = settings.coop === false ? '0' : '1';
@@ -783,12 +788,12 @@ function converterJobs(cores, freeMemory) {
 // counts as free: the free pages and its Cached Files (the file-backed and purgeable pages), which macOS gives back
 // without compressing or swapping out any program's own memory. Elsewhere Node's figure is that already (Linux's
 // MemAvailable, Windows' available physical memory).
-function availableMemory(platform = process.platform, vmStat = readVmStat) {
+function availableMemory(platform = process.platform, vmStat = readVmStat, freemem = os.freemem) {
   if (platform === 'darwin') {
     const bytes = macAvailableMemory(vmStat());
     if (bytes > 0) return bytes;
   }
-  return os.freemem();
+  return freemem();
 }
 function readVmStat() {
   try { return require('node:child_process').execFileSync('/usr/bin/vm_stat', { encoding: 'utf8', timeout: 5000 }); }

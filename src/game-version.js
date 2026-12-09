@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const port = require('./port');
 const tools = require('./build-tools');
+const { renameRetrying } = tools;   // (checkout has a `tools` of its own)
 const saves = require('./saves');
 const portable = require('./portable');
 const windowsDlls = require('./windows-dlls');
@@ -184,7 +185,9 @@ async function checkout(root, { git = 'git', run, capture, env, source = release
     // deps/ is no part of the port's history
     fs.appendFileSync(path.join(temporary, '.git', 'info', 'exclude'), '/deps/\n/launcher-source.json\n');
     fs.writeFileSync(path.join(temporary, 'launcher-source.json'), JSON.stringify(source, null, 2));
-    fs.renameSync(temporary, root);
+    // Windows: antivirus, the search indexer or OneDrive (a game folder on a synced Desktop) can hold the files git just
+    // wrote for a moment, and the folder can't be renamed then (EPERM)
+    await renameRetrying(temporary, root);
   } finally {
     // Not rmSync, which cannot remove Git's read-only object files on Windows,
     // and never in place of the error that brought us here.

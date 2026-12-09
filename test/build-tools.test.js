@@ -424,6 +424,10 @@ test('a rename that stays blocked says why; other errors and systems fail at onc
   const blocked = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
   await assert.rejects(tools.renameRetrying('C:\\tools\\.unpack-x', 'C:\\tools\\windows-x64', { platform: 'win32', attempts: 3, rename: blocked, sleep }),
     error => error.code === 'EPERM' && /couldn't be moved into place \(EPERM\)\. Antivirus/.test(error.message));
+  // a game folder on a Desktop OneDrive backs up (player report b9aca551)
+  const onedrive = 'C:\\Users\\x\\OneDrive\\Desktop\\Games\\Colosseum Game.releases\\d371d95-594f';
+  await assert.rejects(tools.renameRetrying(`${onedrive}.download-1`, onedrive, { platform: 'win32', attempts: 3, rename: blocked, sleep }),
+    error => /\(EPERM\)\. OneDrive syncing .*pause OneDrive.*Change folder under Settings, Manage game\./.test(error.message));
   let calls = 0;
   const missing = () => { calls++; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   await assert.rejects(tools.renameRetrying('a', 'b', { platform: 'win32', rename: missing, sleep }), { code: 'ENOENT' });
@@ -504,6 +508,110 @@ test('a Windows step whose MSYS2 programs cannot fork() points to Mandatory ASLR
   assert.equal(tools.forkFailedError(failed, 'linux'), null);
   assert.equal(tools.forkFailedError(hint, 'win32'), null);
   assert.equal(tools.forkFailedError(undefined, 'win32'), null);
+});
+
+test('a build that stops at random steps runs again with fewer jobs, and a real error stops it at once', () => {
+  // A Dec 7 2026 player build (31.7 GB, 28 threads): every try stopped at another step, with errors from inside
+  // Python's own code or an access violation, and once Ninja itself crashed.
+  const G = 'E:/EMULATION/Colosseum Launcher/Colosseum Game/build/obj/game';
+  const failure = (code, step, ...lines) => Object.assign(new Error(`Build Pokémon Colosseum exited with code ${code}: ninja: build stopped: subcommand failed. See the activity log.`),
+    { output: [`[1225/3266] IR "${G}/../../mirror/src/game/x.c"`, `FAILED: [code=${code}] ${step} `, ...lines, 'ninja: build stopped: subcommand failed.'] });
+  const python = failure(1, `${G}/wazaViewer_candidate_801D5A94.be.ll`,
+    '  File "C:/Users/squir/AppData/Roaming/colosseum-launcher/build-tools/windows-x64-a3a916d192b1/msys64/mingw64/lib/python3.14/re/_parser.py", line 190, in getwidth',
+    "TypeError: '>' not supported between instances of 'NoneType' and 'int'");
+  const ownTool = failure(1, `${G}/memo_candidate_8025FF18.be.ll`,
+    '  File "E:/EMULATION/Colosseum Launcher/Colosseum Game/tools/befix.py", line 51, in split_top', "TypeError: 'bool' object is not iterable");
+  const crashed = failure(3221225477, `${G}/menuPokemonOpen_exact.be.ll`);
+  const ninja = Object.assign(new Error('Build Pokémon Colosseum exited with code 139'), { output: [`FAILED: [code=3221225477] ${G}/../hsd/displayfunc.be.ll`,
+    'ninja: build stopped: subcommand failed.', "/e/EMULATION/Colosseum Launcher/Colosseum Game/build.sh: line 29:   431 Segmentation fault         ninja -C \"$GB\" -f build.ninja -j\"$JOBS\" game"] });
+
+  assert.equal(tools.failedStep(python), `${G}/wazaViewer_candidate_801D5A94.be.ll`);
+  assert.equal(tools.failedStep(crashed), `${G}/menuPokemonOpen_exact.be.ll`);
+  assert.equal(tools.failedStep({ message: 'x', output: ['clang: error: no such file'] }), null);
+  assert.equal(tools.buildCrashed(crashed), true);
+  assert.equal(tools.buildCrashed(ninja), true);
+  assert.equal(tools.buildCrashed(['clang-19: error: clang frontend command failed due to signal (use -v to see invocation)']), true);
+  assert.equal(tools.buildCrashed(python), false);
+  // Dec 8 2026, the same PC's XD build: GCC stopped inside one of its own headers, which it compiles every other time.
+  assert.equal(tools.buildCrashed(['[stderr] C:/x/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include/avx512vlbwintrin.h:2575:1: ' +
+    'internal compiler error: in c_addr_space_name, at c-family/c-common.cc:657']), true);
+
+  // 21 jobs, then 6, then 2, then none; a small PC's build has no fewer to try.
+  assert.deepEqual([21, 6, 2].map(tools.fewerJobs), [6, 2, null]);
+  assert.deepEqual([28, 8, 5, 3, 1, 0, 'x'].map(tools.fewerJobs), [7, 2, 2, 2, null, null, null]);
+
+  // Another step, or a crash at the same step, is random; the same step with the same kind of error is a real error.
+  assert.equal(tools.failedTheSameWay(python, ownTool), false);
+  assert.equal(tools.failedTheSameWay(crashed, crashed), false);
+  assert.equal(tools.failedTheSameWay(python, failure(1, `${G}/wazaViewer_candidate_801D5A94.be.ll`, 'TypeError: something else')), true);
+  const real = { message: 'x', output: ["host/gx_fifo.cpp:12:3: error: expected ';' before '}' token"] };
+  assert.equal(tools.failedTheSameWay(real, real), false); // no step to compare: tried with fewer jobs too
+
+  const hint = tools.unstableBuildError([python, ownTool, crashed], 2);
+  assert.equal(hint.buildHint, 'unstable-pc');
+  assert.match(hint.message, /^The build kept stopping at a different step each time \(3 tries, 3 different steps, down to 2 jobs at once; last: FAILED: \[code=3221225477\] .+menuPokemonOpen_exact\.be\.ll\)\. /);
+  assert.match(hint.message, /BIOS .+ XMP\/EXPO .+ MemTest86\)\. Then press Install again/);
+  assert.deepEqual(hint.output, crashed.output);
+  // Errors that already say what's wrong are left as they are.
+  assert.equal(tools.hintedError(hint, { dataFolder: 'C:\\x', platform: 'win32' }), null);
+});
+
+test('buildSteadily: fewer jobs after random failures, the real error after the same failure twice', async () => {
+  const fail = (step, why = "TypeError: 'bool' object is not iterable") => Object.assign(new Error('Build exited with code 1'),
+    { output: [`FAILED: [code=1] build/obj/game/${step}.be.ll`, why, 'ninja: build stopped: subcommand failed.'] });
+  const run = async (outcomes, jobs = 21) => {
+    const tried = [], said = [], state = { jobs };
+    const compile = async j => { tried.push(j); const next = outcomes.shift(); if (next instanceof Error) throw next; return next; };
+    try { return { result: await tools.buildSteadily(compile, state, { log: line => said.push(line) }), tried, said, state }; }
+    catch (error) { return { error, tried, said, state }; }
+  };
+
+  // The player's PC: random steps at 21 and 6 jobs, through at 2.
+  let r = await run([fail('wazaViewer_candidate_801D5A94'), fail('memo_candidate_8025FF18'), 'built']);
+  assert.equal(r.result, 'built');
+  assert.deepEqual(r.tried, [21, 6, 2]);
+  assert.match(r.said[0], /^The build stopped at wazaViewer_candidate_801D5A94\.be\.ll with 21 jobs at once\. Building again with 6, carrying on from where it stopped…$/);
+  assert.equal(tools.builtUnsteadily(r.state), true);
+
+  // Still random at 2 jobs: the player is told the PC looks unstable.
+  r = await run([fail('a'), fail('b'), Object.assign(fail('c'), { output: ['FAILED: [code=3221225477] build/obj/game/c.be.ll'] })]);
+  assert.deepEqual(r.tried, [21, 6, 2]);
+  assert.equal(r.error.buildHint, 'unstable-pc');
+  assert.match(r.error.message, /^The build kept stopping at a different step each time \(3 tries, 3 different steps, down to 2 jobs at once; /);
+
+  // A real error: the same step twice. One try with fewer jobs, then that error as it is.
+  const real = fail('menuShop_exact_80029AC8', "menuShop.c:12:3: error: expected ';'");
+  r = await run([real, fail('menuShop_exact_80029AC8', "menuShop.c:12:3: error: expected ';'")]);
+  assert.deepEqual(r.tried, [21, 6]);
+  assert.match(r.error.output[1], /expected ';'/);
+  assert.equal(r.error.buildHint, undefined);
+
+  // One random failure, then through: no word about the PC; a 2-job build has no fewer jobs and shows its error.
+  r = await run([fail('a'), 'built']);
+  assert.deepEqual(r.tried, [21, 6]);
+  assert.equal(tools.builtUnsteadily(r.state), false);
+  r = await run([fail('a')], 2);
+  assert.deepEqual(r.tried, [2]);
+  assert.equal(r.error.buildHint, undefined);
+
+  // 0xC0000142 still runs again with 2 jobs, up to twice; errors that say what's wrong, and a stopped build, stop at once.
+  const dll = () => Object.assign(new Error('x'), { buildHint: 'dll-init-failed' });
+  r = await run([dll(), dll(), dll()]);
+  assert.deepEqual(r.tried, [21, 2, 2]);
+  assert.equal(r.error.buildHint, 'dll-init-failed');
+  r = await run([Object.assign(new Error('full'), { buildHint: 'disk-full' })]);
+  assert.deepEqual(r.tried, [21]);
+  const state = { jobs: 21 };
+  await assert.rejects(tools.buildSteadily(async () => { throw fail('a'); }, state, { stopped: () => true }));
+  assert.equal(state.jobs, 21);
+
+  // A second call (without the compiler cache) carries on with the fewer jobs and the failures so far.
+  const carried = { jobs: 21 };
+  await assert.rejects(tools.buildSteadily(async () => { throw fail('same'); }, carried));
+  assert.equal(carried.jobs, 6);
+  const again = [];
+  await assert.rejects(tools.buildSteadily(async j => { again.push(j); throw fail('same'); }, carried), /code 1/);
+  assert.deepEqual(again, [6]);
 });
 
 test('a Windows build whose programs fail to start with 0xC0000142 says what usually causes it', () => {

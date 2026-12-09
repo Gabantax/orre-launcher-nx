@@ -10,7 +10,7 @@ const path = require('node:path');
 const FEATURES = ['online', 'generations', 'randomizer', 'widescreen', 'hdText', 'hdModels', 'hdTextures', 'languagePacks',
   'discordPresence', 'storyParty', 'pcBoxes', 'gbaLink', 'quickMoves', 'battleSpeed', 'fastForward', 'skipMovies', 'starters',
   'shiny', 'shinyStarters', 'pokemonPacks', 'pbrAssets', 'pokedex', 'jukebox', 'teamBuilder', 'gciSaves', 'tmNames', 'playAs', 'customize',
-'partnerPass', 'moveRelearner', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'cstickMove', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'shadowAura', 'ecard', 'mtBattleQuestion', 'premierBalls', 'rewards', 'muteAlarm', 'soundtrack',
+'partnerPass', 'moveRelearner', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'cstickMove', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'shadowAura', 'pokemonSizes', 'ecard', 'mtBattleQuestion', 'premierBalls', 'rewards', 'muteAlarm', 'soundtrack',
   'storyEditor'];
 
 const GAMES = {
@@ -70,9 +70,10 @@ const GAMES = {
     // The custom soundtrack is host/music.c's, which follows XD's streams as it does Colosseum's sequences.
     // The Story editor (story-edits.js) reads XD's decks and shops, which host/storyedits.c changes as in Colosseum.
     // Walking through the follower is host/partner.c's, for Jovi and anyone else the story has follow Michael.
+    // Pokémon sizes are host/pokemonsize.c's, in both games (series/701, series-xd/701).
     features: ['online', 'teamBuilder', 'generations', 'widescreen', 'hdText', 'hdTextures', 'fastForward', 'skipMovies', 'gciSaves', 'discordPresence', 'battleLighting',
       'battleSpeed', 'quickMoves', 'shiny', 'starters', 'pokemonPacks', 'pbrAssets', 'gbaLink', 'randomizer', 'storyParty', 'pokedex', 'jukebox', 'tmNames', 'playAs', 'customize',
-'languagePacks', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'shadowAura', 'partnerPass', 'premierBalls', 'rewards', 'soundtrack', 'storyEditor']
+'languagePacks', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'shadowAura', 'partnerPass', 'premierBalls', 'rewards', 'soundtrack', 'storyEditor', 'pokemonSizes']
   }
 };
 

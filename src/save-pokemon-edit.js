@@ -69,11 +69,12 @@ const C_RUNTIME_PID = id => 0x1b020 + 0xc * id + 4;
 // XD's darkPokemon record (shadow-convert.js XD_RECORD): ball nibble in +4 bits 8..11, IVs at +0x0b, personality at +0x1c.
 const XD_RECORD_IVS = 0x0b, XD_RECORD_PID = 0x1c;
 
-// Colosseum's Shadow Rush is 356; XD's Shadow moves are 356..373 (355 and 374 unused).
+// Colosseum's Shadow Rush is 356; XD's Shadow moves are 356..373 (355 and 374 unused), as XD's disc names them: its
+// 356 is Shadow Blitz and 357 Shadow Rush.
 const SHADOW_MOVE_NAMES = {
   colosseum: { 356: 'Shadow Rush' },
   xd: {
-    356: 'Shadow Rush', 357: 'Shadow Blitz', 358: 'Shadow Break', 359: 'Shadow End',
+    356: 'Shadow Blitz', 357: 'Shadow Rush', 358: 'Shadow Break', 359: 'Shadow End',
     360: 'Shadow Wave', 361: 'Shadow Rave', 362: 'Shadow Storm', 363: 'Shadow Fire',
     364: 'Shadow Bolt', 365: 'Shadow Chill', 366: 'Shadow Blast', 367: 'Shadow Sky',
     368: 'Shadow Hold', 369: 'Shadow Mist', 370: 'Shadow Panic', 371: 'Shadow Down',

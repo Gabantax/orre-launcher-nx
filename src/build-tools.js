@@ -218,6 +218,92 @@ function dllInitFailedError(error, platform = process.platform) {
     'try again.'), { buildHint: 'dll-init-failed' });
 }
 
+// The step a failed build stopped at: Ninja's "FAILED: [code=N] <output>" line (the last one), or null.
+//   FAILED: [code=1] E:/Games/Colosseum Game/build/obj/game/memo_candidate_8025FF18.be.ll
+function failedStep(error) {
+  const line = errorLines(error).reverse().find(text => /\bFAILED: /.test(text));
+  const match = line && /\bFAILED: (?:\[code=-?\w+\] )?(.+?)\s*$/.exec(line);
+  return match ? match[1] : null;
+}
+
+// Programs that crashed rather than reported an error: an access violation on Windows (0xC0000005, which Ninja
+// prints as 3221225477), a segmentation fault, a compiler that "failed due to signal", or GCC stopping at an
+// "internal compiler error" in a header it compiles fine every other time.
+const CRASHED = /\[code=(?:3221225477|-1073741819|139)\]|\b0xC0000005\b|STATUS_ACCESS_VIOLATION|Segmentation fault|failed due to signal|Illegal instruction|internal compiler error/i;
+
+function buildCrashed(error) {
+  return Boolean(saidLine(CRASHED, error));
+}
+
+// How many jobs to build with after a build that crashed partway with `jobs`: a quarter (at least 2), then 2, then
+// none (null). A PC that becomes unstable under full load often gets through with fewer jobs, and Ninja carries on
+// from where the build stopped.
+function fewerJobs(jobs) {
+  const now = Math.max(1, Math.floor(Number(jobs)) || 1);
+  if (now <= 2) return null;
+  return now > 8 ? Math.max(2, Math.ceil(now / 4)) : 2;
+}
+
+// Whether a build that failed again failed the way a real error does: at the same step, with no crash. A build that
+// stopped at another step each time, or crashed, failed at random, as on a PC whose processor or memory isn't stable.
+function failedTheSameWay(previous, error) {
+  const step = failedStep(error);
+  return Boolean(step) && step === failedStep(previous) && !buildCrashed(error);
+}
+
+// The error to show for a build that kept failing at random steps, even with fewer jobs at once (fewerJobs).
+function unstableBuildError(errors, jobs) {
+  const last = errors[errors.length - 1];
+  const steps = [...new Set(errors.map(failedStep).filter(Boolean))].length;
+  const said = saidLine(/\bFAILED: |\w+Error: |Segmentation fault|failed due to signal|exited with code/, last);
+  return Object.assign(new Error(`The build kept stopping at a different step each time (${errors.length} tries` +
+    (steps > 1 ? `, ${steps} different steps` : '') + `, down to ${jobs} jobs at once${said ? `; last: ${said}` : ''}). ` +
+    'A build stops at random like this when the computer itself isn\'t stable under full load, not because of the game: ' +
+    'its programs crash or report errors that can\'t happen. Update your motherboard\'s BIOS (Intel 13th and 14th ' +
+    'generation Core processors need Intel\'s 2024 fix), turn off any overclock or XMP/EXPO memory profile, and test ' +
+    'the memory (such as with MemTest86). Then press Install again: the build carries on from where it stopped.'),
+  { buildHint: 'unstable-pc', output: last?.output });
+}
+
+// Runs compile(jobs) until it builds. Windows failing to start one of the build's programs (dllInitFailedError) runs
+// it again with two jobs, up to `dllRetries` times. A build that fails at random (another step each time, or a crash)
+// runs again with fewer jobs (fewerJobs), carrying on where it stopped, until it fails the same way twice (a real
+// error, thrown as it is) or there are no fewer jobs to try (unstableBuildError). `state` ({ jobs, failures }) carries
+// over to a second call, as when the build runs again without the compiler cache.
+async function buildSteadily(compile, state, { stopped = () => false, toolsMissing = () => false, log = () => {}, dllRetries = 2 } = {}) {
+  state.failures = state.failures || [];
+  for (let attempt = 1; ; attempt++) {
+    const triedAt = Date.now();
+    try { return await compile(state.jobs); }
+    catch (error) {
+      if (stopped(triedAt) || error?.blockedTool || toolsMissing()) throw error;
+      if (error?.buildHint === 'dll-init-failed') {
+        if (attempt > dllRetries) throw error;
+        log('Windows could not start one of the build\'s programs (0xC0000142). Building again with fewer programs at once…');
+        state.jobs = 2;
+        continue;
+      }
+      if (error?.buildHint) throw error;
+      const previous = state.failures[state.failures.length - 1];
+      if (previous && failedTheSameWay(previous, error)) throw error;
+      state.failures.push(error);
+      const fewer = fewerJobs(state.jobs);
+      if (!fewer) throw state.failures.length > 1 ? unstableBuildError(state.failures, state.jobs) : error;
+      const step = failedStep(error);
+      log(`The build ${buildCrashed(error) ? 'crashed' : 'stopped'}${step ? ` at ${step.split(/[\\/]/).pop()}` : ''} with ` +
+        `${state.jobs} jobs at once. Building again with ${fewer}, carrying on from where it stopped…`);
+      state.jobs = fewer;
+      attempt = 0;
+    }
+  }
+}
+
+// Whether a build that got through had stopped at random first (buildSteadily), so the player hears why it was slow.
+function builtUnsteadily(state) {
+  const failures = state?.failures || [];
+  return failures.length > 1 || failures.some(buildCrashed);
+}
+
 // Whether two folders are on one drive: by device when both exist, otherwise
 // by drive letter (Windows) or root.
 function sameDrive(a, b, platform) {
@@ -448,9 +534,14 @@ async function renameRetrying(from, to, { platform = process.platform, attempts 
     catch (error) {
       if (platform !== 'win32' || !RENAME_BUSY.has(error.code)) throw error;
       if (attempt >= attempts) {
+        // OneDrive syncs every file written to a folder it backs up (Desktop and Documents, often): it holds them too
+        const synced = /[\\/]OneDrive( - [^\\/]+)?[\\/]/i.test(to);
         error.message = `Windows kept ${path.basename(from)} in use, so it couldn't be moved into place ` +
-          `(${error.code}). Antivirus scanning new files usually causes this: try again, or exclude ` +
-          `${path.dirname(to)} from scanning. (${error.message})`;
+          `(${error.code}). ` + (synced
+            ? `OneDrive syncing ${path.dirname(to)} usually causes this: pause OneDrive and try again, or put the game ` +
+              'in a folder OneDrive doesn\'t back up, such as C:\\Games, with Change folder under Settings, Manage game.'
+            : `Antivirus scanning new files usually causes this: try again, or exclude ${path.dirname(to)} from scanning.`) +
+          ` (${error.message})`;
         throw error;
       }
       await sleep(Math.min(delayMs * attempt, 2000));
@@ -695,5 +786,6 @@ async function pruneToolsets(userData, keep = [], { platform = process.platform,
 }
 
 module.exports = { TOOLSET, toolsetFor, platformId, rootFor, legacyRootFor, privateReady, missingTools, deletedToolsError, blockedToolError,
-  outOfSpace, forkFailed, outOfSpaceError, forkFailedError, dllInitFailed, dllInitFailedError, hintedError, status, environment, environmentAtRoot, check,
+  outOfSpace, forkFailed, outOfSpaceError, forkFailedError, dllInitFailed, dllInitFailedError, hintedError,
+  failedStep, buildCrashed, fewerJobs, failedTheSameWay, unstableBuildError, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
   fetchVerified, hashFile, assetFor, prepare, pruneToolsets, unpackNative, nativeUnpackArgs, renameRetrying, hardLinksWork, unpackScript };

@@ -410,6 +410,20 @@ test('Split-screen co-op is on unless turned off, with player 2\'s hero, layout 
   }
 });
 
+test('Pokemon sizes are off unless turned on, in Colosseum and XD', () => {
+  const env = (settings, options) => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', options);
+  const saved = process.env.COLO_POKEMON_SIZES;
+  delete process.env.COLO_POKEMON_SIZES;
+  try {
+    assert.equal(port.normalizeSettings({}).pokemonSizes, false);
+    assert.equal(env({}, { game: 'xd' }).COLO_POKEMON_SIZES, undefined, 'unset is off in the game');
+    assert.equal(env({ pokemonSizes: true }, { game: 'xd' }).COLO_POKEMON_SIZES, '1');
+    assert.equal(env({ pokemonSizes: true }).COLO_POKEMON_SIZES, '1', 'Colosseum too');
+  } finally {
+    if (saved !== undefined) process.env.COLO_POKEMON_SIZES = saved;
+  }
+});
+
 test('Shadow aura is off unless turned on, in Colosseum and XD, and the game is told either way', () => {
   const env = (settings, options) => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', options);
   const saved = process.env.COLO_SHADOW_AURA;
@@ -901,8 +915,10 @@ test("on macOS the converters count the memory Activity Monitor calls free, not 
   // a report it can't read falls back to Node's figure, as on other systems
   assert.equal(port.macAvailableMemory(''), 0);
   assert.equal(port.macAvailableMemory('Pages free: 12.'), 0);
-  assert.equal(port.availableMemory('darwin', () => ''), os.freemem());
-  assert.equal(port.availableMemory('linux', () => { throw new Error('not read on Linux'); }), os.freemem());
+  // (Node's figure given as a fixed number: two readings of the real one differ on a busy machine, as on CI's Macs)
+  const freemem = () => 3 * 1024 ** 3;
+  assert.equal(port.availableMemory('darwin', () => '', freemem), 3 * 1024 ** 3);
+  assert.equal(port.availableMemory('linux', () => { throw new Error('not read on Linux'); }, freemem), 3 * 1024 ** 3);
 });
 
 test("the setup guide's settings take only its own keys, and new battle rules start from their preset", () => {

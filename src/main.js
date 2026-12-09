@@ -1118,19 +1118,12 @@ async function build(forceFresh = false) {
           }),
         { source, toolFolder: toolsStatus().mode === 'own' ? null : buildTools.rootFor(app.getPath('userData')) });
     };
-    // Windows sometimes can't start one of the build's programs (0xC0000142: build-tools.js dllInitFailedError), more
-    // often with many starting at once. The build runs again with two jobs, up to twice, before the player is told what
-    // usually causes it; the compiler cache keeps what each try compiled.
-    const compileSteadily = async buildEnv => {
-      for (let attempt = 1; ; attempt++) {
-        const triedAt = Date.now();
-        try { return await compile(attempt === 1 ? buildEnv : { ...buildEnv, JOBS: '2' }); }
-        catch (error) {
-          if (error.buildHint !== 'dll-init-failed' || attempt > DLL_INIT_RETRIES || wasStopped(triedAt)) throw error;
-          log('Windows could not start one of the build\'s programs (0xC0000142). Building again with fewer programs at once…');
-        }
-      }
-    };
+    // Windows failing to start one of the build's programs (0xC0000142), and a build that stops at random steps, as
+    // on a PC that isn't stable under full load, run again with fewer jobs (build-tools.js buildSteadily); the compiler
+    // cache keeps what each try compiled, and Ninja carries on where it stopped.
+    const steady = { jobs: Number(env.JOBS) || 2, failures: [] };
+    const compileSteadily = buildEnv => buildTools.buildSteadily(jobs => compile({ ...buildEnv, JOBS: String(jobs) }), steady,
+      { stopped: wasStopped, toolsMissing: () => Boolean(buildTools.missingTools(app.getPath('userData'))?.length), log, dllRetries: DLL_INIT_RETRIES });
     const startedAt = Date.now();
     try { result = await compileSteadily(env); }
     catch (error) {
@@ -1140,6 +1133,9 @@ async function build(forceFresh = false) {
       log('The build failed with the compiler cache. Building again without it…');
       result = await compileSteadily(compilerCache.withoutCaches(env));
     }
+    if (buildTools.builtUnsteadily(steady)) log(`The build got through with ${steady.jobs} jobs at once after stopping partway ` +
+      `${steady.failures.length === 1 ? 'once' : `${steady.failures.length} times`}. If it keeps doing that, the computer may not be stable under full ` +
+      'load: updating the motherboard\'s BIOS or turning off an overclock or XMP/EXPO memory profile usually helps.');
     // Preferences switch only after a successful build. Closing the app or a
     // failed download/build leaves the last installation selected and playable.
     const earlier = { ...config };

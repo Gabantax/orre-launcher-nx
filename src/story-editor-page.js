@@ -24,6 +24,8 @@ let open = null;           // the member whose fields are shown: { card, key, k 
 let showing = 'disc';      // the teams shown: 'disc' (the disc's, as the version changes them) or 'run' (the save's run, read-only)
 const cardStates = new Map(), unlinked = new Set();
 let currentId = null, saveTimer = null, saving = Promise.resolve(), statusTimer = null;
+let edits = 0;             // changes made: a save's reply replaces the versions only if none came after it was sent
+let shopPick = null;       // the item last chosen to add to a shop, chosen again in every shop's list
 let options = null;        // the <option> lists, made once per disc
 let lookup = null;         // id -> thing maps, and where everything is
 
@@ -307,6 +309,7 @@ function uniqueName(base) {
 function changed({ list = true } = {}) {
   const version = current();
   if (version) version.updated = Date.now();
+  edits++;
   if (list) { renderList(); renderViews(); }
   setStatus('Saving…');
   clearTimeout(saveTimer);
@@ -316,12 +319,13 @@ function changed({ list = true } = {}) {
 function save() {
   clearTimeout(saveTimer);
   saveTimer = null;
-  const entry = { active: state.active, versions: state.versions.map(({ summary, ...version }) => version) };
+  const entry = { active: state.active, versions: state.versions.map(({ summary, ...version }) => version) }, sent = edits;
   saving = saving.then(async () => {
     try {
       const next = await window.colo.storyEditorSave(entry);
-      // the main process's checked versions, keeping what was changed meanwhile
-      if (saveTimer) return;
+      // the main process's checked versions, unless something changed after they were sent (an item added to a shop
+      // while the save before was on its way): the next save's reply has that
+      if (saveTimer || sent !== edits) return;
       state.versions = next.versions;
       state.active = next.active;
       if (!state.versions.some(version => version.id === currentId)) currentId = state.active || state.versions[0]?.id || null;
@@ -740,7 +744,7 @@ function shopHtml(shop, solo = false) {
       <div class="se-card-tags">${shopTagsHtml(shop)}</div></header>
     ${pricesTaken() ? '' : '<p class="helper se-note">This version of the game can\'t play the prices you give items yet. Update the game (Play page) to change them.</p>'}
     <ol class="se-shop">${rows || '<li class="helper">This shop sells nothing. Add an item below.</li>'}</ol>
-    <div class="se-shop-add"><select class="se-add-item" aria-label="Item to add to ${escape(shop.name)}">${options.shopItems}</select>
+    <div class="se-shop-add"><select class="se-add-item" aria-label="Item to add to ${escape(shop.name)}">${shopPick ? options.shopItems.replace(`<option value="${shopPick}">`, `<option value="${shopPick}" selected>`) : options.shopItems}</select>
       <button class="solid" type="button" data-action="add-item"${items.length >= 100 ? ' disabled' : ''}>Add to the shop</button></div>
   </article>`;
 }
@@ -945,6 +949,7 @@ function onShopAction(button, holder) {
   const picker = holder.querySelector('.se-add-item'), adding = picker?.value;
   if (action === 'add-item') {
     const id = Number(adding);
+    shopPick = id;
     if (items.includes(id)) { setStatus('The shop already sells that.', 'error'); return; }
     items.push(id);
   } else if (action === 'remove-item') items.splice(i, 1);
@@ -1081,6 +1086,7 @@ function wire() {
   });
   $('story-detail').addEventListener('change', event => {
     if (event.target.matches('[data-price-item]')) onPriceChange(event.target);
+    else if (event.target.matches('.se-add-item')) shopPick = Number(event.target.value);
     else if (!event.target.closest('[data-shop]')) onTrainerChange(event);
   });
   $('story-detail').addEventListener('click', onDetailClick);

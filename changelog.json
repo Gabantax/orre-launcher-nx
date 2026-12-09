@@ -1,6 +1,9 @@
 {
   "beta": {
     "launcher": [
+      "Fixed an update stopping with \"EPERM: operation not permitted, rename\" when the game folder is on a Desktop or Documents folder OneDrive backs up: the launcher now waits for OneDrive or antivirus to let go of the new files, and if they never do, it says so and how to move the game out of OneDrive.",
+      "Fixed the Story editor's shops losing items when you added several in a row: an item you added could vanish when you added the next, so you had to click another shop between each one. The item list also stays on the item you last picked, in every shop.",
+      "Fixed Edit Pokémon swapping the names of an XD Shadow Pokémon's Shadow Blitz and Shadow Rush: each shows the name the game gives it.",
       "The Pokémon tab, Shadowtrade, Edit Pokémon and save export see all 32 PC boxes in both games, and Pokémon the launcher puts in your PC can go to any of them.",
       "Fixed Edit Pokémon changing a Pokémon's ability when you saved it under Gen 7 battle rules, such as Pelipper's Drizzle turning into Keen Eye: it keeps the ability you see on the screen.",
       "Story editor: each Pokémon's Ability list follows your battle rules, with the abilities later generations gave it, such as Breloom's Poison Heal, and its hidden ability, such as Technician. A trainer's Pokémon battles with its hidden ability when Hidden abilities is on under Settings, Later generations, Customize rules.",
@@ -12,6 +15,7 @@
       "Fixed Ferroseed's 3DS model sitting sunk into the floor in battle, its spike and the bottom of its body cut off: it balances on the tip of its bottom spike now. The launcher remakes it by itself.",
       "Fixed the Pokémon page offering Deoxys' Formes for a Volbeat, which turned it into Deoxys, and not for a real Deoxys, whose Attack, Defense and Speed Formes turned back into a Volbeat: Change form now shows only for Deoxys and keeps it Deoxys.",
       "Fixed What's new splitting Type: Null's name at its colon, showing \"Fixed Type\" as a label and only \"Null\" in the line: it shows the whole name, under Fixes.",
+      "Fixed game builds giving up on PCs that stop partway through under full load: the build now carries on with fewer jobs at once, and if it still stops at a different step each time, the launcher says the computer is likely unstable and what usually fixes it (a BIOS update, or turning off an overclock or XMP memory profile).",
       "Fixed Bidoof and Bibarel having no eyes in the PC box and party menu with Battle Revolution HD textures on: the HD pictures had smoothed their eyes and nose away, so the box shows the Battle Revolution ones.",
       "Fixed the battle face pictures of some 3DS models: Cutiefly's was a close-up of its body and Stakataka's a tiny figure far away, and Voltorb, Exeggcute, Silcoon, Cascoon, Claydol and Magnezone were drawn too small. They're framed on the Pokémon now. The launcher remakes these by itself.",
       "Fixed game discs and ROMs disappearing after an update: the launcher never deletes one now. On Windows, updating or uninstalling the launcher leaves any disc or ROM in the folder it's installed in, and clearing out old game versions, replaced builds or Free up space leaves every disc and ROM where it is, your Battle Revolution disc, 3DS ROM, Bonus Disc and Game Boy Advance Game Paks, BIOS and saves included.",
@@ -168,6 +172,10 @@
       "Fixed hero colours leaving the whitest parts white, such as the top of Brendan's hat, the badge on his chest and streaks on May's skirt: they take the colour you choose too, a little lighter where they're lit."
     ],
     "game": [
+      "Fixed Pokémon XD's menus showing no text, and the name screen crashing, with a save made in another language's version of the game.",
+      "Fixed Colosseum sometimes crashing right after snagging a Shadow Pokémon, most often with a full party.",
+      "Fixed a Shadow Pokémon you added in the Story editor losing the Shadow moves you gave it once you'd battled it in XD: after you snagged it, its summary and its battles had another Shadow Pokémon's moves, such as Shadow Blitz in place of Shadow Bolt.",
+      "Fixed the purification ceremony at the Relic Stone and the evolution scene showing a Pokémon's plain look, such as a blue East Sea Shellos turning pink there: they show the same form as its summary and battles, in both games.",
       "Fixed Acid Spray and Seed Flare sometimes showing the wrong animation for the Sp. Def drop, such as a Poké Ball with the Pokémon's cry, a faint or another stat falling, which could leave the battle stuck: the drop now always shows Sp. Def falling, in Colosseum and XD.",
       "The PC holds 32 boxes in both games, room for at least one of every Pokémon: Colosseum had 10 and XD the original 8. Your boxes carry over, and Colosseum's boxes 4 to 10 still open in Stable.",
       "Ability Capsule and Ability Patch: buy them for Poké Coupons at Mt. Battle's coupon exchange in both games and use them from the bag on a Pokémon in your party. The Capsule (3,000 coupons) swaps a Pokémon between its two usual abilities, and the Patch (6,000 coupons) switches it to or from its hidden ability. The Capsule comes with Gen 6 items, and the Patch with Gen 6 items and Hidden abilities, under Settings → Later generations → Customize rules.",
@@ -358,7 +366,8 @@
       "Fixed a Pokémon in XD coming out in its Mega form's model at the start of a battle after it Mega Evolved in the one before, though it hadn't Mega Evolved yet: it now comes out in its own form, and Mega Evolves as before.",
       "Fixed the sound crackling and buzzing during a hitch, such as the first time you enter an area or battle, in both games: the music and sounds now play on while a shader is being made, and a longer pause in the game fades the sound out and back in instead of repeating a scrap of it.",
       "Fixed being stuck on the UFO dock outside VENUS's studio in THE UNDER after saving there with Save anywhere: the UFO had gone back to its main dock when you continued. The UFO now waits at the dock you saved on, in Colosseum.",
-      "A trainer's Pokémon you give its hidden ability in the Story editor battles with it, in Colosseum and XD, when Hidden abilities is on."
+      "A trainer's Pokémon you give its hidden ability in the Story editor battles with it, in Colosseum and XD, when Hidden abilities is on.",
+      "Pokémon sizes: a new switch under Settings → Randomizer (off by default) draws every Pokémon in battle at one of seven sizes, from Microscopic (a third of its usual size, 1 in 100) through Tiny, Small, Normal (the most likely), Big and Humongous to Gigantic (twice its size, 1 in 100). Its personality decides the size, so a Pokémon always has the same one, including the ones you already have, and it holds through coming out of the ball, fainting and changing form. Outside battle Pokémon keep their usual size, and battles play exactly as before, online too. In both Colosseum and XD."
     ]
   },
   "releases": [

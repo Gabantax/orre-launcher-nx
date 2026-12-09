@@ -404,7 +404,7 @@ test('XD: editing a Shadow Pokémon syncs darkPokemon record (PID, IVs, ball) an
   const origRnd = 0x44556677;
   const shadowTeddiursa = makeXdPokemon({
     species: 216, rnd: origRnd, nickname: 'TEDDIURSA', level: 11, exp: 1331,
-    moves: [[357, 0, 0], [10, 35, 0]], shadowId: 1, ball: 4
+    moves: [[356, 0, 0], [10, 35, 0]], shadowId: 1, ball: 4
   });
   makeXdCard(dir, [{
     party: [shadowTeddiursa],
@@ -420,13 +420,13 @@ test('XD: editing a Shadow Pokémon syncs darkPokemon record (PID, IVs, ball) an
     shiny: true,
     ball: 12,
     ivs: [31, 31, 31, 31, 31, 31],
-    moves: [{ shadow: true, rawId: 357 }, { id: 216, ppUps: 3 }]
+    moves: [{ shadow: true, rawId: 356 }, { id: 216, ppUps: 3 }]
   }));
 
   const afterCtx = sp.cardCopies(dir, 'xd').copies[0].ctx;
   const reread = edit.readSlot(afterCtx, opened.place).pokemon;
   const rec = sp.xdRecord(afterCtx, 1);
-  assert.equal(reread.moves[0].rawId, 357, 'Shadow Blitz preserved');
+  assert.equal(reread.moves[0].rawId, 356, 'Shadow Blitz preserved');
   assert.equal(rec.readUInt32BE(0x1c), reread.rnd, 'darkPokemon PID synced');
   assert.deepEqual([...rec.subarray(0x0b, 0x11)], [31, 31, 31, 31, 31, 31], 'darkPokemon IVs synced');
   assert.equal((rec.readUInt32BE(0x04) >>> 8) & 0x0f, 12, 'darkPokemon ball nibble synced');
