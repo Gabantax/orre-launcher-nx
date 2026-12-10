@@ -1,8 +1,8 @@
 {
-  "version": "2026.11.25.2",
+  "version": "2026.12.09.1",
   "repository": "https://git.softwareauralabs.com/chase/pokemon-colosseum.git",
   "branch": "master",
-  "commit": "8e2c11e1cfd86ba7ccf0b26bc30808ed4449b316",
+  "commit": "d15748a07d0208da94130954c825be93e7b5d83f",
   "portPatch": "port-launcher.patch",
   "decompRepository": "https://github.com/chasem-dev/pkmn-colosseum.git",
   "decomp": "c2684d5dfc059603c7cb4c0063a9c383b5de8111"

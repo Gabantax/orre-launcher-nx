@@ -229,3 +229,20 @@ test('GNU Make runs a compiler launcher from a folder whose path has spaces', { 
   }
   assert.match(fs.readFileSync(record, 'utf8'), /probe\.c/);
 });
+
+test('before a build, unit entries no build could have written go: empty files, and reports that aren\'t JSON', async t => {
+  // Player report c2529cb3 (Dec 10): an empty unit report in the cache broke every build at the link.
+  const userData = temporary(t);
+  const units = cache.unitDirectory(userData, {});
+  fs.mkdirSync(path.join(units, 'ab'), { recursive: true });
+  const file = (name, data) => { const item = path.join(units, 'ab', name); fs.writeFileSync(item, data); return item; };
+  const empty = file('ab1.json', ''), zeros = file('ab2.json', Buffer.alloc(300)), emptyObject = file('ab3.o', '');
+  const report = file('ab4.json', '{\n"unit": "game/main"}'), ir = file('ab4.be.ll', '; ModuleID'), object = file('ab5.o', Buffer.from([0x64, 0x86, 0]));
+  assert.equal(await cache.removeDamagedUnits(userData, { env: {} }), 3);
+  for (const gone of [empty, zeros, emptyObject]) assert.equal(fs.existsSync(gone), false);
+  for (const kept of [report, ir, object]) assert.equal(fs.existsSync(kept), true);
+  assert.equal(await cache.removeDamagedUnits(path.join(userData, 'nothing'), { env: {} }), 0);
+
+  await cache.clearUnits(userData, {});
+  assert.equal(fs.existsSync(units), false);
+});

@@ -51,9 +51,27 @@ test('a CISO is refused, as the port reads raw disc images only, and other forma
   assert.throws(() => port.validateRom(disc(root, Buffer.from('RVZ\x01padding', 'latin1'))), /RVZ file/);
   assert.throws(() => port.validateRom(disc(root, Buffer.from('PK\x03\x04padding', 'latin1'))), /ZIP archive/);
   assert.throws(() => port.validateRom(disc(root, Buffer.alloc(64))), /isn't a GameCube disc file/);
-  assert.throws(() => port.validateRom(path.join(root, 'missing.iso')), /cannot be found/);
   assert.throws(() => port.validateRom(root), /not a folder/);
-  assert.throws(() => port.validateRom(''), /Choose your own game disc file/);
+});
+
+test('a disc never chosen, or no longer where it was, names the game, the file looked for, and where to choose it', t => {
+  const root = temporary(t), missing = path.join(root, 'Pokemon XD.iso');
+  assert.throws(() => port.validateRom('', 'colosseum'),
+    { message: 'Choose your Pokémon Colosseum disc file first, under Settings → Manage game → Your disc file.', noReport: true });
+  assert.throws(() => port.validateRom(missing, 'xd'), error => error.noReport === true &&
+    error.message === `Your Pokémon XD: Gale of Darkness disc file isn't at ${missing} any more. If you moved or renamed it, choose it again under Settings → Manage game → Your disc file.`);
+  // a folder where the disc's folder was is the same: the file isn't there
+  fs.writeFileSync(path.join(root, 'file'), '');
+  assert.throws(() => port.validateRom(path.join(root, 'file', 'game.iso')), /isn't at .* any more/);
+});
+
+test('a file the player only has to swap for their own disc offers no Send logs; an incomplete one still does', t => {
+  const root = temporary(t);
+  const refused = file => { try { port.validateRom(file); } catch (error) { return error; } assert.fail('accepted'); };
+  assert.equal(refused(disc(root, colosseum('GC6P01'))).noReport, true);
+  assert.equal(refused(disc(root, Buffer.from('PK\x03\x04padding', 'latin1'))).noReport, true);
+  assert.equal(refused(root).noReport, true);
+  assert.equal(refused(disc(root, colosseum().subarray(0, 0x3900))).noReport, undefined);
 });
 
 test('defaults are the port\'s HD settings on every system', () => {

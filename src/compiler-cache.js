@@ -173,4 +173,40 @@ async function clear(userData, env = process.env) {
     await fs.promises.rm(path.join(directory(userData, env), folder), { recursive: true, force: true, maxRetries: 3 });
 }
 
-module.exports = { VERSION, ASSETS, MAX_SIZE, MAX_UNITS_BYTES, directory, unitDirectory, executable, prepare, environment, withoutCaches, trim, clear, unzipEntry };
+// The units alone, after a build got through only without the caches: one of them was damaged. ccache checks its own.
+async function clearUnits(userData, env = process.env) {
+  await fs.promises.rm(unitDirectory(userData, env), { recursive: true, force: true, maxRetries: 3 });
+}
+
+// Removes the unit entries no build could have written, and returns how many: an empty file, or a unit's report (.json)
+// that doesn't start as one (a file left full of zeros when Windows stopped mid-write). The port's unit_cache.py takes
+// any entry it finds for a hit and puts it in the build as it is, so one such report broke every build after it at the
+// link (tools/link.py's json.load: "Expecting value: line 1 column 1 (char 0)"). Player report c2529cb3, Dec 10.
+async function removeDamagedUnits(userData, { env = process.env } = {}) {
+  const root = unitDirectory(userData, env);
+  let folders, removed = 0;
+  try { folders = await fs.promises.readdir(root); } catch (_) { return 0; }
+  for (const folder of folders) {
+    let names;
+    try { names = await fs.promises.readdir(path.join(root, folder)); } catch (_) { continue; }
+    for (const name of names) {
+      const file = path.join(root, folder, name);
+      try {
+        const stat = await fs.promises.stat(file);
+        if (!stat.isFile()) continue;
+        let damaged = stat.size === 0;
+        if (!damaged && name.endsWith('.json')) {
+          const handle = await fs.promises.open(file, 'r');
+          try {
+            const { buffer, bytesRead } = await handle.read(Buffer.alloc(64), 0, 64, 0);
+            damaged = buffer.subarray(0, bytesRead).toString('latin1').trimStart()[0] !== '{';
+          } finally { await handle.close(); }
+        }
+        if (damaged) { await fs.promises.rm(file, { force: true }); removed++; }
+      } catch (_) { /* gone, or in use: the build reads it as it is */ }
+    }
+  }
+  return removed;
+}
+
+module.exports = { VERSION, ASSETS, MAX_SIZE, MAX_UNITS_BYTES, directory, unitDirectory, executable, prepare, environment, withoutCaches, trim, clear, clearUnits, removeDamagedUnits, unzipEntry };

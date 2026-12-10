@@ -12,11 +12,14 @@ darker as well (_vivid). With 1.5, the 81 come out as colourful as the disc's (m
 
 The textures paint their shading in: Fennekin's yellow fur has tan patches under its tail, legs and ears, a darker
 and warmer yellow. Pale, they read as shade; 1.5 times as colourful, they read as orange-gold patches. So a colour
-that is a shade of another in its texture (_gain: up to SHADE_HUE degrees of hue from a colour the texture has
-much of, darker, and no more colourful) gets less: the full CHROMA down to SHADE_FROM darker than that colour in
-OKLab, nothing more from SHADE_TO darker. Only clear shades: Pikachu's face texture has a little of a brighter
-yellow, and its fur, a shade of that by a hair, came out paler than the same fur on its body (a ring round the
-cheeks).
+that is a shade of another in its texture, painted in another hue (_gain: darker than a colour the texture has much
+of, no more colourful, up to SHADE_HUE degrees of hue from it and off its hue by SHADE_SAME to SHADE_WARM in chroma),
+gets less: the full CHROMA down to SHADE_FROM darker than that colour in OKLab, nothing more from SHADE_TO darker.
+A darker tone of the very colour it shades gets the full change: held back too, Furret's painted throat came out a
+greyer cream than the fur round it (a patch under its chin). The hue gap counts as chroma times its sine, so a pale
+colour's few degrees of noise aren't taken for another hue. Only clear shades: Pikachu's face texture has a little of
+a brighter yellow, and its fur, a shade of that by a hair, came out paler than the same fur on its body (a ring round
+the cheeks).
 """
 import math
 
@@ -29,6 +32,8 @@ SHADE_FROM = 0.06
 SHADE_TO = 0.22
 SHADE_SHARE = 0.002
 SHADE_GREY = 0.03
+SHADE_SAME = 0.01
+SHADE_WARM = 0.02
 _CBRT = 1.0 / 3.0
 _INV_GAMMA = 1.0 / 2.4
 
@@ -166,19 +171,23 @@ def bases(pixels):
 
 
 def _gain(r, g, b, of, chroma):
-    """The chroma to give a colour in a texture whose bases() are `of`: less than `chroma` for a shade of one."""
+    """The chroma to give a colour in a texture whose bases() are `of`: less than `chroma` for a shade of one painted
+    in another hue."""
     if chroma <= 1.0:
         return chroma
     L, c, h = _lch(r, g, b)
     if c < SHADE_GREY:
         return chroma
-    top = L
+    held = 0.0
     for bl, bc, bh in of:
-        if bl > top and bc >= c and abs((bh - h + 180.0) % 360.0 - 180.0) <= SHADE_HUE:
-            top = bl
-    if top - L <= SHADE_FROM:
-        return chroma
-    return 1.0 + (chroma - 1.0) * min(1.0, max(0.0, (SHADE_TO - (top - L)) / (SHADE_TO - SHADE_FROM)))
+        turn = abs((bh - h + 180.0) % 360.0 - 180.0)
+        if bl - L > SHADE_FROM and bc >= c and turn <= SHADE_HUE:
+            # how much darker, and how far off the base's hue (its chroma times the sine of the turn, so a pale
+            # colour's few degrees of noise count for little)
+            dark = min(1.0, (bl - L - SHADE_FROM) / (SHADE_TO - SHADE_FROM))
+            warm = min(1.0, max(0.0, (c * math.sin(math.radians(turn)) - SHADE_SAME) / (SHADE_WARM - SHADE_SAME)))
+            held = max(held, dark * warm)
+    return chroma - (chroma - 1.0) * held
 
 
 # Persist colour mapping across textures within each worker process

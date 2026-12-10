@@ -87,33 +87,42 @@ const megabytes = bytes => `${Math.round(bytes / 1048576).toLocaleString('en-US'
 // names what they are and what to do instead. `game` is the game it's for
 // (games.js); a disc of another game here says so, and names that game in the
 // error's otherGame when it's the release that game plays.
+// Where the player chooses their disc again, named in the errors that only need them to.
+const CHOOSE_DISC_AT = 'Settings → Manage game → Your disc file';
+// Errors the player fixes by choosing another file: no Send logs offer comes with them (main.js offerReport), as a
+// log can't help. An incomplete disc file may be the launcher misreading it, so that one still offers.
+const choose = message => Object.assign(new Error(message), { noReport: true });
+
 function validateRom(file, gameId = games.DEFAULT) {
   const game = games.get(gameId), OWN_DISC = ownDisc(game), OTHER_FORMATS = otherFormats(OWN_DISC);
-  if (!file || typeof file !== 'string') throw new Error('Choose your own game disc file first.');
+  if (!file || typeof file !== 'string')
+    throw choose(`Choose your ${game.name} disc file first, under ${CHOOSE_DISC_AT}.`);
   const absolute = path.resolve(file);
   let stat;
   try { stat = fs.statSync(absolute); }
   catch (error) {
-    if (error.code === 'ENOENT') throw new Error('That game file cannot be found. Choose it again.');
+    // the file it looked for, so the player (and a log) can tell a moved or renamed disc from a drive not plugged in
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+      throw choose(`Your ${game.name} disc file isn't at ${absolute} any more. If you moved or renamed it, choose it again under ${CHOOSE_DISC_AT}.`);
     throw error;
   }
-  if (!stat.isFile()) throw new Error('Choose a game disc file, not a folder.');
+  if (!stat.isFile()) throw choose(`Choose a game disc file, not a folder, under ${CHOOSE_DISC_AT}.`);
   const disc = describe(absolute);
-  if (OTHER_FORMATS[disc.format]) throw new Error(OTHER_FORMATS[disc.format]);
+  if (OTHER_FORMATS[disc.format]) throw choose(OTHER_FORMATS[disc.format]);
   if (game.regions[disc.gameId])
-    throw new Error(`This is the ${game.regions[disc.gameId]} release of ${game.name} (${disc.gameId}). ${OWN_DISC}`);
+    throw choose(`This is the ${game.regions[disc.gameId]} release of ${game.name} (${disc.gameId}). ${OWN_DISC}`);
   const known = disc.gameId !== game.discId && games.identifyDisc(disc.gameId);
   if (known) {
-    const error = new Error(known.region
+    const error = choose(known.region
       ? `This is the ${known.region} release of ${known.game.name} (${disc.gameId}), not ${game.name}. ${OWN_DISC}`
       : `This is ${known.game.name} (${disc.gameId}), not ${game.name}. Choose ${known.game.shortName} on the Play page to play it. ${OWN_DISC}`);
     if (!known.region) error.otherGame = known.game.id;
     throw error;
   }
   if (disc.gameId !== game.discId)
-    throw new Error(`This is ${disc.title ? `"${disc.title}"` : 'another game'} (${disc.gameId}), not ${game.name}. ${OWN_DISC}`);
+    throw choose(`This is ${disc.title ? `"${disc.title}"` : 'another game'} (${disc.gameId}), not ${game.name}. ${OWN_DISC}`);
   if (disc.revision !== game.revision)
-    throw new Error(`This is revision ${disc.revision} of ${game.name}; the game needs the original release (${game.discId}, revision ${game.revision}). ${OWN_DISC}`);
+    throw choose(`This is revision ${disc.revision} of ${game.name}; the game needs the original release (${game.discId}, revision ${game.revision}). ${OWN_DISC}`);
   const again = 'It may not have finished copying. Copy it from your disc again, and choose the new file.';
   if (disc.needed === null) throw new Error(`This game disc file is incomplete or damaged. ${again}`);
   if (disc.size < disc.needed)

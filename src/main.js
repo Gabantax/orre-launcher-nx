@@ -1132,6 +1132,12 @@ async function build(forceFresh = false) {
       if (!env.COLO_UNIT_CACHE || wasStopped(startedAt) || error.blockedTool || error.buildHint || buildTools.missingTools(app.getPath('userData'))?.length) throw error;
       log('The build failed with the compiler cache. Building again without it…');
       result = await compileSteadily(compilerCache.withoutCaches(env));
+      // Through without the caches: something the units' cache gave the build was damaged, and would break the next
+      // build the same way, so it starts again empty (ccache checks its own files).
+      if (!('COLO_UNIT_CACHE' in process.env)) {
+        await compilerCache.clearUnits(app.getPath('userData')).catch(error => log(`Could not empty the compiler cache: ${error.message}`));
+        log('The build got through without the compiler cache, so the cache of compiled game code starts again empty: something in it was damaged.');
+      }
     }
     if (buildTools.builtUnsteadily(steady)) log(`The build got through with ${steady.jobs} jobs at once after stopping partway ` +
       `${steady.failures.length === 1 ? 'once' : `${steady.failures.length} times`}. If it keeps doing that, the computer may not be stable under full ` +
@@ -1161,6 +1167,11 @@ async function build(forceFresh = false) {
 async function withBuildCaches(env, root) {
   if ('COLO_UNIT_CACHE' in process.env) return env;
   const userData = app.getPath('userData');
+  // An entry no build could have written would be put in this build as it is (compiler-cache.js removeDamagedUnits).
+  try {
+    const removed = await compilerCache.removeDamagedUnits(userData);
+    if (removed) log(`Removed ${removed === 1 ? 'a damaged file' : `${removed} damaged files`} from the compiler cache.`);
+  } catch (error) { log(`Could not check the compiler cache: ${error.message}`); }
   try { return compilerCache.environment(env, await compilerCache.prepare(userData, { log }), { userData, root }); }
   catch (error) {
     log(`Building the renderer without the compiler cache: ${error.message}.`);

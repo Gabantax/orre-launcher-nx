@@ -78,3 +78,17 @@ px = bytes([240, 215, 115, 255] * 200 + [191, 147, 75, 255] * 60 + [181, 83, 57,
 print(colour.vivid(px) == colour.vivid(px, of=colour.bases(px)) and colour.vivid(px, of=[]) != colour.vivid(px))
 `), 'True');
 });
+
+test('3DS colours: a darker tone of the same colour gets the full change, not a greyer patch', { skip: !python }, () => {
+  const [fur, throat, alone] = JSON.parse(run(`
+import colour, json
+# Furret's cream fur (most of the texture) and the darker cream painted on its throat, the same hue
+px = bytes([239, 218, 185, 255] * 200 + [202, 180, 151, 255] * 30)
+out = colour.vivid(px)
+alone = colour.vivid(bytes([202, 180, 151, 255]))
+print(json.dumps([list(out[0:3]), list(out[800:803]), list(alone[0:3])]))
+`));
+  // the throat changes as it would on its own: as much richer as the fur round it, not held back as a warm shade
+  assert.deepEqual(throat, alone);
+  assert.ok(throat[2] < 140 && fur[2] < 170, String([fur, throat]));
+});

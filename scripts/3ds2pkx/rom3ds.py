@@ -3,6 +3,7 @@
 Reads NCSD -> NCCH Partition 0 -> IVFC Level 3 RomFS -> GARC v6 -> LZSS (0x11) -> GF mini-archives
 straight from the .3ds file via seek()/read() with no external extraction tools and no 4 GB temp copy.
 """
+import hashlib
 import struct
 
 PRODUCT_CODES = {
@@ -120,6 +121,17 @@ def parse_mini(data):
     return data[:2].decode('ascii'), [data[offs[i]:offs[i + 1]] for i in range(cnt)]
 
 
+def merge_ranges(ranges):
+    """(first, end) byte ranges, sorted, with those that overlap or touch made one."""
+    out = []
+    for first, end in sorted(ranges):
+        if out and first <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((first, end))
+    return out
+
+
 class GARCReader:
     def __init__(self, f, abs_off, sz, plain=False):
         self.f = f
@@ -203,6 +215,11 @@ class Rom3DS:
         l3_block = levels[2][2]
         l3_off = ((0x60 + master_hash_sz + l3_block - 1) // l3_block) * l3_block
         self.l3_base = self.romfs_base + l3_off
+        # The hash tree after it: level 1, then level 2, which holds the SHA-256 of each level 3 block (damaged())
+        align = lambda value, block: (value + block - 1) // block * block
+        l1_off = align(l3_off + levels[2][1], levels[0][2])
+        self.l3_size, self.hash_block = levels[2][1], l3_block
+        self.l2_base = self.romfs_base + align(l1_off + levels[0][1], levels[1][2])
         self.f.seek(self.l3_base)
         hdr = struct.unpack('<10I', self.f.read(40))
         if hdr[0] != 0x28:
@@ -311,6 +328,41 @@ class Rom3DS:
             seen.add(asset)
             out.append((form, female, asset))
         return out
+
+    def damaged(self, offset, size):
+        """The RomFS blocks in the file's bytes offset..offset+size whose SHA-256 isn't the one the ROM's own hash tree
+        (IVFC level 2) holds for them, as (first, end) byte ranges of the file: a ROM decrypted or copied wrongly, which
+        reads as garbage there. (Player report 9328a928, Dec 10: a 128 MiB block of an Ultra Sun ROM, #558 to #655's
+        models, raised IndexError in the converter.)"""
+        block, ranges = self.hash_block, []
+        first = max(0, (offset - self.l3_base) // block)
+        last = min((self.l3_size - 1) // block, (offset + size - 1 - self.l3_base) // block)
+        for index in range(first, last + 1):
+            self.f.seek(self.l3_base + index * block)
+            data = self.f.read(min(block, self.l3_size - index * block)).ljust(block, b'\0')
+            self.f.seek(self.l2_base + index * 32)
+            if hashlib.sha256(data).digest() != self.f.read(32):
+                start = self.l3_base + index * block
+                if ranges and ranges[-1][1] == start:
+                    ranges[-1] = (ranges[-1][0], start + block)
+                else:
+                    ranges.append((start, start + block))
+        return ranges
+
+    def pokemon_damaged(self, national, form=0, female=False):
+        """damaged() for the model, textures, motions and the rest the Pokémon's form is made from."""
+        g = self.garc('/a/0/9/4')
+        slot, fb_flags, target_slot = self.resolve_model_slot(national, form, female)
+        spans = []
+        for entry in [1 + (target_slot if fb_flags == 7 else slot) * 9 + k for k in range(9)] + \
+                ([1 + target_slot * 9 + 4] if fb_flags == 1 else []):
+            self.f.seek(g.fatb_entries_base + g.fato_offs[entry])
+            bits = struct.unpack('<I', self.f.read(4))[0]
+            for _ in range(bin(bits).count('1')):
+                start, _end, length = struct.unpack('<III', self.f.read(12))
+                if length:
+                    spans.append((g.data_base + start, length))
+        return merge_ranges(r for start, length in spans for r in self.damaged(start, length))
 
     def read_pokemon_slot(self, national, form=0, female=False):
         """Return dict with raw decompressed sub-archives for model, normal tex, shiny tex, battle motions, meta."""

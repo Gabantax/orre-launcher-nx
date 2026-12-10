@@ -244,11 +244,51 @@ function fewerJobs(jobs) {
   return now > 8 ? Math.max(2, Math.ceil(now / 4)) : 2;
 }
 
-// Whether a build that failed again failed the way a real error does: at the same step, with no crash. A build that
-// stopped at another step each time, or crashed, failed at random, as on a PC whose processor or memory isn't stable.
+// The first line of what an error says, to compare and to log.
+function errorSummary(error) {
+  return String(error?.message ?? error ?? '').split('\n')[0].trim().slice(0, 300);
+}
+
+// Whether a build that failed again failed the way a real error does: at the same step, with no crash; or, where no step
+// failed (the build stopped before Ninja got to one, or never started, as when moving the old build aside fails), with
+// the same error both times. A build that stopped at another step each time, or crashed, failed at random, as on a PC
+// whose processor or memory isn't stable. (Player report 7a003e33, Dec 9: three tries that never logged a step were
+// called an unstable PC, and what they said never reached the log.)
 function failedTheSameWay(previous, error) {
+  if (buildCrashed(error)) return false;
   const step = failedStep(error);
-  return Boolean(step) && step === failedStep(previous) && !buildCrashed(error);
+  if (step) return step === failedStep(previous);
+  return !failedStep(previous) && !buildCrashed(previous) && errorSummary(error) === errorSummary(previous);
+}
+
+// A Python tool's exception in a failed build's output, as "<file>:<line>: <exception>": the innermost frame outside
+// Python's own library (the build's script that raised it, or called the library code that did) and the exception's
+// last line. Null without one.
+//   File "D:/Games/Orre Launcher/Colosseum-Launcher-Portable/game.releases/d15748a-594f/tools/link.py", line 260, in <module>
+//   ...
+// json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+const PYTHON_FRAME = /^\s*File "(.+)", line (\d+)/;
+const PYTHON_LIBRARY = /[\\/]lib[\\/]python\d[\d.]*[\\/]/i;
+const PYTHON_EXCEPTION = /^\s*((?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception))(?::\s.*)?\s*$/;
+function toolException(error) {
+  const lines = Array.isArray(error?.output) ? error.output.map(String) : [];
+  const at = lines.findLastIndex(line => PYTHON_EXCEPTION.test(line));
+  if (at < 0) return null;
+  for (let index = at - 1; index >= 0 && !/^\s*Traceback \(most recent call last\)/.test(lines[index]); index--) {
+    const frame = PYTHON_FRAME.exec(lines[index]);
+    if (frame && !PYTHON_LIBRARY.test(frame[1])) return `${frame[1]}:${frame[2]}: ${lines[at].trim()}`;
+  }
+  return null;
+}
+
+// Whether two failures are one of the build's own scripts raising the same exception at the same line: a real error
+// even at different steps (with fewer jobs, Ninja reaches a different one of several broken units first) or at none
+// (a script run after Ninja, such as the link). A PC that isn't stable fails at random lines with random errors.
+// (Player report c2529cb3, Dec 10: tools/link.py read an empty unit report three times, and was called an unstable PC.)
+function sameToolException(previous, error) {
+  if (buildCrashed(error) || buildCrashed(previous)) return false;
+  const said = toolException(error);
+  return Boolean(said) && said === toolException(previous);
 }
 
 // The error to show for a build that kept failing at random steps, even with fewer jobs at once (fewerJobs).
@@ -285,12 +325,13 @@ async function buildSteadily(compile, state, { stopped = () => false, toolsMissi
       }
       if (error?.buildHint) throw error;
       const previous = state.failures[state.failures.length - 1];
-      if (previous && failedTheSameWay(previous, error)) throw error;
+      if (previous && (failedTheSameWay(previous, error) || sameToolException(previous, error))) throw error;
       state.failures.push(error);
       const fewer = fewerJobs(state.jobs);
       if (!fewer) throw state.failures.length > 1 ? unstableBuildError(state.failures, state.jobs) : error;
       const step = failedStep(error);
-      log(`The build ${buildCrashed(error) ? 'crashed' : 'stopped'}${step ? ` at ${step.split(/[\\/]/).pop()}` : ''} with ` +
+      // without a step, what it said: the log has nothing else to tell a real error from a random one
+      log(`The build ${buildCrashed(error) ? 'crashed' : 'stopped'}${step ? ` at ${step.split(/[\\/]/).pop()}` : ` (${errorSummary(error)})`} with ` +
         `${state.jobs} jobs at once. Building again with ${fewer}, carrying on from where it stopped…`);
       state.jobs = fewer;
       attempt = 0;
@@ -787,5 +828,5 @@ async function pruneToolsets(userData, keep = [], { platform = process.platform,
 
 module.exports = { TOOLSET, toolsetFor, platformId, rootFor, legacyRootFor, privateReady, missingTools, deletedToolsError, blockedToolError,
   outOfSpace, forkFailed, outOfSpaceError, forkFailedError, dllInitFailed, dllInitFailedError, hintedError,
-  failedStep, buildCrashed, fewerJobs, failedTheSameWay, unstableBuildError, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
+  failedStep, buildCrashed, fewerJobs, failedTheSameWay, errorSummary, toolException, sameToolException, unstableBuildError, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
   fetchVerified, hashFile, assetFor, prepare, pruneToolsets, unpackNative, nativeUnpackArgs, renameRetrying, hardLinksWork, unpackScript };

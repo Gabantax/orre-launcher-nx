@@ -22,11 +22,14 @@ player chose the 3DS games' models for it too (the launcher's Pokémon models), 
 import json
 import os
 import sys
+import traceback
 
 import convert
 import cries
 import rom3ds
 import usumdata
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 CREDITS = (
     "StarsMmd: the models are written by his Blender-Addon-Gamecube-Models (GPL-3.0). "
@@ -336,14 +339,15 @@ def main():
     setup = (rom_path, out, by_number, keep, numbers, cry_map, pokepic_index, whole)
     # Heavy multi-form Pokémon first, so the workers stay balanced to the end
     left = sorted(numbers, key=lambda n: -weights.get(n, 1))
-    done, errors = [0], {}
+    done, errors, damage = [0], {}, {}
 
-    def finished(n, ok, lines):
+    def finished(n, ok, lines, damaged=()):
         if ok:
             done[0] += 1
             print('\n'.join(lines + ['Made %d of %d Pokémon' % (done[0], len(numbers))]), flush=True)   # the launcher's progress
         else:
             errors[n] = lines
+            damage[n] = list(damaged)
 
     # A Pokémon that fails is made again, with half the workers, then alone: a run of hundreds stopped at the first one,
     # and a computer short of memory for so many workers failed one in a different way each time (a MemoryError, then
@@ -370,17 +374,61 @@ def main():
         elif failed:
             for n in failed:
                 print('\n'.join(errors[n]), flush=True)
-            raise SystemExit('%d Pokémon couldn\'t be made (%s); the others were. Please report it.'
-                             % (len(failed), ', '.join('#%d' % n for n in failed)))
+            raise SystemExit(failure_summary(failed, damage))
         left, count = failed, max(1, count // 2)
 
 
+def gigabytes(offset):
+    return '%.2f GB' % (offset / 1e9)
+
+
+def damaged_parts(n):
+    """The damaged byte ranges of the ROM file (rom3ds.damaged) among what Pokémon n and its forms are made from."""
+    rom = here['rom']
+    forms = [(BASE_FORMS.get(n, 0), False)] + [(form, female) for form, female, _ in rom.variations(n)]
+    return rom3ds.merge_ranges(r for form, female in forms for r in rom.pokemon_damaged(n, form, female))
+
+
+def failure_summary(failed, damage):
+    """What the run ends with when Pokémon couldn't be made: a damaged ROM file says so, and what to do."""
+    listed = ', '.join('#%d' % n for n in failed)
+    ranges = [r for n in failed for r in damage.get(n, [])]
+    if not ranges:
+        return '%d Pokémon couldn\'t be made (%s); the others were. Please report it.' % (len(failed), listed)
+    hurt = [n for n in failed if damage.get(n)]
+    where = 'from %s to %s into the file' % (gigabytes(min(r[0] for r in ranges)), gigabytes(max(r[1] for r in ranges)))
+    told = ('%d Pokémon couldn\'t be made (%s): your 3DS ROM file is damaged where %s models are, %s. Its data there '
+            'doesn\'t match the checksums the ROM itself holds, as when a ROM wasn\'t decrypted or copied completely. '
+            'Decrypt your cartridge\'s ROM again, choose the new file under Settings → Later generations, and make them again.'
+            % (len(failed), listed, 'their' if len(hurt) == len(failed) else '%d of their' % len(hurt), where))
+    return told if len(hurt) == len(failed) else told + ' The rest failed for another reason: please report it.'
+
+
 def make_or_say(n):
-    """make_one, or where this Pokémon can't be made, a line that says why (n, made, its lines)."""
+    """make_one, or where this Pokémon can't be made, a line that says why (n, made, its lines, the damaged parts of the
+    ROM file it's made from): a damaged ROM file, or the error and the line of these scripts it came from."""
     try:
-        return n, True, make_one(n)
+        lines = make_one(n)
+        # made, but partly from a damaged part of the file (player report 9328a928: Dwebble's shiny textures and motions)
+        try:
+            damaged = damaged_parts(n)
+        except Exception:   # noqa: BLE001 (the check is only for a better message)
+            damaged = []
+        if damaged:
+            lines.append('  but your 3DS ROM file is damaged where some of it is kept (%s), so it may look wrong until '
+                         'it is made again from a good copy' % ', '.join('bytes 0x%x to 0x%x' % r for r in damaged))
+        return n, True, lines
     except Exception as error:   # noqa: BLE001 (any converter error is one Pokémon's)
-        return n, False, ['#%d: couldn\'t be made: %s: %s' % (n, type(error).__name__, error)]
+        try:
+            damaged = damaged_parts(n)
+        except Exception:   # noqa: BLE001 (the check is only for a better message)
+            damaged = []
+        if damaged:
+            return n, False, ['#%d: couldn\'t be made: your 3DS ROM file is damaged where it\'s kept (%s)'
+                              % (n, ', '.join('bytes 0x%x to 0x%x' % r for r in damaged))], damaged
+        ours = [frame for frame in traceback.extract_tb(error.__traceback__)[1:] if os.path.dirname(os.path.abspath(frame.filename)) == HERE]
+        at = ' (%s line %d)' % (os.path.basename(ours[-1].filename), ours[-1].lineno) if ours else ''
+        return n, False, ['#%d: couldn\'t be made: %s: %s%s' % (n, type(error).__name__, error, at)], []
 
 
 if __name__ == '__main__':
