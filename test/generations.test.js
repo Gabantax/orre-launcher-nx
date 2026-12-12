@@ -448,3 +448,16 @@ test('Charge Beam, Grass Knot, Power Gem, Leaf Storm and Dazzling Gleam play typ
   assert.equal(leafStorm.row.readUInt16BE(0x1a), 204, 'Leaf Storm keeps Overheat Sp. Atk drop effect');
   assert.equal(leafStorm.row[5], 100, 'Leaf Storm keeps Overheat 100% effect chance');
 });
+
+test('Egg Moves follow learnsets and evolution families, with only playable move IDs', () => {
+  const third = generations.eggMoves(3, []);
+  assert.deepEqual(third.get(197), third.get(133)); // Umbreon and Eevee
+  assert.ok(third.get(196).includes(174)); // Espeon, Curse
+  assert.ok(third.get(6).includes(349)); // Charizard, Dragon Dance
+  assert.equal(third.has(132), false); // Ditto
+  const later = generations.eggMoves(7, [{ number: 500 }]);
+  assert.ok(later.get(133).includes(500 + generations.MOVE_OFFSET));
+  assert.ok(!later.get(133).includes(485 + generations.MOVE_OFFSET));
+  const fallback = generations.eggMoves(3, [], [{ number: 470, generation: 4 }]);
+  assert.ok(fallback.get(470).includes(174));
+});

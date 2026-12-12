@@ -4,10 +4,16 @@ name: Game build
 # starts the game far enough to reach its disc check. No disc image is used and no game binary is published.
 # It runs for pull requests, before every release (release.yml) and Beta (build.yml), and weekly, so a change to GitHub's runners,
 # the toolsets or a repository the game builds from shows up.
-# A pull request or Beta skips the build on a system where these exact inputs already built and started: the game's
-# pins, the tools, the launcher code that builds it and this workflow. Beta's game version names the day, so Beta
-# still builds on each system once a day. Weekly runs always build, and record what passed. A release builds too,
-# unless the pull request merged for it passed here with exactly the same files (scripts/prior-game-build.js).
+# A fast Ubuntu plan job resolves the game pins and checks allowlisted build inputs before queueing any platform runners:
+#   - pull requests build Beta's newest game commit from GitLab (unless the PR modifies src/*-release.json or bumps
+#     package.json's version, in which case it verifies the PR's Stable release pins), skipping any (game, OS) that
+#     already passed in main's cache;
+#   - Beta (build.yml) reuses any (game, OS) that already passed today in main's cache OR on the merged same-repo PR
+#     (promoting the PR's verified pass into main's cache so nothing is built twice);
+#   - weekly runs and releases build every game on every OS, unless a release's merged pull request already built
+#     the exact same Stable pins everywhere (scripts/prior-game-build.js).
+# Both games run in one job per OS so private tools are unpacked once and ccache is shared between them, cutting
+# macOS runner concurrency and cache storage in half.
 on:
   pull_request:
   schedule:
@@ -48,18 +54,121 @@ on:
         default: false
 permissions:
   contents: read
+  actions: write
+  pull-requests: read
 concurrency:
   group: game-build-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      has-work: ${{ steps.plan.outputs.has-work }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      game-commit: ${{ steps.pins.outputs.commit }}
+      game-decomp: ${{ steps.pins.outputs.decomp }}
+      game-xd-decomp: ${{ steps.pins.outputs.xd_decomp }}
+      game-renderer: ${{ steps.pins.outputs.renderer }}
+      game-renderer-decomp: ${{ steps.pins.outputs.renderer_decomp }}
+      game-version: ${{ steps.pins.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.launcher-ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Choose Stable or Beta game pins for this pull request
+        id: pr-mode
+        if: github.event_name == 'pull_request' && inputs.game-commit == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/game-build-inputs.js pr-mode
+      - name: Resolve game commit and dependency pins
+        id: pins
+        shell: bash
+        env:
+          IN_COMMIT: ${{ inputs.game-commit }}
+          IN_DECOMP: ${{ inputs.game-decomp }}
+          IN_XD_DECOMP: ${{ inputs.game-xd-decomp }}
+          IN_RENDERER: ${{ inputs.game-renderer }}
+          IN_RENDERER_DECOMP: ${{ inputs.game-renderer-decomp }}
+          IN_VERSION: ${{ inputs.game-version }}
+          PR_TARGET: ${{ steps.pr-mode.outputs.target }}
+        run: |
+          if [ -n "$IN_COMMIT" ]; then
+            {
+              echo "commit=$IN_COMMIT"
+              echo "decomp=$IN_DECOMP"
+              echo "xd_decomp=$IN_XD_DECOMP"
+              echo "renderer=$IN_RENDERER"
+              echo "renderer_decomp=$IN_RENDERER_DECOMP"
+              echo "version=$IN_VERSION"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$PR_TARGET" = beta ]; then
+            node scripts/game-pins.js
+            commit=$(sed -n 's/^commit=//p' "$GITHUB_OUTPUT" | tail -1)
+            echo "version=$(date -u +%Y.%m.%d)-beta.${commit:0:7}" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "commit="
+              echo "decomp="
+              echo "xd_decomp="
+              echo "renderer="
+              echo "renderer_decomp="
+              echo "version="
+            } >> "$GITHUB_OUTPUT"
+          fi
+      - name: Point the launcher at the game commit to build
+        if: steps.pins.outputs.commit != ''
+        shell: bash
+        env:
+          COMMIT: ${{ steps.pins.outputs.commit }}
+          DECOMP: ${{ steps.pins.outputs.decomp }}
+          XD_DECOMP: ${{ steps.pins.outputs.xd_decomp }}
+          RENDERER: ${{ steps.pins.outputs.renderer }}
+          RENDERER_DECOMP: ${{ steps.pins.outputs.renderer_decomp }}
+          VERSION: ${{ steps.pins.outputs.version }}
+        run: node scripts/pin-game.js
+      - name: Plan which systems and games need a build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ inputs.launcher-ref || github.sha }}
+          REUSE_PASSED: ${{ inputs.reuse-passed }}
+        run: node scripts/game-build-inputs.js
+      - name: Prepare promoted passed markers from merged PR
+        if: github.event_name != 'pull_request' && (steps.plan.outputs.promote-colosseum-key != '' || steps.plan.outputs.promote-xd-key != '')
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/promoted"
+          date -u > "$RUNNER_TEMP/promoted/colosseum.passed"
+          date -u > "$RUNNER_TEMP/promoted/xd.passed"
+      - name: Promote Colosseum passed marker to main cache
+        if: github.event_name != 'pull_request' && steps.plan.outputs.promote-colosseum-key != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/promoted/colosseum.passed
+          key: ${{ steps.plan.outputs.promote-colosseum-key }}
+      - name: Promote Pokémon XD passed marker to main cache
+        if: github.event_name != 'pull_request' && steps.plan.outputs.promote-xd-key != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/promoted/xd.passed
+          key: ${{ steps.plan.outputs.promote-xd-key }}
   compile-port:
-    name: compile-port (${{ matrix.game }}, ${{ matrix.os }})
+    name: compile-port (${{ matrix.os }})
+    needs: plan
+    if: needs.plan.outputs.has-work == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15-intel, macos-15]
-        # Colosseum from src/game-release.json, Pokémon XD from src/xd-release.json (scripts/smoke-build-tools.js COLO_SMOKE_GAME)
-        game: [colosseum, xd]
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -71,75 +180,99 @@ jobs:
           node-version: 22
           cache: npm
       - name: Point the launcher at the game commit to build
-        if: inputs.game-commit != ''
+        if: needs.plan.outputs.game-commit != ''
         shell: bash
         env:
-          COMMIT: ${{ inputs.game-commit }}
-          DECOMP: ${{ inputs.game-decomp }}
-          XD_DECOMP: ${{ inputs.game-xd-decomp }}
-          RENDERER: ${{ inputs.game-renderer }}
-          RENDERER_DECOMP: ${{ inputs.game-renderer-decomp }}
-          VERSION: ${{ inputs.game-version }}
+          COMMIT: ${{ needs.plan.outputs.game-commit }}
+          DECOMP: ${{ needs.plan.outputs.game-decomp }}
+          XD_DECOMP: ${{ needs.plan.outputs.game-xd-decomp }}
+          RENDERER: ${{ needs.plan.outputs.game-renderer }}
+          RENDERER_DECOMP: ${{ needs.plan.outputs.game-renderer-decomp }}
+          VERSION: ${{ needs.plan.outputs.game-version }}
         run: node scripts/pin-game.js
-      # Everything a build reads from this repository, after the pin above. Left out: the launcher's windows, which
-      # scripts/smoke-build-tools.js never loads, so a change to those alone doesn't build the game again.
-      - name: Name this build's inputs
-        id: inputs
-        shell: bash
-        env:
-          HASH: ${{ hashFiles('src/**', 'scripts/**', 'package-lock.json', '.github/workflows/game-build.yml', '!src/main.js', '!src/preload.js', '!src/renderer.js', '!src/index.html', '!src/style.css', '!src/assets/**', '!scripts/discord-beta.js') }}
-        run: echo "key=game-build-passed-v1-${{ matrix.game }}-${{ matrix.os }}-$HASH" >> "$GITHUB_OUTPUT"
-      - name: Look for a passed build of these inputs
-        id: passed
-        if: inputs.reuse-passed || github.event_name == 'pull_request'
-        uses: actions/cache/restore@v4
-        with:
-          path: .game-build-passed
-          key: ${{ steps.inputs.outputs.key }}
-          lookup-only: true
-      - name: Say the build is skipped
-        if: steps.passed.outputs.cache-hit == 'true'
-        run: echo "::notice::These exact inputs already built and started on ${{ matrix.os }}, so this run skips the build."
       - run: npm ci --ignore-scripts
-        if: steps.passed.outputs.cache-hit != 'true'
       - name: Enable Intel execution on the Apple Silicon runner, for a game that needs it
-        if: matrix.os == 'macos-15' && matrix.game == 'colosseum' && steps.passed.outputs.cache-hit != 'true'
+        if: matrix.os == 'macos-15' && contains(matrix.games, 'colosseum')
         run: |
           if [ "$(node -p "require('./src/game-release.json').rosetta === true")" = true ]; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
-      # One archive per system, restored from the newest on main and saved by every run that isn't for a pull
-      # request, so pull requests read main's but can't fill the repository's 10 GB. The build goes through it as a
-      # player's does (src/compiler-cache.js): the folder has a space in its name, as players' often do.
+      # One shared archive per OS across Colosseum and XD, restored from the newest on main and saved only when
+      # new compiled units or ccache objects were added. Superseded archives are pruned so the repo stays well
+      # under GitHub's 10 GB cache limit. The folder name has a space, as players' folders often do.
       - name: Restore build caches
-        if: steps.passed.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/Build Cache
-          key: build-cache-${{ matrix.game }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: build-cache-${{ matrix.game }}-${{ matrix.os }}-
+          key: build-cache-v2-${{ matrix.os }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            build-cache-v2-${{ matrix.os }}-run-
+            ${{ matrix.os != 'macos-15' && format('build-cache-colosseum-{0}-', matrix.os) || '' }}
       - name: Build and start the game with the private tools
-        if: steps.passed.outputs.cache-hit != 'true'
+        id: build
         run: node scripts/smoke-build-tools.js
         env:
           COLO_SMOKE_SYSTEM32_DECOYS: ${{ runner.os == 'Windows' && '1' || '0' }}
           COLO_COMPILER_CACHE_DIR: ${{ runner.temp }}/Build Cache
-          COLO_SMOKE_GAME: ${{ matrix.game }}
+          COLO_SMOKE_GAMES: ${{ matrix.games }}
+          COLO_SMOKE_PASSED_DIR: ${{ runner.temp }}/game-build-passed
       - name: Save build caches
-        if: (success() || failure()) && github.event_name != 'pull_request' && steps.passed.outputs.cache-hit != 'true'
+        id: save-cache
+        if: (success() || failure()) && github.event_name != 'pull_request' && steps.build.outputs.cache-changed == 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/Build Cache
-          key: build-cache-${{ matrix.game }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-      # Only after the game built and reached its disc check. A later full run of the same inputs finds the key taken
-      # and only warns.
-      - name: Note that these inputs passed
-        if: github.event_name != 'pull_request' && steps.passed.outputs.cache-hit != 'true'
+          key: build-cache-v2-${{ matrix.os }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Prune superseded build caches
+        if: always() && github.event_name != 'pull_request' && steps.save-cache.outcome == 'success'
+        continue-on-error: true
         shell: bash
-        run: date -u > .game-build-passed
-      - name: Save the note
-        if: github.event_name != 'pull_request' && steps.passed.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP_KEY: build-cache-v2-${{ matrix.os }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          OS: ${{ matrix.os }}
+        run: |
+          for prefix in "build-cache-v2-${OS}-run-" "build-cache-colosseum-${OS}-" "build-cache-xd-${OS}-"; do
+            ids=$(gh api --paginate "repos/$REPO/actions/caches?key=${prefix}&ref=refs/heads/main&per_page=100" \
+              | jq -r --arg keep "$KEEP_KEY" --arg p "$prefix" \
+                '.actions_caches[] | select(.key != $keep and (.key | startswith($p)) and ((.key | ltrimstr($p) | test("^[0-9]")) or ($p | endswith("-run-")))) | .id' \
+              | tr -d '\r' || true)
+            for id in $ids; do
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" || true
+            done
+          done
+      - name: Check which games passed
+        id: passed-flags
+        if: success() || failure()
+        shell: bash
+        run: |
+          for g in colosseum xd; do
+            if [ -f "$RUNNER_TEMP/game-build-passed/$g.passed" ]; then
+              echo "$g=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$g=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
+      # Record exact verified input keys in step names so Refresh Beta (on merge of a same-repo PR) and
+      # release.yml can reuse passed PR builds without compiling a second time.
+      - name: Verified ${{ matrix.colosseum_key }}
+        if: (success() || failure()) && steps.passed-flags.outputs.colosseum == 'true'
+        shell: bash
+        run: echo "Verified ${{ matrix.colosseum_key }}"
+      - name: Verified ${{ matrix.xd_key }}
+        if: (success() || failure()) && steps.passed-flags.outputs.xd == 'true'
+        shell: bash
+        run: echo "Verified ${{ matrix.xd_key }}"
+      - name: Save passed note for Colosseum
+        if: (success() || failure()) && github.event_name != 'pull_request' && steps.passed-flags.outputs.colosseum == 'true'
         uses: actions/cache/save@v4
         with:
-          path: .game-build-passed
-          key: ${{ steps.inputs.outputs.key }}
+          path: ${{ runner.temp }}/game-build-passed/colosseum.passed
+          key: ${{ matrix.colosseum_key }}
+      - name: Save passed note for Pokémon XD
+        if: (success() || failure()) && github.event_name != 'pull_request' && steps.passed-flags.outputs.xd == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/game-build-passed/xd.passed
+          key: ${{ matrix.xd_key }}

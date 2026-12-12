@@ -574,6 +574,9 @@ function writeDat({ skeleton, rest, mesh, materials, clips }) {
   setJoint(root, JOBJ_ROOT | (anyXlu ? JOBJ_ROOT_XLU : 0), [0, 0, 0], [0, 0, 0]);
   setJoint(owner, JOBJ_OWNER | (anyXlu ? JOBJ_OWNER_XLU : 0), [0, 0, 0], [0, 0, 0]);
   w.pointer(root + 8, owner);
+  // A top-level joint folded into the mesh owner can share a vertex with another joint.
+  // The game needs both inverse binds for a blend. The owner is at the origin with no rotation.
+  w.pointer(owner + 0x38, writeMatrix(w, identity()));
   const firstChild = new Map(), lastChild = new Map();
   skeleton.joints.forEach((joint, j) => {
     setJoint(offsets[j], JOBJ_SKELETON, rest[j].rotation, rest[j].translation);

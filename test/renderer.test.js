@@ -24,7 +24,7 @@ function host(platform) { return { linux: 'linux', macos: 'darwin', windows: 'wi
 
 async function renderer(data = state(), copyError = null, notes = { releases: [], unseen: [], current: '0.1.39' }, extra = {}) {
   const changelogSeen = [], calls = [], elements = new Map(), listeners = {}, gamepad = {}, featured = [];
-  let logCallback, resetCallback, activityCallback, settingsCallback, appUpdateCallback, reportOfferCallback;
+  let logCallback, resetCallback, activityCallback, settingsCallback, appUpdateCallback, reportOfferCallback, openglOfferCallback;
   const text = node => typeof node === 'string' ? node : node.textContent + node.children.map(text).join(' ');
   function element(classes = '') {
     const names = new Set(classes.split(' ')), listeners = new Map();
@@ -63,6 +63,9 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     onLog(callback) { logCallback = callback; }, onActivity(callback) { activityCallback = callback; }, onSettingsChanged(callback) { settingsCallback = callback; }, onAppUpdate(callback) { appUpdateCallback = callback; }, onWindowState() {},
     onLogReset(callback) { resetCallback = callback; },
     onReportOffer(callback) { reportOfferCallback = callback; },
+    onOpenglOffer(callback) { openglOfferCallback = callback; },
+    useOpengl: async id => { calls.push(['useOpengl', id]); data.openglOffer = null;
+      data.config = { ...data.config, settings: { ...data.config.settings, renderer: 'opengl' } }; return data; },
     sendReport: async input => { calls.push(['sendReport', input]); return { id: input.id }; },
     dismissReport: async input => { calls.push(['dismissReport', input]); return true; },
     manualReportOffer: async () => ({ id: 'manual01', kind: 'manual', label: '', message: '', logSize: 2048 }),
@@ -109,6 +112,7 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     async emitActivity(active) { activityCallback(active); await new Promise(setImmediate); },
     async emitAppUpdate(value) { appUpdateCallback(value); await new Promise(setImmediate); },
     async emitReportOffer(offer) { reportOfferCallback(offer); await new Promise(setImmediate); },
+    async emitOpenglOffer(offer) { openglOfferCallback(offer); await new Promise(setImmediate); },
     async emitSettingsChanged() { settingsCallback(); await new Promise(setImmediate); await new Promise(setImmediate); },
     async refresh() { vm.runInContext('refresh(current)', context); },
     run: code => vm.runInContext(code, context),
@@ -1934,6 +1938,51 @@ test('a crash offers to send its logs once; Send sends the note, and Not now let
   modal.dispatch('close');
   await new Promise(setImmediate);
   assert.deepEqual({ ...ui.calls.find(call => call[0] === 'dismissReport')[1] }, { id: 'beef0003', never: true });
+});
+
+test('after Vulkan loses the graphics device, the error and Send logs offer OpenGL and playing again', async () => {
+  const message = 'the graphics driver stopped and reset (Vulkan: the device was lost). Choose OpenGL under Settings, Graphics, Renderer, then play again.';
+  const ui = await renderer();
+  const button = ui.elements.get('message-opengl'), box = ui.elements.get('report-logs-opengl');
+  assert.equal(button.hidden, true);
+  await ui.emitOpenglOffer({ id: 'a1', message, again: 'play' });
+  await ui.emitReportOffer({ id: 'c0ffee01', kind: 'crash', label: 'Play Pokémon Colosseum', message, game: 'Pokémon Colosseum' });
+  ui.run(`showError(new Error(${JSON.stringify(`Error invoking remote method 'play': Error: ${message}`)}))`);
+  assert.equal(button.hidden, false);
+  assert.equal(button.textContent, 'Use OpenGL and play again');
+  assert.equal(box.hidden, false);
+  await ui.click('report-logs-use-opengl');
+  await new Promise(setImmediate);
+  assert.deepEqual(ui.calls.find(call => call[0] === 'useOpengl'), ['useOpengl', 'a1']);
+  assert.equal(ui.calls.filter(call => call === 'play').length, 1);
+  assert.equal(ui.elements.get('report-logs').open, false);
+  assert.equal(ui.elements.get('renderer').value, 'opengl');
+  assert.equal(button.hidden, true);
+  // an error of something else has no such button, nor does a later offer once the message is dismissed
+  ui.run('showError(new Error("Something else."))');
+  assert.equal(button.hidden, true);
+  await ui.emitOpenglOffer({ id: 'a2', message, again: null });
+  assert.equal(button.hidden, true);
+  // a game with another player isn't started again
+  ui.run(`showError(new Error(${JSON.stringify(message)}))`);
+  assert.equal(button.textContent, 'Use OpenGL');
+  await ui.click('message-opengl');
+  assert.equal(ui.calls.filter(call => call === 'play').length, 1);
+  assert.match(ui.elements.get('message-text').textContent, /now draws with OpenGL/);
+  // the player plays again first: gone
+  await ui.emitOpenglOffer({ id: 'a3', message, again: 'play' });
+  ui.run(`showError(new Error(${JSON.stringify(message)}))`);
+  assert.equal(button.hidden, false);
+  await ui.emitOpenglOffer(null);
+  assert.equal(button.hidden, true);
+});
+
+test('a game from Steam that lost the graphics device opens the launcher with the OpenGL offer', async () => {
+  const data = state();
+  data.directPlayFailure = 'Vulkan: the device was lost.';
+  data.openglOffer = { id: 'a1', message: 'Vulkan: the device was lost.', again: 'play' };
+  const ui = await renderer(data);
+  assert.equal(ui.elements.get('message-opengl').hidden, false);
 });
 
 test('Settings can send logs any time, and has the switch for the offers', async () => {

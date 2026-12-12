@@ -415,6 +415,8 @@ function create() {
     // shinyFilter: drawn with its shiny filter, for a shiny look without a model of its own
     // The disc's archive a look's model is in, for Save model…
     archive: archiveOf,
+    // its model's file, as hsd-model.js reads it
+    pkx: (rom, national, form) => pkxOf(rom, national, form).pkx,
     model: (rom, national, form) => ({ ...hsd.parseModel(pkxOf(rom, national, form).pkx), shinyFilter: form.startsWith(SHINY_FILTER) }),
     clip: (rom, national, form, index) => hsd.parseClip(pkxOf(rom, national, form).pkx, index),
     // Substitute's doll, which a later generation's Pokémon without a model of its own is (pokemon-packs.js dollLooks)

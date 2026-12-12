@@ -30,7 +30,7 @@ const snag = require('./hero-snag');
 const moves = require('./imported-moves');
 
 // The files' version: made again when it changes (raise it whenever what these make changes)
-const VERSION = 7;
+const VERSION = 8;
 const PKX_HEADER = 0x40;
 const WES_FIELD = { file: 'field_common.fsys', entry: 0x00f70400 };
 const WES_BATTLE = { file: 'pkx_ken_a1.fsys' };

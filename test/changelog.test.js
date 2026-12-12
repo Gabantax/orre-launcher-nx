@@ -106,3 +106,23 @@ test('a hotfix names the release it fixes', () => {
   const { releases } = changelog.normalize({ releases: [release('1.0.1', { hotfixFor: '1.0.0' }), release('1.0.0'), release('0.9.0', { hotfixFor: 'soon' })] });
   assert.deepEqual(releases.map(entry => entry.hotfixFor), ['1.0.0', null, null]);
 });
+
+test('a long line of notes shows whole, and one past any notes\' length ends at a word', () => {
+  const long = `Alola forms: ${'each has its own types, stats, abilities and moves. '.repeat(12)}`.trim();
+  assert.ok(long.length > 600);
+  const shown = text => changelog.normalize({ releases: [release('0.1.9', { launcher: [text] })] }).releases[0].launcher[0];
+  assert.equal(shown(long), long);
+  assert.match(shown('word '.repeat(1000)), /^(word )+word…$/);
+});
+
+test('every line of changelog.json shows whole', () => {
+  const file = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'changelog.json'), 'utf8'));
+  const { releases, beta } = changelog.normalize(file);
+  const lines = list => (list || []).filter(line => line.trim()).map(line => line.trim());
+  for (const entry of file.releases) {
+    const shown = releases.find(item => item.version === entry.version);
+    assert.deepEqual(shown?.launcher, lines(entry.launcher), entry.version);
+    if (entry.game) assert.deepEqual(shown.game.changes, lines(entry.game.changes), entry.version);
+  }
+  if (beta) assert.deepEqual([beta.launcher, beta.game], [lines(file.beta.launcher), lines(file.beta.game)]);
+});

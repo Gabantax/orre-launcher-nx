@@ -150,9 +150,10 @@ function multipart(payload, files, boundary = `----orre${crypto.randomBytes(12).
 // Sends a report: { report, log, crashReport, settings }. Resolves to { id, bytes } once Discord has the message.
 // The server answers 413 and 429 as Discord does (src/reports.js there), and 429 with a minute to wait for its own limit.
 async function send({ fetch, url = endpoint(), report, log, crashReport, settings,
+  budgets = BUDGETS,
   wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
   let lastStatus = 0;
-  for (const budget of BUDGETS) {
+  for (const budget of budgets) {
     const files = await prepareFiles({ log, crashReport, settings }, budget);
     const { body, contentType } = multipart(message(report, files), files);
     for (let attempt = 0; attempt < 2; attempt++) {

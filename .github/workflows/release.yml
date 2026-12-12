@@ -60,14 +60,30 @@ jobs:
       launcher-ref: ${{ needs.prepare.outputs.tag }}
     permissions:
       contents: read
+      actions: write
+      pull-requests: read
   # Packages into the draft alongside the gate: nothing is public until finalize, which waits for both.
   publish:
+    name: publish (${{ matrix.os }})
     needs: prepare
     if: needs.prepare.outputs.release == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest]   # Intel Mac: see build.yml (Apple Silicon runner capacity)
+        include:
+          - os: ubuntu-latest
+            electron_cache: |
+              ~/.cache/electron
+              ~/.cache/electron-builder
+          # Intel Mac: see build.yml (Apple Silicon runner capacity)
+          - os: macos-15-intel
+            electron_cache: |
+              ~/Library/Caches/electron
+              ~/Library/Caches/electron-builder
+          - os: windows-latest
+            electron_cache: |
+              ~/AppData/Local/electron/Cache
+              ~/AppData/Local/electron-builder/Cache
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +94,23 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - name: Name Electron cache key
+        id: electron-cache
+        shell: bash
+        run: |
+          ver=$(node -p "const e=require('./node_modules/electron/package.json').version, b=require('./node_modules/electron-builder/package.json').version, t=require('./package.json').build?.toolsets?.appimage||''; [e,b,t].filter(Boolean).join('-')" | tr -d '\r')
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.electron_cache }}
+          key: electron-cache-v1-${{ matrix.os }}-${{ steps.electron-cache.outputs.ver }}
+      - name: Run full test suite
+        if: runner.os != 'macOS'
+        run: npm test
+      - name: Run macOS-relevant tests
+        if: runner.os == 'macOS'
+        run: node --test test/mac-*.test.js test/build-tools.test.js
       - name: Attach the verified build tools for this OS
         run: node scripts/download-tool-asset.js
         env:

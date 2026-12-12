@@ -17,7 +17,7 @@ function main(t, { platform = process.platform, childProcess } = {}) {
     clipboard: { writeText: text => copied.push(text) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
     app: { requestSingleInstanceLock: () => true, commandLine: { appendSwitch() {} }, on: (name, handler) => { appEvents[name] = handler; },
-    whenReady: () => ({ then() {} }), getPath: () => root },
+    whenReady: () => ({ then() {} }), getPath: () => root, getVersion: () => '0.0.0' },
     screen: { getPrimaryDisplay: () => ({ scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }), getDisplayMatching: () => ({ scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }), on() {} } };
   electron.BrowserWindow = class {
     webContents = { send() {}, setWindowOpenHandler() {}, on: (name, handler) => { consoleEvents[name] = handler; } };
@@ -38,7 +38,7 @@ function main(t, { platform = process.platform, childProcess } = {}) {
     } }),
     setTimeout, setInterval, module: { exports: {} } };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8') +
-    '\nmodule.exports = { launch, capture, exclusive, createWindow, registerHandlers, log, logOutput, activityLog, makeSaveBackup, preparePlayPacks, teamDiscReady, setConfig: value => { config = value; }, saveLog: file => sessionLog.save(file, [...partialOutput.values()]) };', context, { filename });
+    '\nmodule.exports = { launch, capture, repairBuildTools, offerOpengl, loadConfig, getConfig: () => config, getOffer: () => openglOffer, exclusive, createWindow, registerHandlers, log, logOutput, activityLog, makeSaveBackup, preparePlayPacks, teamDiscReady, setConfig: value => { config = value; }, saveLog: file => sessionLog.save(file, [...partialOutput.values()]) };', context, { filename });
   return { ...context.module.exports, root, appEvents, processEvents, consoleEvents, handlers, copied };
 }
 
@@ -280,16 +280,16 @@ test('XD gets the later generations the settings ask for, and its packs, made fr
   assert.ok(bytes.includes(Buffer.from('MECH')), 'the rules go in');
   assert.ok(bytes.includes(Buffer.from('ROWS')), 'and the game\'s own Pokémon\'s rows, for their evolutions and moves');
   assert.equal(runtime.teamDiscReady(), true);
-  // Colosseum's rules and no later Pokémon: nothing to read
+  // XD's Move Teacher still gets Egg Moves with no later Pokémon.
   runtime.setConfig({ game: 'xd', rom: xd, settings: { battleRules: 3, generationPokemon: [] }, games: { colosseum: { rom: colosseum } } });
-  assert.deepEqual({ ...runtime.preparePlayPacks(xd, folder) }, { file: null, own: 0 });
+  assert.equal(fs.readFileSync(runtime.preparePlayPacks(xd, folder).file).toString('ascii', 16, 20), 'EGGS');
   assert.equal(read.length, 1);
   // An online battle in XD has no settings' generations: its room's Gen 3 rules make nothing
   runtime.setConfig({ game: 'xd', rom: xd, settings, games: { colosseum: { rom: colosseum } } });
   assert.deepEqual({ ...runtime.preparePlayPacks(xd, folder, { rules: { battleRules: 3 } }) }, { file: null, own: 0 });
   // Without Colosseum's disc XD plays by Gen 3, and the activity log says why
   runtime.setConfig({ game: 'xd', rom: xd, settings, games: {} });
-  assert.deepEqual({ ...runtime.preparePlayPacks(xd, folder) }, { file: null, own: 0 });
+  assert.equal(fs.readFileSync(runtime.preparePlayPacks(xd, folder).file).toString('ascii', 16, 20), 'EGGS');
   assert.match(runtime.activityLog.snapshot().map(entry => entry.text).join('\n'),
     /Pokémon packs weren't loaded: XD's Pokémon packs and later generations are made from Pokémon Colosseum's disc\. Choose Colosseum on the Play page/);
   assert.equal(runtime.teamDiscReady(), false);
@@ -344,4 +344,61 @@ test('every call of crossLater passes the room\'s rules', () => {
   const calls = [...source.matchAll(/(?<!function )crossLater\(([^)]*)\)/g)].map(match => match[1].trim());
   assert.ok(calls.length >= 3);
   assert.deepEqual(calls.filter(argument => !argument), []);
+});
+
+test('a failed build says every place the compiler crashed, past the lines its error keeps', async t => {
+  const runtime = main(t);
+  const script = "for (let i = 0; i < 20; i++) { console.log(`/game/host/file${i}.c:${i}:5: internal compiler error: Segmentation fault`); for (let j = 0; j < 8; j++) console.log('note'); } process.exit(1);";
+  await assert.rejects(runtime.launch(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }, 'Build Pokémon Colosseum'), error => {
+    assert.equal(error.output.length, 80);
+    assert.equal(error.crashSites.length, 20);
+    assert.equal(error.crashSites[0], '/game/host/file0.c:0:5');
+    return true;
+  });
+});
+
+test('damaged build tools are set up again once a run, and what could not be done is said', async t => {
+  const tools = require('../src/build-tools');
+  const prepared = [], { prepare } = tools;
+  t.after(() => { tools.prepare = prepare; });
+  const crash = Object.assign(new Error('x'), { output: ['C:/game/host/card.c:477:5: internal compiler error: Segmentation fault'] });
+  const runtime = main(t, { platform: 'win32' });
+  runtime.setConfig({ settings: {} });
+
+  tools.prepare = async () => { throw new Error('build tool download timed out.'); };
+  await assert.rejects(runtime.repairBuildTools(crash), error => error.buildHint === 'damaged-compiler' &&
+    /\(card\.c:477\).+could not set the build tools up again: build tool download timed out\./.test(error.message));
+
+  const cached = path.join(runtime.root, 'compiler-cache', 'units', 'ab', 'unit.o');
+  fs.mkdirSync(path.dirname(cached), { recursive: true });
+  fs.writeFileSync(cached, 'made by the damaged compiler');
+  tools.prepare = async (userData, options) => { prepared.push(options.forcePrivate); options.compared([path.join('msys64', 'mingw64', 'cc1.exe')]); };
+  await runtime.repairBuildTools(crash);
+  assert.deepEqual(prepared, [true]);
+  assert.equal(runtime.activityLog.snapshot().at(-1).text, 'Damaged build tools replaced: cc1.exe. Building again…');
+  assert.equal(fs.existsSync(cached), false);
+
+  // Another build in the same run doesn't download them a second time.
+  await assert.rejects(runtime.repairBuildTools(crash), /even after the launcher set it up again/);
+  assert.deepEqual(prepared, [true]);
+});
+
+test('Use OpenGL saves the renderer, for the stop it was offered for only', t => {
+  const runtime = main(t);
+  runtime.registerHandlers();
+  runtime.loadConfig();
+  runtime.getConfig().settings.renderer = 'vulkan';
+  const use = id => runtime.handlers['use-opengl'](null, id);
+  assert.throws(() => use('a1'), /Settings → Graphics → Renderer/);
+  runtime.offerOpengl(new Error('Vulkan: the device was lost'), 'play');
+  const offer = runtime.getOffer();
+  assert.deepEqual({ message: offer.message, again: offer.again }, { message: 'Vulkan: the device was lost', again: 'play' });
+  assert.throws(() => use('another'), /Settings → Graphics → Renderer/);
+  assert.equal(runtime.getConfig().settings.renderer, 'vulkan');
+  const state = use(offer.id);
+  assert.equal(state.config.settings.renderer, 'opengl');
+  assert.equal(state.openglOffer, null);
+  runtime.loadConfig();
+  assert.equal(runtime.getConfig().settings.renderer, 'opengl');
+  assert.throws(() => use(offer.id), /Settings → Graphics → Renderer/);
 });

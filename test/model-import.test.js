@@ -208,6 +208,15 @@ test('joints the game\'s moves leave still weigh their vertices on the joint abo
   assert.ok(coarse.draw.every(({ parts }) => parts.length <= 2 && parts.every(({ weight }) => Math.abs(weight * 5 - Math.round(weight * 5)) < 1e-6)));
 });
 
+test('a folded hip can share a vertex with the moving chest', () => {
+  const { pkx } = modelImport.convert(makeGlb(), { decodeImage, still: new Set([0]), weights: { steps: 5, joints: 2 } });
+  const model = hsd.parseModel(pkx);
+  assert.ok(model.draw.some(({ parts }) => parts.length === 2 && parts.some(p => p.joint === 1)));
+  for (const { parts } of model.draw) for (const { joint, inverse } of parts)
+    if (inverse) assert.ok(model.inverseBind[joint], 'missing inverse bind for joint ' + joint);
+  assert.ok(near(drawn(model), [2, 9, 2]));
+});
+
 // A figure 1.8 m tall standing on two legs: hips at 0.9 m with a chest above and a leg each side (0.15 m out), each part a
 // box of the mesh weighted to its own joint. No texture, no animation.
 function makeLeggedGlb() {

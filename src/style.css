@@ -87,6 +87,7 @@ select { width: 100%; padding: 7px 10px; border: 1px solid #dcd4dd; border-radiu
 .message.error { border-color: #e8b7b0; background: #fff0ee; color: #9b433c; }
 .message-close { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 18px; line-height: 1; opacity: .7; }
 .message-close:hover { opacity: 1; background: #00000012; }
+.message-action { display: block; margin-top: 9px; font-size: 12px; }
 .message-log-button { display: block; margin-top: 7px; padding: 0; border: 0; background: transparent; color: inherit; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
 .field { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 53px; border-top: 1px solid #eae6eb; color: #5e4257; font-size: 13px; }
 .field select { max-width: 200px; }
@@ -1990,6 +1991,9 @@ pre { height: 120px; margin: 0; padding: 12px; overflow: auto; border-radius: 8p
 .report-logs { width: min(560px, calc(100vw - 40px)); }
 .report-logs .modal-body { display: grid; gap: 12px; }
 .report-logs-error { height: auto; max-height: 120px; overflow: auto; margin: 0; padding: 10px 12px; border: 1px solid #ecc3c3; border-radius: 10px; background: #fff1f1; color: #6b1c1c; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-logs-fix { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #7f6476; font-size: 12px; line-height: 1.5; }
+.report-logs-fix button { flex: none; }
+.dark .report-logs-fix { color: #bfa9b8; }
 .report-logs-field { display: grid; gap: 5px; color: #5e4257; font-size: 13px; font-weight: 600; }
 .report-logs-field small { color: #968590; font-weight: 400; }
 .report-logs-note > span { color: #3b1930; font-size: 14px; }

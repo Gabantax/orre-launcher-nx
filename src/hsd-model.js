@@ -326,17 +326,12 @@ function makeDrawTable() {
   };
 }
 
-function readShape(dat, pobj, owner, material, materialIndex, model, table) {
+function readShape(dat, pobj, owner, material, materialIndex, model, table, geometryOnly = false) {
   const attributes = readAttributes(dat, dat.pointer(pobj + 8)), flags = dat.u16(pobj + 0x0c);
   const triangles = readTriangles(dat, dat.pointer(pobj + 0x10), dat.u16(pobj + 0x0e) * 32, attributes);
   if (!triangles.length) return null;
   const find = name => attributes.findIndex(attribute => attribute.name === name);
-  const position = find(VA_POS), matrix = find(VA_PNMTXIDX), color = find(VA_CLR0);
-  // A bump-mapped mesh holds its normals with binormals and tangents (NBT) instead of alone
-  const nbt = find(VA_NRM) < 0 ? find(VA_NBT) : -1, normal = nbt >= 0 ? nbt : find(VA_NRM);
-  const bumped = nbt >= 0 && attributes[nbt].components === 1 && material.layers.some(layer => layer.bump);
-  // Each texture coordinate set its layers read
-  const sources = [...new Set(material.layers.filter(layer => layer.coord === COORD_UV).map(layer => layer.source))];
+  const position = find(VA_POS), matrix = find(VA_PNMTXIDX);
   if (position < 0) return null;
 
   const enveloped = (flags & POBJ_TYPE) === POBJ_ENVELOPE, { joints } = model, node = enveloped ? nodeOf(joints, owner) : null;
@@ -350,17 +345,41 @@ function readShape(dat, pobj, owner, material, materialIndex, model, table) {
     return table.add((single ? parts.slice(0, 1) : parts).map(({ joint, weight }) => ({ joint, weight: single ? 1 : weight, inverse: !(single && !node) })), node);
   };
 
+  const { data } = dat, positionAttribute = attributes[position], positionSize = COMPONENT_SIZE[positionAttribute.type], posCount = positionCount(positionAttribute);
+  if (geometryOnly) {
+    const vertices = new Map(), positions = [], draws = [], index = [];
+    const add = vertex => {
+      const key = vertex.join(',');
+      const known = vertices.get(key);
+      if (known !== undefined) return known;
+      const id = draws.length, at = vertex[position];
+      for (let k = 0; k < 3; k++) positions.push(k < posCount ? component(data, at + k * positionSize, positionAttribute.type, positionAttribute.scale) : 0);
+      draws.push(drawOf(matrix >= 0 ? vertex[matrix] : undefined));
+      vertices.set(key, id);
+      return id;
+    };
+    for (const [a, b, c] of triangles) index.push(add(a), add(c), add(b));
+    return { position: Float32Array.from(positions), index: draws.length > 0xffff ? Uint32Array.from(index) : Uint16Array.from(index), drawIndex: Uint16Array.from(draws) };
+  }
+
+  const color = find(VA_CLR0);
+  // A bump-mapped mesh holds its normals with binormals and tangents (NBT) instead of alone
+  const nbt = find(VA_NRM) < 0 ? find(VA_NBT) : -1, normal = nbt >= 0 ? nbt : find(VA_NRM);
+  const bumped = nbt >= 0 && attributes[nbt].components === 1 && material.layers.some(layer => layer.bump);
+  // Each texture coordinate set its layers read
+  const sources = [...new Set(material.layers.filter(layer => layer.coord === COORD_UV).map(layer => layer.source))];
+
   const vertices = new Map(), positions = [], normals = [], binormals = [], tangents = [], uvs = sources.map(() => []), colors = [], draws = [], index = [];
-  const { data } = dat, positionAttribute = attributes[position], normalAttribute = attributes[normal], colorAttribute = attributes[color];
+  const normalAttribute = attributes[normal], colorAttribute = attributes[color];
   const uvAttributes = sources.map(source => find(VA_TEX0 + source));
-  const positionSize = COMPONENT_SIZE[positionAttribute.type], normalSize = normalAttribute ? COMPONENT_SIZE[normalAttribute.type] : 0;
+  const normalSize = normalAttribute ? COMPONENT_SIZE[normalAttribute.type] : 0;
   const vector = (at, first) => [0, 1, 2].map(k => component(data, at + (first + k) * normalSize, normalAttribute.type, normalAttribute.scale));
   const add = vertex => {
     const key = vertex.join(',');
     const known = vertices.get(key);
     if (known !== undefined) return known;
     const id = draws.length, at = vertex[position];
-    for (let k = 0; k < 3; k++) positions.push(k < positionCount(positionAttribute) ? component(data, at + k * positionSize, positionAttribute.type, positionAttribute.scale) : 0);
+    for (let k = 0; k < 3; k++) positions.push(k < posCount ? component(data, at + k * positionSize, positionAttribute.type, positionAttribute.scale) : 0);
     if (normalAttribute) normals.push(...vector(vertex[normal], 0));
     else normals.push(0, 1, 0);
     if (bumped) { binormals.push(...vector(vertex[normal], 3)); tangents.push(...vector(vertex[normal], 6)); }
@@ -404,12 +423,12 @@ function eachDisplayObject(dat, joints, visit) {
   });
 }
 
-function readShapes(dat, model, table, textures) {
+function readShapes(dat, model, table, textures, geometryOnly = false) {
   const shapes = [], materials = [], cache = new Map();
   eachDisplayObject(dat, model.joints, (dobj, owner, at, index) => {
-    materials[index] ||= readMaterial(dat, at, textures, cache);
+    if (!geometryOnly) materials[index] ||= readMaterial(dat, at, textures, cache);
     for (let pobj = dat.pointer(dobj + 0x0c); pobj; pobj = dat.pointer(pobj + 4)) {
-      const shape = readShape(dat, pobj, owner, materials[index], index, model, table);
+      const shape = readShape(dat, pobj, owner, materials[index], index, model, table, geometryOnly);
       if (shape) shapes.push(shape);
     }
   });
@@ -604,13 +623,14 @@ function clipLength(dat, root) {
 function bakeClip(dat, joints, firstJoint, root, textureRoot) {
   const frames = Math.max(1, Math.min(MAX_FRAMES, Math.ceil(clipLength(dat, root)))), jointCount = joints.length;
   const values = new Float32Array(frames * jointCount * 9);
-  joints.forEach((joint, j) => {
-    const rest = [...joint.scale, ...joint.rotation, ...joint.translation];
-    for (let frame = 0; frame < frames; frame++) values.set(rest, (frame * jointCount + j) * 9);
-  });
   const tracks = [], current = new Float32Array(jointCount * 9), particleKeys = [];
   let keyFrame = 0;
-  joints.forEach((joint, j) => current.set([...joint.scale, ...joint.rotation, ...joint.translation], j * 9));
+  for (let j = 0; j < jointCount; j++) {
+    const joint = joints[j], o = j * 9;
+    current[o] = joint.scale[0]; current[o + 1] = joint.scale[1]; current[o + 2] = joint.scale[2];
+    current[o + 3] = joint.rotation[0]; current[o + 4] = joint.rotation[1]; current[o + 5] = joint.rotation[2];
+    current[o + 6] = joint.translation[0]; current[o + 7] = joint.translation[1]; current[o + 8] = joint.translation[2];
+  }
   const addTracks = (joint, anim) => {
     const aobj = dat.pointer(anim + 8);
     if (!aobj) return;
@@ -836,22 +856,42 @@ function readAnimatedImages(dat, set, textures) {
 
 // The model as model-rig.js draws it, with each animation's length, its battle motions, the eye animations the
 // game plays over them (sleep, wake and blink), and its shiny filter. With `animated`, its textures include the images
-// its texture animations swap in (readAnimatedImages), for repainting them with the rest.
-function parseModel(pkx, { animated = false } = {}) {
+// its texture animations swap in (readAnimatedImages), for repainting them with the rest. With `geometryOnly`, skips
+// textures, materials, normals, UVs, colours and particles (for walk generation, which only needs the skeleton and
+// vertex positions).
+function buildModel(pkx, { animated = false, geometryOnly = false } = {}) {
   const { dat, set, firstJoint } = open(pkx);
   const { joints, byOffset } = readJoints(dat, firstJoint);
   const table = makeDrawTable(), textures = [];
-  const { shapes, materials } = readShapes(dat, { joints, byOffset }, table, textures);
+  const { shapes, materials } = readShapes(dat, { joints, byOffset }, table, textures, geometryOnly);
   if (!shapes.length) throw new Error('A Pokémon\'s model has nothing to draw.');
-  if (animated) readAnimatedImages(dat, set, textures);
-  const animations = readClipRoots(dat, set).map(root => Math.ceil(clipLength(dat, root)));
-  return { joints: joints.map(({ parent, flags, scale, rotation, translation, constraint }) => ({ parent, classicalScale: Boolean(flags & CLASSICAL_SCALE), scale, rotation, translation,
+  if (animated && !geometryOnly) readAnimatedImages(dat, set, textures);
+  const roots = readClipRoots(dat, set);
+  const animations = geometryOnly ? roots.map(() => 0) : roots.map(root => Math.ceil(clipLength(dat, root)));
+  const model = { joints: joints.map(({ parent, flags, scale, rotation, translation, constraint }) => ({ parent, classicalScale: Boolean(flags & CLASSICAL_SCALE), scale, rotation, translation,
       // the limb it is part of and the joints it follows, which model-rig.js poses as the game does
       ...(constraint ? { constraint } : {}),
       // a joint whose meshes face the camera (displayfunc.c mkBillBoardMtx): 1 all round, 2 upright, 3 level, 4 turning in the view
       billboard: (flags >> BILLBOARD_SHIFT) & BILLBOARD_MASK, perspective: Boolean(flags & PERSPECTIVE_BILLBOARD) })),
-    inverseBind: joints.map(joint => joint.inverseBind), draw: table.draw, shapes, materials, textures, animations, ...readHeader(pkx, animations.length),
-    particles: readParticles(pkx) };
+    inverseBind: joints.map(joint => joint.inverseBind), draw: table.draw, shapes, materials, textures, animations, ...readHeader(pkx, roots.length),
+    particles: geometryOnly ? null : readParticles(pkx) };
+  return { model, dat, set, firstJoint, joints, roots };
+}
+
+function parseModel(pkx, options = {}) {
+  return buildModel(pkx, options).model;
+}
+
+// Opens a model and reuses its parsed DAT and joints when baking clips (avoiding reparsing the file for each clip).
+function openModel(pkx, options = {}) {
+  const { model, dat, set, firstJoint, joints, roots } = buildModel(pkx, options);
+  let textureRoots = null;
+  const clip = (index, { materials = true } = {}) => {
+    if (!roots[index]) throw new Error('That animation isn\'t in this Pokémon\'s model.');
+    if (materials && !textureRoots) textureRoots = dat.list(dat.pointer(set + 8));
+    return bakeClip(dat, joints, firstJoint, roots[index], materials ? textureRoots[index] || 0 : 0);
+  };
+  return { model, clip };
 }
 
 // One of the model's animations, baked to frames.
@@ -863,4 +903,4 @@ function parseClip(pkx, index) {
   return bakeClip(dat, joints, firstJoint, roots[index], dat.list(dat.pointer(set + 8))[index] || 0);
 }
 
-module.exports = { parseModel, parseClip, hermite };
+module.exports = { parseModel, parseClip, openModel, hermite };

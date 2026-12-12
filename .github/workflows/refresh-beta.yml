@@ -1,6 +1,7 @@
 name: Refresh Beta
 # Keeps the Beta channel on the newest launcher main and the newest game.
-#   - every push to main rebuilds Beta;
+#   - every push to main that changes the packaged launcher (and isn't cutting a
+#     Stable release, which would fight Beta for macOS runners) rebuilds Beta;
 #   - every hour, Beta is rebuilt if main has commits that change the packaged
 #     launcher, or the game's branch has commits that change the game (not docs,
 #     tests or workflows alone in either; put [skip ci] in a launcher commit
@@ -43,8 +44,20 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
           SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$EVENT" != schedule ]; then echo stale=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" = workflow_dispatch ]; then echo stale=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          # On a Stable release push (package.json version bump), let release.yml use the macOS runners
+          # without contention; the hourly check refreshes Beta once the release clears.
+          if [ "$EVENT" = push ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            ver_now=$(gh api "repos/$GH_REPO/contents/package.json?ref=$SHA" -H 'Accept: application/vnd.github.raw' 2>/dev/null | jq -r .version || true)
+            ver_prev=$(gh api "repos/$GH_REPO/contents/package.json?ref=$BEFORE" -H 'Accept: application/vnd.github.raw' 2>/dev/null | jq -r .version || true)
+            if [ -n "$ver_now" ] && [ -n "$ver_prev" ] && [ "$ver_now" != "$ver_prev" ]; then
+              echo "Stable release $ver_now is building on this push; deferring Beta refresh to the hourly check."
+              echo stale=false >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           pinned=$(gh api "repos/$GH_REPO/contents/src/game-release.json?ref=$SHA" -H 'Accept: application/vnd.github.raw')
           game=$(git ls-remote "$(jq -r .repository <<<"$pinned")" "refs/heads/$(jq -r .branch <<<"$pinned")" | cut -f1)
           built=$(gh release view beta --json body --jq .body 2>/dev/null | grep -o '<!-- beta launcher=[0-9a-f]* game=[0-9a-f]* -->' || true)
@@ -58,7 +71,7 @@ jobs:
           }
           # What goes into the packaged launcher (package.json "build").
           # Commits that change nothing players get leave Beta as it is.
-          packaged='^(src/|build/|package(-lock)?\.json$|changelog\.json$|scripts/(build-colosseum\.sh|install-textures\.py|port-launcher\.patch)$)'
+          packaged='^(src/|build/|package(-lock)?\.json$|changelog\.json$|scripts/(build-colosseum\.sh|install-textures\.py|port-launcher(-libc)?\.patch|3ds2pkx/))'
           stale=false
           if [ -z "$built_launcher" ] || [ -z "$built_game" ]; then
             echo "Beta's release names no launcher and game commit."; stale=true
@@ -86,3 +99,4 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write

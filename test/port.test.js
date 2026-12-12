@@ -204,6 +204,18 @@ test('the shiny settings are on unless turned off, and on leaves them to the gam
   }
 });
 
+test('Smarter trainers changes decisions independently of team generation in both games', () => {
+  for (const game of ['colosseum', 'xd']) {
+    const env = settings => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', { game });
+    assert.equal(env({}).COLO_SMART_TRAINERS, undefined);
+    assert.equal(env({ smartTrainers: true }).COLO_SMART_TRAINERS, '1');
+    assert.equal(env({ smartTrainers: true }).COLO_DIFFICULTY, undefined);
+    const both = env({ smartTrainers: true, difficultySets: true });
+    assert.equal(both.COLO_SMART_TRAINERS, '1');
+    assert.equal(both.COLO_DIFFICULTY, '0:0:0:0:0:1');
+  }
+});
+
 test('shiny odds are the games\' own 1 in 8192 unless chosen, in both games', () => {
   const env = (settings, options) => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', options);
   const saved = process.env.COLO_SHINY_ODDS;
@@ -463,6 +475,12 @@ test('Battle lighting is on unless turned off, in Colosseum and XD', () => {
   delete process.env.COLO_BATTLE_LIGHT;
   try {
     assert.equal(port.normalizeSettings({}).battleLighting, true);
+    // the Pokémon that follows the player: off unless turned on, in both games
+    assert.equal(port.normalizeSettings({}).pokemonFollow, false);
+    assert.equal(env({}).COLO_FOLLOWER, undefined);
+    assert.equal(env({}, { game: 'xd' }).COLO_FOLLOWER, undefined);
+    assert.equal(env({ pokemonFollow: true }).COLO_FOLLOWER, '1');
+    assert.equal(env({ pokemonFollow: true }, { game: 'xd' }).COLO_FOLLOWER, '1');
     assert.equal(env({}).COLO_BATTLE_LIGHT, undefined, 'unset is on in the game');
     assert.equal(env({ battleLighting: false }).COLO_BATTLE_LIGHT, '0');
     assert.equal(env({ battleLighting: false }, { game: 'xd' }).COLO_BATTLE_LIGHT, '0');

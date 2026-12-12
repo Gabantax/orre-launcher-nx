@@ -554,6 +554,38 @@ const laterStats = (chosen, number) => (statsGeneration(chosen) ? load(statsGene
 
 const withoutFairy = types => types.includes('Fairy') ? (types.filter(type => type !== 'Fairy').length ? types.filter(type => type !== 'Fairy') : ['Normal']) : types;
 
+// Egg Moves follow the level-up learnset setting. A later species absent from that
+// generation uses its debut learnset file (Gen 6 includes Gen 5). Gen 4's family
+// tree also covers Gen 3, where we only walk through species present in Gen 3.
+function eggMoves(generation, moves, species = []) {
+  const playable = new Set(moves.map(move => move.number));
+  const families = new Map(), result = new Map();
+  function family(gen) {
+    if (!families.has(gen)) {
+      const learned = require(`./generations/gen${gen}-learnsets.json`).species;
+      const parent = new Map();
+      for (const [from, entry] of Object.entries(load(Math.max(4, gen)).species)) {
+        if (!learned[from]) continue;
+        for (const evolution of entry.evolutions || []) parent.set(evolution.into, Number(from));
+      }
+      families.set(gen, { learned, parent });
+    }
+    return families.get(gen);
+  }
+  function add(national, fallback) {
+    const { learned, parent } = family(family(generation).learned[national] ? generation : fallback);
+    const list = new Set();
+    for (let n = national, depth = 0; n && depth < 3; n = parent.get(n), depth++) {
+      for (const move of learned[n]?.egg || [])
+        if (move < FIRST_NEW_MOVE || playable.has(move)) list.add(colosseumMove(move));
+    }
+    if (list.size) result.set(national, [...list]);
+  }
+  for (let n = 1; n <= 386; n++) add(n, generation);
+  for (const each of species) add(baseNational(each.number), each.generation);
+  return result;
+}
+
 function build(tables, settings) {
   const chosen = normalize(settings), out = { rules: null, moves: [], abilities: [], species: [], ownSpecies: [], types: null,
     speciesChanges: [], mechanics: chosen.mechanics, notes: [],
@@ -716,5 +748,5 @@ function oneSpecies(tables, built, number, later = laterNames(built)) {
   return { id: speciesId(number), number, generation, spec };
 }
 
-module.exports = { gameName, laterNames, oneSpecies, baseNational, FIRST_FORM, FIRST_GEN7, SPECIES_OFFSET_7, numberOfSpecies, formFile, abilityNumber, generationOf, pokemonGenerations, withoutFairy, learnsetGeneration, speciesChanges, mechanicList, SAME_ABILITIES, colosseumAbility, COLOSSEUM_RULES, FIRST_NEW_MOVE, MOVE_OFFSET, SPECIES_OFFSET, FEATURES, MV, FLAGS, FAIRY_TYPE, available, load, loadFairy, normalize, build, moveCategories,
+module.exports = { eggMoves, gameName, laterNames, oneSpecies, baseNational, FIRST_FORM, FIRST_GEN7, SPECIES_OFFSET_7, numberOfSpecies, formFile, abilityNumber, generationOf, pokemonGenerations, withoutFairy, learnsetGeneration, speciesChanges, mechanicList, SAME_ABILITIES, colosseumAbility, COLOSSEUM_RULES, FIRST_NEW_MOVE, MOVE_OFFSET, SPECIES_OFFSET, FEATURES, MV, FLAGS, FAIRY_TYPE, available, load, loadFairy, normalize, build, moveCategories,
   newMoves, fairyMoves, fairyTypes, withFairyMoves, rowLevelUp, rules, speciesSpec, ownSpecies, evolutionOf, learnMoveTable, colosseumMove, speciesId, isGenerationSpecies, stageOf };

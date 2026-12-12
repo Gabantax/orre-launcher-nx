@@ -109,6 +109,7 @@ jobs:
             fi
           fi
   package:
+    name: package (${{ matrix.target }})
     needs: plan
     strategy:
       fail-fast: false
@@ -117,14 +118,26 @@ jobs:
           - os: ubuntu-latest
             target: linux
             args: --linux --x64
+            pr_args: --linux --x64
+            electron_cache: |
+              ~/.cache/electron
+              ~/.cache/electron-builder
           # Intel: GitHub's Apple Silicon runners ran out of capacity on Dec 8 2026 (the job was never picked up and was
           # cancelled, so Beta never published). The app is universal either way.
           - os: macos-15-intel
             target: mac
             args: --mac --universal
+            pr_args: --mac --x64 --dir
+            electron_cache: |
+              ~/Library/Caches/electron
+              ~/Library/Caches/electron-builder
           - os: windows-latest
             target: win
             args: --win --x64
+            pr_args: --win --x64 --config.compression=store
+            electron_cache: |
+              ~/AppData/Local/electron/Cache
+              ~/AppData/Local/electron-builder/Cache
     runs-on: ${{ matrix.os }}
     env:
       PREVIEW: ${{ needs.plan.outputs.preview }}
@@ -145,7 +158,25 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - name: Name Electron cache key
+        id: electron-cache
+        shell: bash
+        run: |
+          ver=$(node -p "const e=require('./node_modules/electron/package.json').version, b=require('./node_modules/electron-builder/package.json').version, t=require('./package.json').build?.toolsets?.appimage||''; [e,b,t].filter(Boolean).join('-')" | tr -d '\r')
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.electron_cache }}
+          key: electron-cache-v1-${{ matrix.os }}-${{ steps.electron-cache.outputs.ver }}
+      # Linux runs every POSIX and platform-independent test and Windows runs every Windows test; none of test/ are
+      # macOS-only, so macOS only runs the Mac and build-tools suites instead of burning ~85s on the slow Intel runner.
+      - name: Run full test suite
+        if: runner.os != 'macOS'
+        run: npm test
+      - name: Run macOS-relevant tests
+        if: runner.os == 'macOS'
+        run: node --test test/mac-*.test.js test/build-tools.test.js
       - name: Make this a preview build
         if: env.PREVIEW == 'true'
         shell: bash
@@ -211,7 +242,7 @@ jobs:
             printf 'WIN_CSC_LINK=%s\n' "$WINDOWS_CSC_LINK" >> "$GITHUB_ENV"
             printf 'WIN_CSC_KEY_PASSWORD=%s\n' "$WINDOWS_CSC_KEY_PASSWORD" >> "$GITHUB_ENV"
           fi
-      - run: npm run dist -- ${{ matrix.args }} $MAC_SIGN_ARGS --publish never
+      - run: npm run dist -- ${{ env.PREVIEW == 'true' && matrix.args || matrix.pr_args }} $MAC_SIGN_ARGS --publish never
         shell: bash
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -224,8 +255,9 @@ jobs:
           codesign -dvv "$app" 2>&1 | grep -q '^Authority=' \
             || { codesign -dvv "$app"; echo "::error::$app is only ad-hoc signed; installed launchers would reject it."; exit 1; }
       - uses: actions/upload-artifact@v4
+        if: env.PREVIEW == 'true'
         with:
-          name: launcher-${{ matrix.target }}${{ env.PREVIEW == 'true' && format('-{0}', env.SUFFIX) || '' }}
+          name: launcher-${{ matrix.target }}-${{ env.SUFFIX }}
           path: |
             dist/*.AppImage
             dist/*.dmg
@@ -251,6 +283,8 @@ jobs:
       reuse-passed: true
     permissions:
       contents: read
+      actions: write
+      pull-requests: read
   publish:
     needs: [plan, package, verify-game]
     # verify-game is skipped for pull request previews.

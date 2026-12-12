@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createActivityLog } = require('../src/activity-log');
-const { observeProcess, exitDescription, failureMessage, gameStopReason, codePageDecoder, spawnFailed, inspectProgram, spawnDetails,
+const { observeProcess, exitDescription, failureMessage, gameStopReason, vulkanDeviceLost, codePageDecoder, spawnFailed, inspectProgram, spawnDetails,
   spawnFailureMessage } = require('../src/process-output');
 
 function start(script, output, options = {}, stdio = ['ignore', 'pipe', 'pipe']) {
@@ -241,4 +241,14 @@ test('real spawn failures are recognised and explained; other errors are not', {
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('a game that lost its graphics device under Vulkan is told from other stops', () => {
+  // player reports 758a055d and c3bbc48b, and 8019c568's game, from before it said so in a FATAL line
+  assert.equal(vulkanDeviceLost(new Error('the graphics driver stopped and reset (Vulkan: the device was lost), often from a heavy load on the graphics card.')), true);
+  assert.equal(vulkanDeviceLost(Object.assign(new Error('Play Pokémon Colosseum exited with code 3.'),
+    { output: ['[sms_gx] Vulkan: vkQueueSubmit failed (-4): the device was lost', '[sms_gx] GL thread: the game has waited 5 s for it'] })), true);
+  assert.equal(vulkanDeviceLost(Object.assign(new Error('Play Pokémon Colosseum exited with code 3.'), { output: ['[sms_gx] Vulkan swapchain 1920x1080'] })), false);
+  assert.equal(vulkanDeviceLost(new Error('Vulkan: out of memory for a 16384 KiB ring block')), false);
+  assert.equal(vulkanDeviceLost(null), false);
 });

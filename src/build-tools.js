@@ -76,6 +76,31 @@ const TOOL_FILES = {
     path.join('env', 'lib', 'libSDL2-2.0.so.0'), path.join('env', 'zig', 'zig')]
 };
 
+// Where the Windows toolset's programs and their DLLs are, to find damaged ones (changedPrograms).
+const WINDOWS_PROGRAM_FOLDERS = ['usr/bin', 'mingw64/bin', 'mingw64/x86_64-w64-mingw32/bin',
+  `mingw64/lib/gcc/x86_64-w64-mingw32/${WINDOWS_GCC}`, 'llvm-mingw/bin'].map(folder => path.join('msys64', ...folder.split('/')));
+
+// The programs and DLLs in an installed Windows toolset that aren't what its archive, just unpacked to `fresh`, has:
+// changed on the disk since, missing, or unreadable. Null on other systems, where setup rewrites paths inside them.
+async function changedPrograms(installed, fresh, platform = process.platform) {
+  if (platform !== 'win32') return null;
+  const changed = [];
+  for (const folder of WINDOWS_PROGRAM_FOLDERS) {
+    let names;
+    try { names = fs.readdirSync(path.join(fresh, folder)); } catch (_) { continue; }
+    for (const name of names) {
+      if (!/\.(?:exe|dll)$/i.test(name)) continue;
+      const now = path.join(installed, folder, name), original = path.join(fresh, folder, name);
+      let same = false;
+      try {
+        same = fs.statSync(now).size === fs.statSync(original).size && await hashFile(now) === await hashFile(original);
+      } catch (_) { /* missing, or the disk can't read it */ }
+      if (!same) changed.push(path.join(folder, name));
+    }
+  }
+  return changed;
+}
+
 // The files an installation of this release's tools lacks, or null when
 // there is none (not set up yet, or an older toolset).
 function missingTools(userData, platform = process.platform) {
@@ -291,6 +316,54 @@ function sameToolException(previous, error) {
   return Boolean(said) && said === toolException(previous);
 }
 
+// Where GCC crashed, from a line it printed ("<file>:<line>:<col>"), or null.
+//   C:/Users/x/AppData/Roaming/colosseum-launcher/game.releases/64845ae-594f/host/card.c:477:5: internal compiler error: Segmentation fault
+function compilerCrashSite(line) {
+  return /^\s*(\S.*:\d+:\d+): internal compiler error\b/.exec(String(line))?.[1] || null;
+}
+
+// Every place the compiler crashed in a failed build: launch()'s crashSites, which has those of the whole build, and
+// the ones in its last lines.
+function compilerCrashSites(error) {
+  const lines = Array.isArray(error?.output) ? error.output : [];
+  return new Set([...(error?.crashSites || []), ...lines.map(compilerCrashSite).filter(Boolean)]);
+}
+
+// Whether the compiler crashed in both failed builds, at mostly the same places (with fewer jobs, a build can stop
+// before reaching all of them). A PC that isn't stable crashes it at other places each time; the same ones mean the
+// compiler itself is broken: a damaged file of its own, or a program that breaks it from the inside. (Player report
+// 8241827d, Dec 11: GCC crashed at the same 11 places in three tries, and was called an unstable PC.)
+function sameCompilerCrash(previous, error) {
+  const before = compilerCrashSites(previous), now = compilerCrashSites(error);
+  const shared = [...now].filter(site => before.has(site)).length;
+  return shared > 0 && shared * 2 >= Math.min(before.size, now.size);
+}
+
+// "card.c:477, gen4.c:534 and 9 more"
+function crashSiteNames(error) {
+  const names = [...new Set([...compilerCrashSites(error)].map(site => site.split(/[\\/]/).pop().replace(/:\d+$/, '')))];
+  return names.slice(0, 2).join(names.length > 2 ? ', ' : ' and ') + (names.length > 2 ? ` and ${names.length - 2} more` : '');
+}
+
+// The error to show for a compiler that crashes at the same places each time (sameCompilerCrash): `repaired` when it
+// still does after the launcher set the build tools up again, `failed` why that couldn't be done, `own` for a player's
+// own MSYS2 (COLO_MSYS2_ROOT), which the launcher leaves alone. `folder` holds the build tools.
+function compilerCrashError(error, { repaired = false, failed = '', own = false, folder = '' } = {}) {
+  const where = crashSiteNames(error);
+  const message = own
+    ? `The compiler crashed at the same places each time (${where}), so it is most likely damaged. It is in your own MSYS2 ` +
+      '(COLO_MSYS2_ROOT): install its GCC again, or remove COLO_MSYS2_ROOT to use the launcher\'s build tools, then try again.'
+    : repaired
+      ? `The compiler crashes at the same places (${where}) even after the launcher set it up again, so something on this ` +
+        'computer is breaking it. Antivirus or other security software usually causes this, or another program that loads ' +
+        `its own DLLs into every other one (overlays and screen recorders): allow ${folder || 'the build tools folder'} in your ` +
+        'antivirus, close such programs, restart the computer, and try again. If it still crashes, test the memory (such as ' +
+        'with MemTest86), turn off any overclock or XMP/EXPO memory profile, and update your motherboard\'s BIOS.'
+      : `The compiler crashed at the same places each time (${where}), so it is most likely damaged` +
+        (failed ? `, and the launcher could not set the build tools up again: ${failed}` : '. Set up the build tools again, then try again.');
+  return Object.assign(new Error(message), { buildHint: 'damaged-compiler', output: error?.output });
+}
+
 // The error to show for a build that kept failing at random steps, even with fewer jobs at once (fewerJobs).
 function unstableBuildError(errors, jobs) {
   const last = errors[errors.length - 1];
@@ -308,10 +381,14 @@ function unstableBuildError(errors, jobs) {
 // Runs compile(jobs) until it builds. Windows failing to start one of the build's programs (dllInitFailedError) runs
 // it again with two jobs, up to `dllRetries` times. A build that fails at random (another step each time, or a crash)
 // runs again with fewer jobs (fewerJobs), carrying on where it stopped, until it fails the same way twice (a real
-// error, thrown as it is) or there are no fewer jobs to try (unstableBuildError). `state` ({ jobs, failures }) carries
-// over to a second call, as when the build runs again without the compiler cache.
-async function buildSteadily(compile, state, { stopped = () => false, toolsMissing = () => false, log = () => {}, dllRetries = 2 } = {}) {
+// error, thrown as it is) or there are no fewer jobs to try (unstableBuildError). A compiler that crashes at the same
+// places twice is damaged: repairTools(error) sets the build tools up again, once, and the build starts over with them
+// (compilerCrashError when it crashes there again). `state` ({ jobs, failures }) carries over to a second call, as when
+// the build runs again without the compiler cache.
+async function buildSteadily(compile, state, { stopped = () => false, toolsMissing = () => false, log = () => {}, dllRetries = 2,
+  repairTools = null, folder = '' } = {}) {
   state.failures = state.failures || [];
+  state.fullJobs = state.fullJobs || state.jobs;
   for (let attempt = 1; ; attempt++) {
     const triedAt = Date.now();
     try { return await compile(state.jobs); }
@@ -324,6 +401,15 @@ async function buildSteadily(compile, state, { stopped = () => false, toolsMissi
         continue;
       }
       if (error?.buildHint) throw error;
+      if ([state.repairedAfter, ...state.failures].some(earlier => sameCompilerCrash(earlier, error))) {
+        if (!repairTools || state.repairedAfter) throw compilerCrashError(error, { repaired: Boolean(state.repairedAfter), folder });
+        log(`The compiler crashed at the same places again (${crashSiteNames(error)}). A computer that isn't stable crashes ` +
+          'at other places each time, so the compiler itself is most likely damaged. Setting the build tools up again…');
+        await repairTools(error);
+        Object.assign(state, { repairedAfter: error, failures: [], jobs: state.fullJobs });
+        attempt = 0;
+        continue;
+      }
       const previous = state.failures[state.failures.length - 1];
       if (previous && (failedTheSameWay(previous, error) || sameToolException(previous, error))) throw error;
       state.failures.push(error);
@@ -593,10 +679,15 @@ async function renameRetrying(from, to, { platform = process.platform, attempts 
 // What to do about the files tar couldn't write, from what it said about them
 // (bsdtar: "x msys64/<file>: Can't create '…': <reason>"), naming the folder
 // the tools go to.
-function unpackAdvice(problems, folder) {
+function unpackAdvice(problems, folder, platform = 'win32') {
   const said = problems.join('\n');
   const where = folder || 'the build tools folder';
   if (/no space/i.test(said) || DISK_FULL.test(said)) return `The drive holding ${where} is full: free up space on it, then try again.`;
+  if (platform !== 'win32') {
+    if (/denied|EPERM|EACCES|read-only/i.test(said))
+      return `The system blocked writing to ${where}: check that it is writable, then try again.`;
+    return `Try again, or move the launcher's folder to another drive.`;
+  }
   if (/denied|EPERM|EACCES|virus|unwanted software|used by another process|locked/i.test(said))
     return `Antivirus, or Windows Security's Controlled folder access, blocked writing them: allow ${where} there ` +
       '(or move the launcher to a folder such as C:\\Games), then try again.';
@@ -605,6 +696,13 @@ function unpackAdvice(problems, folder) {
       'move the launcher to a short folder such as C:\\Games, then try again.';
   return `Antivirus scanning or a long folder path can cause this: try again, or allow ${where} in your antivirus, ` +
     'or move the launcher to a short folder such as C:\\Games.';
+}
+
+function nativeTarPath(platform = process.platform, env = process.env) {
+  if (platform === 'win32') return path.join(env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+  if (platform === 'darwin') return '/usr/bin/tar';
+  if (platform === 'linux') return ['/usr/bin/tar', '/bin/tar'].find(file => fs.existsSync(file)) || null;
+  return null;
 }
 
 // Windows' tar.exe reads its arguments in the system's ANSI code page, so a
@@ -621,7 +719,7 @@ function nativeUnpackArgs(archive, staging, top, folder, paths = path) {
   return { args: ['-xvzf', inside(archive), '-C', inside(staging), top], cwd: folder };
 }
 
-function unpackNative(tarPath, args, progress, { stallMs = 5 * 60 * 1000, folder = '', cwd } = {}) {
+function unpackNative(tarPath, args, progress, { stallMs = 5 * 60 * 1000, folder = '', cwd, platform = 'win32' } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(tarPath, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     // recent: the last lines; problems: the first that say why a file failed
@@ -651,12 +749,14 @@ function unpackNative(tarPath, args, progress, { stallMs = 5 * 60 * 1000, folder
       clearTimeout(timer);
       const waited = stallMs >= 60000 ? `${Math.round(stallMs / 60000)} min` : `${Math.round(stallMs / 1000)} s`;
       if (stalled) return reject(new Error(`Unpacking the build tools stopped: tar named no new file for ${waited} ` +
-        `(after ${files.toLocaleString()} files). Antivirus scanning or a long folder path can cause this; try again, ` +
-        'or move the launcher to a short folder such as C:\\Games.' + (recent.length ? ` Last file: ${recent[recent.length - 1]}` : '')));
+        `(after ${files.toLocaleString()} files). ${platform === 'win32'
+          ? 'Antivirus scanning or a long folder path can cause this; try again, or move the launcher to a short folder such as C:\\Games.'
+          : 'Try again, or move the launcher\'s folder to another drive.'}` +
+        (recent.length ? ` Last file: ${recent[recent.length - 1]}` : '')));
       if (code !== 0 || signal) return reject(new Error(`Unpacking the build tools failed (tar ${signal || `exit code ${code}`}).` +
         (problems.length ? ` ${failed > problems.length ? `${failed.toLocaleString()} files failed, the first: ` : ''}` +
-          `${problems.join(' | ').replace(/\.$/, '')}. ${unpackAdvice(problems, folder)}`
-          : recent.length ? ` ${recent.slice(-5).join(' | ')}. ${unpackAdvice([], folder)}` : ` ${unpackAdvice([], folder)}`)));
+          `${problems.join(' | ').replace(/\.$/, '')}. ${unpackAdvice(problems, folder, platform)}`
+          : recent.length ? ` ${recent.slice(-5).join(' | ')}. ${unpackAdvice([], folder, platform)}` : ` ${unpackAdvice([], folder, platform)}`)));
       resolve(files);
     });
   });
@@ -708,8 +808,10 @@ async function unpackScript(archive, staging, keep, progress, { copyLinks = fals
   return entries;
 }
 
+// `compared`, for a toolset set up again: called with the installed programs that differ from the archive's
+// (changedPrograms), before the fresh ones take their place.
 async function prepare(userData, { platform = process.platform, run, progress = () => {},
-  forcePrivate = false, source = null, archiveFile = null } = {}) {
+  forcePrivate = false, source = null, archiveFile = null, compared = null } = {}) {
   if (!['linux', 'win32', 'darwin'].includes(platform)) throw new Error('This operating system is not supported.');
   if (platform === 'darwin' ? !['x64', 'arm64'].includes(process.arch) : process.arch !== 'x64')
     throw new Error('Setup tools require a supported 64-bit computer.');
@@ -736,20 +838,23 @@ async function prepare(userData, { platform = process.platform, run, progress = 
   try {
     progress(null, 'Unpacking build tools…');
     const top = platform === 'win32' ? 'msys64' : 'env';
-    const nativeTar = platform === 'win32'
-      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : null;
-    const links = platform !== 'win32' || hardLinksWork(staging);
+    const nativeTar = nativeTarPath(platform);
+    const links = hardLinksWork(staging);
     if (!links) progress(null, `The drive holding ${parent} can't make hard links (it is likely exFAT or FAT32, ` +
       'as SD cards and USB drives often are), so the build tools unpack more slowly, with copies in place of links…');
     if (links && nativeTar && fs.existsSync(nativeTar) && commandWorks(nativeTar, ['--version'])) {
-      // Windows includes bsdtar; its native extraction avoids slow per-file JS filesystem work.
+      // System tar (bsdtar on Windows and macOS, GNU tar on Linux) avoids slow per-file JS filesystem work.
       const { args, cwd } = nativeUnpackArgs(archive, staging, top, parent);
-      await unpackNative(nativeTar, args, progress, { folder: parent, cwd });
+      await unpackNative(nativeTar, args, progress, { folder: parent, cwd, platform });
     } else {
       await unpackScript(archive, staging, entry => entry === top || entry.startsWith(`${top}/`) ||
         entry === 'THIRD-PARTY-NOTICES.md' || entry.startsWith('package-sources/'), progress, { copyLinks: !links });
     }
     if (!fs.existsSync(path.join(staging, top))) throw new Error('Build tool archive is incomplete.');
+    if (compared && fs.existsSync(root)) {
+      progress(null, 'Checking the installed build tools for damage…');
+      compared(await changedPrograms(root, staging, platform));
+    }
     if (fs.existsSync(root)) { await renameRetrying(root, previous); keptPrevious = true; }
     await renameRetrying(staging, root);
     replaced = true;
@@ -828,5 +933,6 @@ async function pruneToolsets(userData, keep = [], { platform = process.platform,
 
 module.exports = { TOOLSET, toolsetFor, platformId, rootFor, legacyRootFor, privateReady, missingTools, deletedToolsError, blockedToolError,
   outOfSpace, forkFailed, outOfSpaceError, forkFailedError, dllInitFailed, dllInitFailedError, hintedError,
-  failedStep, buildCrashed, fewerJobs, failedTheSameWay, errorSummary, toolException, sameToolException, unstableBuildError, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
-  fetchVerified, hashFile, assetFor, prepare, pruneToolsets, unpackNative, nativeUnpackArgs, renameRetrying, hardLinksWork, unpackScript };
+  failedStep, buildCrashed, fewerJobs, failedTheSameWay, errorSummary, toolException, sameToolException, unstableBuildError,
+  compilerCrashSite, compilerCrashSites, sameCompilerCrash, compilerCrashError, changedPrograms, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
+  fetchVerified, hashFile, assetFor, prepare, pruneToolsets, nativeTarPath, unpackNative, nativeUnpackArgs, renameRetrying, hardLinksWork, unpackScript };

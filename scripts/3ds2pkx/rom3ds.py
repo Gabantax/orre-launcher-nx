@@ -121,6 +121,23 @@ def parse_mini(data):
     return data[:2].decode('ascii'), [data[offs[i]:offs[i + 1]] for i in range(cnt)]
 
 
+def read_shiny_constants(data):
+    """A Pokémon's shiny colours that aren't in its shiny textures (the second file of a model's last entry), as
+    (material's name, which of its constant colours, what's added to it: red, green, blue, alpha). It holds how many
+    there are (a byte), then each: the name (ending in a 0), the number (a byte) and, from the next multiple of 4, four
+    floats. Most have none."""
+    out, data = [], bytes(data or b'')
+    at = 1
+    for _ in range(data[0] if data else 0):
+        end = data.find(b'\0', at)
+        floats = (end + 2 + 3) & ~3
+        if end < 0 or floats + 16 > len(data):
+            break   # (not such a list after all)
+        out.append((data[at:end].decode('ascii', 'replace'), data[end + 1], struct.unpack_from('<4f', data, floats)))
+        at = floats + 16
+    return out
+
+
 def merge_ranges(ranges):
     """(first, end) byte ranges, sorted, with those that overlap or touch made one."""
     out = []
@@ -381,6 +398,8 @@ class Rom3DS:
                 merged = [a if a else b for a, b in zip(battle_pc[1], fb_battle[1])]
                 battle_pc = (battle_pc[0], merged)
         meta_pc = parse_mini(g.get_entry(1 + slot * 9 + 8))
+        # (its shiny's colours go with the model they colour: another form's, where this one has none of its own)
+        look_pc = meta_pc if asset_slot == slot else parse_mini(g.get_entry(base + 8))
         return {
             'slot': slot,
             'asset_slot': asset_slot,
@@ -389,4 +408,5 @@ class Rom3DS:
             'shiny_tex_pc': shiny_pc[1] if shiny_pc else [],
             'battle_motions': battle_pc[1] if battle_pc else [],
             'meta': meta_pc[1] if meta_pc else [],
+            'shiny_constants': read_shiny_constants(look_pc[1][1] if look_pc and len(look_pc[1]) > 1 else b''),
         }

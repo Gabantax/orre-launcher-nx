@@ -48,6 +48,7 @@ const READERS = {
   fsrMode: (name) => (['native', 'quality', 'balanced', 'performance', 'ultraperformance'].includes(lower(name)) ? lower(name) : undefined),
   textures: onOff,
   shaderWarmup: onOff,
+  pokemonFollow: onOff,
   volumeMaster: (name) => number(name, 0, 100),
   volumeMusic: (name) => number(name, 0, 100),
   volumeEffects: (name) => number(name, 0, 100)

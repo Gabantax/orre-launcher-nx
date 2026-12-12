@@ -770,3 +770,140 @@ test('the same exception from the same line of one of the build\'s scripts is a 
   assert.deepEqual(tried, [21, 6]);
   assert.equal(steps.buildHint, undefined);
 });
+
+// Player report 8241827d (Dec 11): GCC crashed at the same places in each of three tries. `sites` are "<file>:<line>:<col>".
+const gccCrash = (sites, folder = '~/AppData/Roaming/colosseum-launcher/game.releases/64845ae-594f') => {
+  const output = sites.flatMap(site => [`${folder}/${site.split(':')[0]}: In function 'x':`,
+    `${folder}/${site}: internal compiler error: Segmentation fault`, '   10 |     int effect = 0;', '      |     ^~~',
+    'Please submit a full bug report, with preprocessed source (by using -freport-bug).']);
+  return Object.assign(new Error(`Build Pokémon Colosseum exited with code 1: ${folder}/${sites.at(-1)}: internal compiler error: Segmentation fault. See the activity log.`), { output });
+};
+const DAMAGED = [
+  ['ext/stb/stb_truetype.h:1162:4', 'host/battlespeed.c:152:5', 'host/card.c:477:5', 'host/formids.c:66:9', 'host/gameplay.c:76:17', 'host/coop.c:137:13',
+    'host/cheathooks.c:177:5', 'host/gen4.c:534:1', 'host/gba_virtual.c:106:12', 'host/hdmodels.c:270:9', 'host/audio.c:69:5', 'host/crash.c:253:13'],
+  ['ext/stb/stb_truetype.h:1162:4', 'host/battlespeed.c:152:5', 'host/formids.c:66:9', 'host/gameplay.c:76:17', 'host/coop.c:137:13', 'host/cheathooks.c:177:5',
+    'host/card.c:477:5', 'host/gen4.c:534:1', 'host/gba_virtual.c:106:12', 'host/audio.c:69:5', 'host/crash.c:253:13']];
+// Player report a2e47f62: other places in GCC's own headers each time, as on a PC that isn't stable.
+const UNSTABLE = [['avx10_2minmaxintrin.h:35:58', 'avx512fintrin.h:15180:29'],
+  ['avx512fp16vlintrin.h:129:1', 'avx512fp16intrin.h:5524:1', 'avx512dqintrin.h:1167:1'], ['avx512fp16vlintrin.h:2345:1']];
+
+test('a compiler that crashes at the same places each time is damaged; at other places, the PC is unstable', () => {
+  assert.equal(tools.compilerCrashSite('C:/x/host/card.c:477:5: internal compiler error: Segmentation fault'), 'C:/x/host/card.c:477:5');
+  assert.equal(tools.compilerCrashSite("host/gx_fifo.cpp:12:3: error: expected ';' before '}' token"), null);
+  const [first, second] = DAMAGED.map(sites => gccCrash(sites));
+  assert.equal(tools.compilerCrashSites(first).size, 12);
+  assert.equal(tools.sameCompilerCrash(first, second), true);
+  // A try with fewer jobs that stopped at the first of them.
+  assert.equal(tools.sameCompilerCrash(first, gccCrash(['host/card.c:477:5'])), true);
+  // The places the launcher kept as the build ran, when its last lines don't have them.
+  assert.equal(tools.sameCompilerCrash(Object.assign(new Error('x'), { crashSites: ['a/card.c:477:5'], output: [] }), Object.assign(new Error('x'), { crashSites: ['a/card.c:477:5'] })), true);
+
+  const [a, b, c] = UNSTABLE.map(sites => gccCrash(sites, 'C:/x/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include'));
+  assert.equal(tools.sameCompilerCrash(a, b), false);
+  assert.equal(tools.sameCompilerCrash(b, c), false);
+  // One place in common of many is chance.
+  assert.equal(tools.sameCompilerCrash(gccCrash(['a.h:1:1', 'b.h:2:2', 'c.h:3:3']), gccCrash(['a.h:1:1', 'd.h:2:2', 'e.h:3:3'])), false);
+  assert.equal(tools.sameCompilerCrash(undefined, first), false);
+  const plain = Object.assign(new Error('x'), { output: ['FAILED: [code=1] a.o'] });
+  assert.equal(tools.sameCompilerCrash(plain, plain), false);
+
+  const again = tools.compilerCrashError(first, { repaired: true, folder: 'C:\\x\\build-tools' });
+  assert.equal(again.buildHint, 'damaged-compiler');
+  assert.match(again.message, /^The compiler crashes at the same places \(stb_truetype\.h:1162, battlespeed\.c:152 and 10 more\) even after the launcher set it up again/);
+  assert.match(again.message, /Antivirus .+ allow C:\\x\\build-tools in your antivirus.+MemTest86.+BIOS\.$/);
+  assert.match(tools.compilerCrashError(first, { failed: 'Download timed out.' }).message, /most likely damaged, and the launcher could not set the build tools up again: Download timed out\.$/);
+  assert.match(tools.compilerCrashError(first, { own: true }).message, /COLO_MSYS2_ROOT/);
+  assert.equal(tools.hintedError(again, { dataFolder: 'C:\\x', platform: 'win32' }), null);
+});
+
+test('buildSteadily sets damaged build tools up again once, and keeps the unstable-PC advice for crashes at other places', async () => {
+  const run = async (outcomes, options = {}, state = { jobs: 21 }) => {
+    const tried = [], said = [], repairs = [];
+    const compile = async jobs => { tried.push(jobs); const next = outcomes.shift(); if (next instanceof Error) throw next; return next; };
+    const result = await tools.buildSteadily(compile, state, { log: line => said.push(line),
+      repairTools: async error => { repairs.push(error); }, ...options }).catch(error => ({ error }));
+    return { result, error: result.error, tried, said, repairs, state };
+  };
+  const damaged = index => gccCrash(DAMAGED[index]);
+
+  // Twice at the same places: repaired, then built again with all its jobs.
+  let r = await run([damaged(0), damaged(1), 'built']);
+  assert.equal(r.result, 'built');
+  assert.deepEqual(r.tried, [21, 6, 21]);
+  assert.equal(r.repairs.length, 1);
+  assert.match(r.said[1], /^The compiler crashed at the same places again \(stb_truetype\.h:1162, battlespeed\.c:152 and 9 more\)\..+Setting the build tools up again…$/);
+  assert.equal(tools.builtUnsteadily(r.state), false);
+
+  // Still the same after that: no more tries, and no second download, as in the try without the compiler cache.
+  r = await run([damaged(0), damaged(1), damaged(0)], { folder: '/tools' });
+  assert.deepEqual(r.tried, [21, 6, 21]);
+  assert.equal(r.repairs.length, 1);
+  assert.equal(r.error.buildHint, 'damaged-compiler');
+  assert.match(r.error.message, /even after the launcher set it up again.+allow \/tools in your antivirus/);
+
+  // The repair couldn't be done: what it says is the error.
+  r = await run([damaged(0), damaged(1)], { repairTools: async () => { throw Object.assign(new Error('no connection'), { buildHint: 'damaged-compiler' }); } });
+  assert.equal(r.error.message, 'no connection');
+
+  // Other places each time: the PC is unstable, as before.
+  r = await run(UNSTABLE.map(sites => gccCrash(sites)));
+  assert.deepEqual(r.tried, [21, 6, 2]);
+  assert.equal(r.repairs.length, 0);
+  assert.equal(r.error.buildHint, 'unstable-pc');
+
+  // Repaired, then unstable all the same.
+  r = await run([damaged(0), damaged(1), ...UNSTABLE.map(sites => gccCrash(sites))]);
+  assert.deepEqual(r.tried, [21, 6, 21, 6, 2]);
+  assert.equal(r.error.buildHint, 'unstable-pc');
+
+  // A build that only ever has 2 jobs: its second run (without the compiler cache) finds it.
+  const state = { jobs: 2 };
+  r = await run([damaged(0)], {}, state);
+  assert.equal(r.error.buildHint, undefined);
+  r = await run([damaged(0), 'built'], {}, state);
+  assert.equal(r.result, 'built');
+  assert.equal(r.repairs.length, 1);
+});
+
+test('setting Windows tools up again names the programs that had changed on the disk', x64Tools, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-damaged-tools-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const installed = path.join(dir, 'installed'), fresh = path.join(dir, 'fresh');
+  const gcc = path.join('msys64', 'mingw64', 'lib', 'gcc', 'x86_64-w64-mingw32', '16.2.0'), bin = path.join('msys64', 'mingw64', 'bin');
+  for (const root of [installed, fresh]) for (const [folder, name] of [[gcc, 'cc1.exe'], [gcc, 'cc1plus.exe'], [bin, 'libgmp-10.dll'], [bin, 'ld.exe'], [bin, 'activate']]) {
+    fs.mkdirSync(path.join(root, folder), { recursive: true });
+    fs.writeFileSync(path.join(root, folder, name), `good ${name}`);
+  }
+  // a DLL the launcher placed beside the compiler (windows-dlls.js) isn't damage
+  fs.writeFileSync(path.join(installed, gcc, 'libgmp-10.dll'), 'good libgmp-10.dll');
+  assert.deepEqual(await tools.changedPrograms(installed, fresh, 'win32'), []);
+  fs.writeFileSync(path.join(installed, gcc, 'cc1.exe'), 'bad! cc1.exe');       // the same size
+  fs.writeFileSync(path.join(installed, bin, 'activate'), 'changed, but no program');
+  fs.rmSync(path.join(installed, bin, 'ld.exe'));
+  assert.deepEqual(await tools.changedPrograms(installed, fresh, 'win32'), [path.join(bin, 'ld.exe'), path.join(gcc, 'cc1.exe')]);
+  assert.equal(await tools.changedPrograms(installed, fresh, 'linux'), null);
+
+  // prepare: compared before the fresh tools take the installed ones' place.
+  const root = installedTools(dir, 'linux'), source = path.join(dir, 'source'), archive = path.join(dir, 'tools.tar.gz');
+  fs.mkdirSync(path.join(source, 'env'), { recursive: true });
+  await tar.c({ gzip: true, file: archive, cwd: source }, ['env']);
+  const compared = [];
+  await assert.rejects(tools.prepare(dir, { platform: 'linux', forcePrivate: true, archiveFile: archive,
+    source: { name: 'tools.tar.gz', sha256: await tools.hashFile(archive) }, compared: files => compared.push(files), run: async () => { throw new Error('stop here'); } }), /stop here/);
+  assert.deepEqual(compared, [null]);
+  assert.equal(fs.existsSync(path.join(root, 'env', 'bin', 'git')), true);
+});
+
+test('system tar is chosen on Windows, macOS, and Linux, with system-appropriate error advice', posixOnly, async t => {
+  assert.equal(tools.nativeTarPath('darwin'), '/usr/bin/tar');
+  assert.equal(tools.nativeTarPath('win32', { SystemRoot: 'C:\\Windows' }), path.join('C:\\Windows', 'System32', 'tar.exe'));
+  if (process.platform === 'linux') assert.ok(['/usr/bin/tar', '/bin/tar'].includes(tools.nativeTarPath('linux')));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-posix-tar-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fake = path.join(dir, 'tar');
+  fs.writeFileSync(fake, '#!/bin/sh\necho "tar: env/bin/git: Permission denied" >&2\nexit 2\n', { mode: 0o755 });
+  await assert.rejects(tools.unpackNative(fake, [], () => {}, { folder: '/opt/orre/build-tools', platform: 'darwin' }),
+    error => /The system blocked writing to \/opt\/orre\/build-tools: check that it is writable/.test(error.message) &&
+      !/Windows|Antivirus|C:\\Games/.test(error.message));
+});

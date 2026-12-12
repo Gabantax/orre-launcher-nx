@@ -122,15 +122,16 @@ test('too large tries a smaller upload, and rate limits wait and try again', asy
     return { ok: status === 200, status, json: async () => ({ retry_after: 0.01 }) };
   };
   const waits = [];
-  const log = noisyLog(16 * MiB); // about 10 MB gzipped: over the first budget
-  await logReport.send({ fetch, url: 'https://discord.test/hook', report, log, wait: async ms => waits.push(ms) });
+  const budgets = [256 * 1024, 64 * 1024, 16 * 1024];
+  const log = noisyLog(512 * 1024); // over the first budget once gzipped
+  await logReport.send({ fetch, url: 'https://discord.test/hook', report, log, budgets, wait: async ms => waits.push(ms) });
   assert.equal(sizes.length, 3);
-  assert.ok(sizes[0] <= logReport.BUDGETS[0] + 64 * 1024 && sizes[1] <= logReport.BUDGETS[1] + 64 * 1024);
+  assert.ok(sizes[0] <= budgets[0] + 64 * 1024 && sizes[1] <= budgets[1] + 64 * 1024);
   assert.ok(sizes[1] < sizes[0]);
   assert.deepEqual(waits, [10]);
 
   answer = [413, 413, 413];
-  await assert.rejects(logReport.send({ fetch, url: 'https://discord.test/hook', report, log }), /too large/);
+  await assert.rejects(logReport.send({ fetch, url: 'https://discord.test/hook', report, log: 'x', budgets }), /too large/);
   answer = [502];
   await assert.rejects(logReport.send({ fetch, url: 'https://discord.test/hook', report, log: 'x' }), /isn't working right now \(the server answered 502\)/);
   // the server's own limit asks for a minute: no waiting, the player is told

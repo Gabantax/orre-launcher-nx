@@ -1,20 +1,54 @@
 {
   "beta": {
     "launcher": [
-      "When the launcher can't find your game disc file, it says which file it looked for and where to choose it again: Settings → Manage game → Your disc file. A file the launcher can't use no longer offers to send logs, as choosing the right file fixes it.",
-      "Fixed builds that failed the same way every time being blamed on an unstable PC (BIOS, overclock or memory): the launcher now shows the build's own error and notes it in the activity log each time it tries again, removes damaged files from its compiler cache before building, and tries once more without the cache when the game's build scripts keep failing with the same error.",
-      "3DS Pokémon assets: when Pokémon can't be made because part of your 3DS ROM file is damaged, as when it wasn't decrypted or copied completely, the launcher says so and asks you to decrypt it again, instead of asking you to report it.",
-      "Fixed the dots on the Randomizer tab's dice icon in Settings, which showed as empty rings."
+      "First-time setup unpacks the build tools much faster on Mac and Linux.",
+      "In Difficulty, you can turn on Smarter trainers in Colosseum and XD with or without Competitive movesets.",
+      "Fixed a crash when loading a save with some custom characters imported through Customize.",
+      "Pokédex: Walking and Running, in the Motion list, show any Pokémon walking and running, whether its model is the GameCube's, Battle Revolution's or the 3DS games'. With your 3DS ROM chosen it moves as it does in the 3DS games."
     ],
     "game": [
-      "When the game stops responding on Windows, even on the health and safety screen as it starts, the activity log now notes where it stopped after 3 seconds, before Windows offers to close it, so a bug report sent with Send logs shows what froze it even if you close the game straight away.",
-      "Fixed double battles where U-turn, Volt Switch or Parting Shot knocked out a foe and the Pokémon coming in had Intimidate: the fainted foe stayed on the field, the next Pokémon appeared in the middle, and the game crashed after the party screen, in both Colosseum and XD.",
-      "Fixed XD crashing when the Gateon Port navigator offers his Eevee evolution items, if a Pokémon's ability has no description; the box is left blank instead.",
-      "Fixed the game window going Not Responding, and Windows offering to close it, while the game waited a long time for the graphics driver; the window now keeps answering and the game carries on once the driver is done.",
-      "Fixed the game stopping with \"Vulkan: out of memory for a 16384 KiB ring block\" when the PC was short of memory: it now waits and tries smaller pieces, and if it still has to stop it says what to do."
+      "Fixed Smarter trainers wasting Helping Hand on moves like Trick Room and sending attacks such as Scald into Water Absorb when they had another option.",
+      "In both games, Smarter trainers coordinate knockouts, weather and Skill Swap, protect their partners, avoid repeating hazards, Fake Out or Protect, and check which team benefits from Trick Room.",
+      "Fixed a crash when riding between towns in Colosseum with a large imported character.",
+      "In Colosseum and XD, choose MOVES in your party to compare level-up moves with your Pokémon’s stats and current moves, then teach one for free.",
+      "At Mt. Battle’s Pokémon Center, the Move Relearner in Colosseum and the Move Teacher in XD can now teach Egg Moves for 100 Poké Coupons each.",
+      "Pokémon follow you: a Pokémon from your party walks behind you in Colosseum and XD, as in HeartGold and SoulSilver, and nothing bumps into it. It follows your first Pokémon by default, or you can pick any Pokémon in your party with FOLLOW in the Party menu. Every Pokémon has a walk and a run of its own, taken from the 3DS games when you've chosen your 3DS ROM. Optional: turn it on under Settings → Gameplay, or in the game's own Settings."
     ]
   },
   "releases": [
+    {
+      "version": "0.7.1",
+      "date": "2026-12-11",
+      "title": "Crash, battle, Vulkan and 3DS model fixes",
+      "hotfixFor": "0.7.0",
+      "launcher": [
+        "3DS Pokémon models: shiny Pokémon have their own flames and glows, such as shiny Ponyta's blue fire, and Snivy, Pidove and others no longer vanish from the Strategy Memo or look tiny in it. The launcher offers to make the models again.",
+        "When the graphics driver stops and resets under Vulkan (\"the device was lost\"), the error and Send logs now have a Use OpenGL and play again button, which changes the renderer for you.",
+        "Fixed long notes in What's new being cut off in the middle of a sentence.",
+        "When the launcher can't find your game disc file, it says which file it looked for and where to choose it again: Settings → Manage game → Your disc file. A file the launcher can't use no longer offers to send logs, as choosing the right file fixes it.",
+        "Fixed builds that failed the same way every time being blamed on an unstable PC (BIOS, overclock or memory): the launcher now shows the build's own error and notes it in the activity log each time it tries again, removes damaged files from its compiler cache before building, and tries once more without the cache when the game's build scripts keep failing with the same error.",
+        "When the compiler crashes at the same places every time it builds the game, the launcher no longer blames an unstable PC: its build tools are damaged, so it downloads and sets them up again, then builds once more.",
+        "3DS Pokémon assets: when Pokémon can't be made because part of your 3DS ROM file is damaged, as when it wasn't decrypted or copied completely, the launcher says so and asks you to decrypt it again, instead of asking you to report it.",
+        "Fixed the dots on the Randomizer tab's dice icon in Settings, which showed as empty rings."
+      ],
+      "game": {
+        "version": "2026.12.11.1",
+        "commit": "efbf022113e55771974c1693666177b001b600e9",
+        "changes": [
+          "The Vulkan renderer does far less work in fields and battles, which should help most on Intel graphics; if the graphics driver still resets, the log now says more about why.",
+          "Fixed Colosseum crashing when you opened a Fairy-type Pokémon in the Strategy Memo.",
+          "Fixed Alolan Grimer showing white in Colosseum's Strategy Memo, PC and summary.",
+          "Fixed later generations' moves with changing power, such as Heat Crash, Heavy Slam and Gyro Ball, doing almost no damage under Gen 3 rules, in both Colosseum and XD.",
+          "Fixed double battles where U-turn, Volt Switch or Parting Shot knocked out a foe and the Pokémon coming in had Intimidate: the fainted foe stayed on the field, the next Pokémon appeared in the middle, and the game crashed after the party screen, in both Colosseum and XD.",
+          "Fixed XD crashing after you chose a Pokémon to send out, when Emergency Exit, Wimp Out or an Eject Button was set off by a move with its own camera, such as Earthquake or Surf.",
+          "Fixed XD crashing when the Gateon Port navigator offers his Eevee evolution items, if a Pokémon's ability has no description; the box is left blank instead.",
+          "Fixed Contrary stat changes playing the opposite stat animation (such as a stat-down animation when a move like Bubble raised a Contrary Pokémon's Speed) and showing the wrong \"won't go higher\" or \"won't go lower\" message at the cap, in both Colosseum and XD.",
+          "Fixed the game window going Not Responding, and Windows offering to close it, while the game waited a long time for the graphics driver; the window now keeps answering and the game carries on once the driver is done.",
+          "Fixed the game stopping with \"Vulkan: out of memory for a 16384 KiB ring block\" when the PC was short of memory: it now waits and tries smaller pieces, and if it still has to stop it says what to do.",
+          "When the game stops responding on Windows, even on the health and safety screen as it starts, the activity log now notes where it stopped after 3 seconds, before Windows offers to close it, so a bug report sent with Send logs shows what froze it even if you close the game straight away."
+        ]
+      }
+    },
     {
       "version": "0.7.0",
       "date": "2026-12-09",

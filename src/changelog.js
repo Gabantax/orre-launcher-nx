@@ -15,8 +15,10 @@ const FILE = 'changelog.json';
 const PAGE_URL = `https://github.com/${REPOSITORY}/blob/${BRANCH}/${FILE}`;
 const VERSION = /^\d+\.\d+\.\d+$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_TEXT = 400;
-const MAX_ITEMS = 60;
+// The published file is downloaded, so a broken one can't fill the page: far more than notes need (test/changelog.test.js
+// checks that changelog.json's all fit).
+const MAX_TEXT = 2000;
+const MAX_ITEMS = 200;
 
 function url(env = process.env) {
   return env.COLO_CHANGELOG_URL || `https://raw.githubusercontent.com/${REPOSITORY}/${BRANCH}/${FILE}`;
@@ -34,10 +36,15 @@ function compareVersions(a, b) {
   return 0;
 }
 
+// A line too long even so ends at a word, with "…" to say there was more.
+function clip(text) {
+  return text.length <= MAX_TEXT ? text : `${text.slice(0, MAX_TEXT - 1).replace(/\s+\S*$/, '')}…`;
+}
+
 function changes(list) {
   return (Array.isArray(list) ? list : [])
     .filter(item => typeof item === 'string' && item.trim())
-    .slice(0, MAX_ITEMS).map(item => item.trim().slice(0, MAX_TEXT));
+    .slice(0, MAX_ITEMS).map(item => clip(item.trim()));
 }
 
 function normalizeRelease(entry) {

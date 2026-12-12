@@ -18,6 +18,10 @@ const FILTERS = [
 // Clips this short are held poses the game blends into, not motions to watch (for a model whose header lists none).
 const SHORTEST_MOTION = 20;
 // What each kind of battle motion (hsd-model.js readHeader) is called here.
+// The Pokémon's walk and run (src/walks.js), which its model has no motions for: chosen as its battle motions are, after
+// its idle, and stays chosen from one Pokémon to the next
+const WALKS = { walk: 'Walking', run: 'Running' };
+let going = null;
 const MOTION_LABEL = { idle: 'Idle', physical: 'Physical move', special: 'Special move', hit: 'Hit', faint: 'Faint', extra: 'Extra' };
 
 let species = null, packProblems = [], canMakePacks = false, loading = null, visible = false, filter = 'all', selected = null, form = null, viewer = null;
@@ -322,6 +326,7 @@ function motionsOf(model) {
 let motions = [];
 function renderMotions(model, chosen) {
   motions = motionsOf(model);
+  if (motions.length && form !== 'doll') motions.splice(1, 0, ...Object.entries(WALKS).map(([index, label]) => ({ index, kind: index, label })));
   $('pokedex-motion-field').hidden = motions.length < 2;
   $('pokedex-motion').replaceChildren(...motions.map(motion => new Option(motion.label, motion.index)));
   $('pokedex-motion').value = chosen;
@@ -362,6 +367,7 @@ async function showModel(entry) {
     viewer.setModel(model, clip, { blink, shiny: model.shinyFilter ? model.shiny : null });
     viewer.setClip(clip, { blinks: blinksIn(motion) });
     showPlayback(clip);
+    if (going && motions.some(each => each.index === going)) playMotion(going).catch(() => { /* it stands */ });
     setStatus(model.shinyFilter && !model.shiny ? `${entry.name} looks the same when shiny.` : '');
     requestAnimationFrame(() => requestAnimationFrame(() => $('pokedex-stage').classList.add('ready')));
   } catch (error) {
@@ -469,17 +475,23 @@ $('pokedex-form').addEventListener('change', event => {
   showLook();
 });
 $('pokedex-motion').addEventListener('change', async event => {
-  const mine = ++request;
-  try {
-    const index = Number(event.target.value), clip = await window.colo.pokedexClip(selected.key, form, index);
-    if (mine === request && viewer) {
-      viewer.setClip(clip, { blinks: blinksIn(index) });
-      showPlayback(clip);
-    }
-  } catch (error) {
-    if (mine === request) setStatus(message(error), { retry: true });
-  }
+  const index = WALKS[event.target.value] ? event.target.value : Number(event.target.value);
+  going = WALKS[index] ? index : null;
+  try { await playMotion(index); }
+  catch (error) { setStatus(message(error), { retry: true }); }
 });
+async function playMotion(index) {
+  const mine = ++request, walks = Boolean(WALKS[index]);
+  try {
+    const clip = walks ? await window.colo.pokedexWalk(selected.key, form, index) : await window.colo.pokedexClip(selected.key, form, index);
+    if (mine !== request || !viewer) return;
+    $('pokedex-motion').value = String(index);
+    viewer.setClip(clip, { blinks: blinksIn(index), walks });
+    showPlayback(clip);
+  } catch (error) {
+    if (mine === request) throw error;
+  }
+}
 $('pokedex-open-packs').addEventListener('click', () => window.colo.openPokemonPacks().catch(error => setStatus(message(error))));
 // The chosen Pokémon as a pack of the player's own: made in the packs folder (which opens), then shown in the list.
 $('pokedex-make-pack').addEventListener('click', async () => {

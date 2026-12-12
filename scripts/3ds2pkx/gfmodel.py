@@ -521,6 +521,249 @@ def _parse_mesh(data, start, length):
     }
 
 
+def _parse_mesh_points(data, start):
+    """Lightweight mesh parser for walks.py: returns per-submesh lazy vertex decoders without decoding normals/UVs/colors."""
+    pos = start + 16
+    submesh_cnt = struct.unpack_from('<I', data, pos + 0x68)[0]
+    cmd_desc_pos = pos + 0x80
+    total_descs = struct.unpack_from('<I', data, cmd_desc_pos + 8)[0]
+    cmd_buffers = []
+    cur = cmd_desc_pos
+    for _ in range(total_descs):
+        clen = struct.unpack_from('<I', data, cur)[0]
+        cur += 16
+        cmd_buffers.append((cur, clen))
+        cur += clen
+
+    sub_hdr_pos = cur
+    submeshes = []
+    for _ in range(submesh_cnt):
+        slen = struct.unpack_from('<I', data, sub_hdr_pos + 4)[0]
+        p = sub_hdr_pos + 8 + slen
+        node_cnt = data[p]
+        node_list = list(data[p + 1:p + 1 + node_cnt])
+        p += 32
+        vtx_cnt, idx_cnt, vtx_len, idx_len = struct.unpack_from('<4I', data, p)
+        sub_hdr_pos = p + 16
+        submeshes.append((node_list, vtx_cnt, idx_cnt, vtx_len, idx_len))
+
+    data_pos = sub_hdr_pos
+    out = []
+    for si, (node_list, vtx_cnt, idx_cnt, vtx_len, idx_len) in enumerate(submeshes):
+        en_off, en_len = cmd_buffers[si * 3]
+        ix_off, ix_len = cmd_buffers[si * 3 + 2]
+
+        fmt_lo = fmt_hi = cfg1 = cfg2 = 0
+        perm_lo, perm_hi = 0x76543210, 0x0000BA98
+        fixed_idx = -1
+        fixed_words = []
+        fixed_attrs_raw = {}
+
+        for reg, val, _mask in _read_pica_commands(data, en_off, en_len // 4):
+            if reg == PICA_GPUREG_ATTRIBBUFFERS_FORMAT_LOW:
+                fmt_lo = val
+            elif reg == PICA_GPUREG_ATTRIBBUFFERS_FORMAT_HIGH:
+                fmt_hi = val
+            elif reg == PICA_GPUREG_ATTRIBBUFFER0_CONFIG1:
+                cfg1 = val
+            elif reg == PICA_GPUREG_ATTRIBBUFFER0_CONFIG2:
+                cfg2 = val
+            elif reg == PICA_GPUREG_VSH_ATTR_PERM_LOW:
+                perm_lo = val
+            elif reg == PICA_GPUREG_VSH_ATTR_PERM_HIGH:
+                perm_hi = val
+            elif reg == PICA_GPUREG_FIXEDATTRIB_INDEX:
+                fixed_idx = val
+                fixed_words = []
+            elif reg in (PICA_GPUREG_FIXEDATTRIB_DATA0, PICA_GPUREG_FIXEDATTRIB_DATA1, PICA_GPUREG_FIXEDATTRIB_DATA2):
+                fixed_words.append(val)
+                if len(fixed_words) == 3:
+                    fixed_attrs_raw[fixed_idx] = _unpack_fixed_vec4(fixed_words[0], fixed_words[1], fixed_words[2])
+                    fixed_words = []
+
+        perm_all = perm_lo | (perm_hi << 32)
+        fixed_attrs = {(perm_all >> (slot_i * 4)) & 0xF: fval for slot_i, fval in fixed_attrs_raw.items()}
+
+        idx_cfg = 0
+        num_verts = idx_cnt
+        prim_mode = PRIM_TRIANGLES
+        for reg, val, _mask in _read_pica_commands(data, ix_off, ix_len // 4):
+            if reg == PICA_GPUREG_INDEXBUFFER_CONFIG:
+                idx_cfg = val
+            elif reg == PICA_GPUREG_NUMVERTICES:
+                num_verts = val
+            elif reg == PICA_GPUREG_PRIMITIVE_CONFIG:
+                prim_mode = (val >> 8) & 3
+
+        vtx_stride = (cfg2 >> 16) & 0xFF
+        attr_cnt = (cfg2 >> 28) & 0xF
+        fmt_all = fmt_lo | (fmt_hi << 32)
+        cfg_all = cfg1 | ((cfg2 & 0xFFFF) << 32)
+
+        pos_spec = bidx_spec = bwgt_spec = None
+        cur_off = 0
+        for a_i in range(attr_cnt):
+            slot_id = (cfg_all >> (a_i * 4)) & 0xF
+            if slot_id >= 12:
+                cur_off += (slot_id - 11) * 4
+                continue
+            afmt = (fmt_all >> (slot_id * 4)) & 0xF
+            etype = afmt & 3
+            ecount = (afmt >> 2) + 1
+            sem_id = (perm_all >> (slot_id * 4)) & 0xF
+            if sem_id == ATTR_POSITION:
+                pos_spec = (struct.Struct('<%d%s' % (ecount, ATTR_FMTS[etype])), cur_off)
+            elif sem_id == ATTR_BONE_INDEX:
+                bidx_spec = (struct.Struct('<%d%s' % (ecount, ATTR_FMTS[etype])), cur_off)
+            elif sem_id == ATTR_BONE_WEIGHT:
+                scale = 1.0 if etype == ATTR_FLOAT else 1.0 / (255.0 if etype == ATTR_UBYTE else 127.0 if etype == ATTR_SBYTE else 32767.0)
+                bwgt_spec = (struct.Struct('<%d%s' % (ecount, ATTR_FMTS[etype])), cur_off, scale)
+            cur_off += ATTR_SIZES[etype] * ecount
+
+        vtx_base = data_pos
+        data_pos += vtx_len
+        idx_base = data_pos
+        data_pos += idx_len
+
+        if idx_cfg >> 31:
+            count = min(num_verts, idx_len // 2)
+            raw_indices = struct.unpack_from('<%dH' % count, data, idx_base)
+        else:
+            count = min(num_verts, idx_len)
+            raw_indices = data[idx_base:idx_base + count]
+
+        used_set = set()
+        add_used = used_set.add
+        n_idx = len(raw_indices)
+        if prim_mode == PRIM_TRIANGLES:
+            for k in range(0, n_idx - 2, 3):
+                a, b, c = raw_indices[k], raw_indices[k + 1], raw_indices[k + 2]
+                if a != b and b != c and a != c and a < vtx_cnt and b < vtx_cnt and c < vtx_cnt:
+                    add_used(a); add_used(b); add_used(c)
+        elif prim_mode == PRIM_TRIANGLE_STRIP:
+            for k in range(n_idx - 2):
+                a, b, c = raw_indices[k], raw_indices[k + 1], raw_indices[k + 2]
+                if a != b and b != c and a != c and a < vtx_cnt and b < vtx_cnt and c < vtx_cnt:
+                    add_used(a); add_used(b); add_used(c)
+        elif prim_mode == PRIM_TRIANGLE_FAN:
+            if n_idx >= 3:
+                a = raw_indices[0]
+                if a < vtx_cnt:
+                    for k in range(1, n_idx - 1):
+                        b, c = raw_indices[k], raw_indices[k + 1]
+                        if a != b and b != c and a != c and b < vtx_cnt and c < vtx_cnt:
+                            add_used(a); add_used(b); add_used(c)
+        if not used_set:
+            continue
+        fixed_bidx = fixed_attrs.get(ATTR_BONE_INDEX)
+        fixed_bwgt = fixed_attrs.get(ATTR_BONE_WEIGHT)
+        out.append((
+            sorted(used_set), vtx_base, vtx_stride, node_list, pos_spec, bidx_spec, bwgt_spec,
+            tuple(int(round(x)) for x in fixed_bidx[:4]) if fixed_bidx else None,
+            fixed_bwgt[:4] if fixed_bwgt else None,
+        ))
+    return out
+
+
+def read_gfmodel_points(data, max_points=600):
+    """Parse only a GFModel's skeleton and up to `max_points` strided (position, weights) vertices (for walks.py)."""
+    if len(data) < 0x20 or struct.unpack_from('<I', data, 0)[0] != 0x15122117:
+        raise ValueError('Not a GFModel (bad magic)')
+
+    pos = 0x10
+    skeleton = []
+    submeshes = []
+    n_data = len(data)
+
+    while pos + 16 <= n_data:
+        tag = data[pos:pos + 8].split(b'\x00', 1)[0]
+        slen = struct.unpack_from('<I', data, pos + 8)[0]
+        if not tag and slen == 0:
+            break
+        if tag == b'gfmodel':
+            p_xform_end = pos + 16
+            for _ in range(4):
+                cnt = struct.unpack_from('<I', data, p_xform_end)[0]
+                p_xform_end += 4 + cnt * 68
+            p_xform_end += 96
+            empty_len, empty_off = struct.unpack_from('<II', data, p_xform_end)
+            bp = p_xform_end + 0x10 + empty_off + empty_len
+            bone_cnt = struct.unpack_from('<I', data, bp)[0]
+            bp += 16
+            for _ in range(bone_cnt):
+                bname, bp = _read_len_str(data, bp)
+                pname, bp = _read_len_str(data, bp)
+                bflags = data[bp]
+                bp += 1
+                vals = struct.unpack_from('<9f', data, bp)
+                bp += 36
+                skeleton.append({
+                    'name': bname,
+                    'parent': pname,
+                    'flags': bflags,
+                    'scale': vals[:3],
+                    'rotation': vals[3:6],
+                    'translation': vals[6:9],
+                })
+        elif tag == b'mesh':
+            submeshes.extend(_parse_mesh_points(data, pos))
+        pos += 16 + slen
+
+    total = sum(len(sm[0]) for sm in submeshes)
+    if not total:
+        return skeleton, []
+    step = max(1.0, total / max_points)
+    # Build cumulative offsets to jump straight to each sampled vertex without decoding unused vertices
+    sampled = []
+    sm_idx = 0
+    sm_start = 0
+    sm_end = len(submeshes[0][0])
+    for k in range(int(total / step)):
+        target = int(k * step)
+        while target >= sm_end:
+            sm_idx += 1
+            sm_start = sm_end
+            sm_end += len(submeshes[sm_idx][0])
+        used, vtx_base, vtx_stride, nlist, pos_spec, bidx_spec, bwgt_spec, fixed_bidx, fixed_bwgt = submeshes[sm_idx]
+        vi = used[target - sm_start]
+        base_o = vtx_base + vi * vtx_stride
+        if pos_spec is not None:
+            vals = pos_spec[0].unpack_from(data, base_o + pos_spec[1])
+            pos_v = (vals[0], vals[1], vals[2]) if len(vals) >= 3 else (0.0, 0.0, 0.0)
+        else:
+            pos_v = (0.0, 0.0, 0.0)
+        if bidx_spec is not None:
+            bidx_v = tuple(int(x) for x in bidx_spec[0].unpack_from(data, base_o + bidx_spec[1]))
+        else:
+            bidx_v = fixed_bidx
+        if bwgt_spec is not None:
+            st, aoff, scale = bwgt_spec
+            raw_w = st.unpack_from(data, base_o + aoff)
+            bwgt_v = raw_w if scale == 1.0 else tuple(x * scale for x in raw_w)
+        else:
+            bwgt_v = fixed_bwgt
+
+        if bidx_v is not None:
+            if bwgt_v is None:
+                bwgt_v = (1.0,) + (0.0,) * (len(bidx_v) - 1)
+            pairs = []
+            nlen = len(nlist)
+            for bi, bw in zip(bidx_v, bwgt_v):
+                if bw > 0.0 and bi >= 0:
+                    real_b = nlist[bi] if (nlen and bi < nlen) else bi
+                    pairs.append((real_b, float(bw)))
+            if not pairs and nlen:
+                fb = bidx_v[0] if (0 <= bidx_v[0] < nlen) else 0
+                pairs = [(nlist[fb], 1.0)]
+            weights = pairs
+        elif nlist:
+            weights = [(nlist[0], 1.0)]
+        else:
+            weights = []
+        sampled.append((pos_v, weights))
+    return skeleton, sampled
+
+
 def read_gfmodel(data):
     """Parse a complete GFModel (0x15122117) binary into skeleton, materials, and meshes."""
     if len(data) < 0x20 or struct.unpack_from('<I', data, 0)[0] != 0x15122117:

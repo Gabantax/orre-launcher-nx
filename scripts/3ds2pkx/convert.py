@@ -959,6 +959,18 @@ def _idle_materials(gf_mats, parsed_motions, slot_actions):
     return out
 
 
+def _shiny_materials(gf_mats, shiny_constants):
+    """The materials in a shiny's colours: what its own textures don't show, some of its materials' constant colours do
+    (Ponyta's flames, Magcargo's lava, Reuniclus's jelly), each moved by what the ROM says (rom3ds.read_shiny_constants)."""
+    out = dict(gf_mats)
+    for name, index, by in shiny_constants or ():
+        ks = list((out.get(name) or {}).get('constants') or ())
+        if index < len(ks):
+            ks[index] = tuple(min(1.0, max(0.0, ks[index][k] + by[k])) for k in range(4))
+            out[name] = dict(out[name], constants=ks)
+    return out
+
+
 def _stage_constant(gf_mat, stage):
     """The constant colour (RGBA, 0..1) a texture combiner stage of the material reads."""
     return gf_mat['constants'][gf_mat['constant_of'][stage]]
@@ -2744,6 +2756,8 @@ def _sample_animations(gf_skel, order, bone_fields, unique_names, parsed_motions
                 end_frame=float(frames - 1),
             ))
 
+    _put_away(sampled, used_indices, parsed_motions, lengths, geometry, bone_fields, unique_names)
+
     # Material visibility tracks (alpha 0 = shown, 1/255 = hidden per HSD MObjUpdateFunc)
     mat_tracks = {}
     for mot_idx in used_indices:
@@ -2768,6 +2782,60 @@ def _sample_animations(gf_skel, order, bone_fields, unique_names, parsed_motions
         mat_tracks[mot_idx] = tracks
 
     return sampled, mat_tracks, lengths, timelines
+
+
+# The scale of a joint whose parts a motion never shows (_put_away)
+PUT_AWAY = 0.01
+
+
+def _put_away(sampled, used_indices, parsed_motions, lengths, geometry, bone_fields, unique_names):
+    """Shrinks into the body what a motion hides from its first frame to its last: Snivy's vines, put away but for an
+    attack, two joints of which the 3DS leaves 527 m off meanwhile. Nothing draws them, but the games measure a Pokémon
+    by every point of its model, so the Strategy Memo looked past Snivy, and battles filmed it as one of the biggest.
+    Their joints, which move nothing else, stay where they are at rest in that motion, small; their own in the others."""
+    parents = [bf['parent_index'] for bf in bone_fields]
+    place = {name: pos for pos, name in enumerate(unique_names)}
+    moves = [set() for _ in bone_fields]   # the meshes each joint or one under it moves
+    for mesh_name, _mat_name, fields in geometry:
+        weights = fields['bone_weights']
+        names = {weights.bone_name} if weights.assignments is None else {n for _, ws in weights.assignments for n, w in ws if w}
+        at = {place[n] for n in names if n in place}
+        if weights.assignments is None and not at and fields.get('parent_bone_index') is not None:
+            at = {fields['parent_bone_index']}
+        for pos in at:
+            while pos is not None and pos >= 0:
+                moves[pos].add(mesh_name)
+                pos = parents[pos]
+    away, under = {}, {}
+    for mot_idx in used_indices:
+        hides = {name for name, shown in parsed_motions[mot_idx]['visibility'].items() if shown and not any(shown)}
+        only = [bool(m) and m <= hides for m in moves]
+        away[mot_idx] = {pos for pos, yes in enumerate(only)
+                         if yes and parents[pos] is not None and parents[pos] >= 0 and not only[parents[pos]]}
+        under[mot_idx] = {pos for pos, yes in enumerate(only) if yes}
+    for pos in sorted(set().union(*away.values())):
+        bf = bone_fields[pos]
+        for mot_idx in used_indices:
+            track = next((t for t in sampled[mot_idx] if t.bone_index == pos), None)
+            end = float(lengths[mot_idx] - 1)
+            if track is None:
+                track = IRBoneTrack(bone_name=unique_names[pos], bone_index=pos, rotation=[[], [], []], location=[[], [], []],
+                                    scale=[[], [], []], rest_local_matrix=bf['local_matrix'], rest_rotation=bf['rotation'],
+                                    rest_position=bf['position'], rest_scale=bf['scale'], end_frame=end)
+                sampled[mot_idx].append(track)
+            scale = list(track.scale)
+            for k in range(3):
+                if pos in away[mot_idx] or not scale[k]:
+                    value = float(bf['scale'][k]) * (PUT_AWAY if pos in away[mot_idx] else 1.0)
+                    scale[k] = [IRKeyframe(frame=f, value=value, interpolation=Interpolation.LINEAR) for f in (0.0, end)]
+            track.scale = scale
+
+    for mot_idx in used_indices:
+        for track in sampled[mot_idx]:
+            if track.bone_index in under[mot_idx]:
+                rest = bone_fields[track.bone_index]['position']
+                track.location = [[IRKeyframe(frame=k.frame, value=float(rest[c]), interpolation=Interpolation.LINEAR)
+                                   for k in keys[:1] + keys[-1:]] for c, keys in enumerate(track.location)]
 
 
 def _face_layers(geometry, gf_mats, tex_dict, battle_blobs):
@@ -2936,7 +3004,7 @@ def _clone_sampled(sampled):
 
 
 def build(model_data, tex_blobs, battle_blobs, name, max_texture=256, log=print, reuse=None, portraits=None, shader_regs=None,
-          smoke_regs=None, idle_box=None):
+          smoke_regs=None, idle_box=None, shiny_constants=None):
     """Build a Colosseum .pkx from GFModel bytes, texture pack blobs, and battle motion blobs.
 
     Returns (pkx_bytes, made_cache) where `made_cache` can be passed as `reuse=` when converting
@@ -2947,6 +3015,7 @@ def build(model_data, tex_blobs, battle_blobs, name, max_texture=256, log=print,
     its generation.
     `idle_box`: the 3DS's box around its idle (idle_box(slot_data)), which raises a model its idle sinks into the floor
     (_stand_on_floor).
+    `shiny_constants`: a shiny's colours that aren't in its textures (_shiny_materials).
     """
     gf = reuse['gf'] if reuse else gfmodel.read_gfmodel(model_data)
     gf_mats = {m['name']: m for m in gf['materials']}
@@ -2961,7 +3030,8 @@ def build(model_data, tex_blobs, battle_blobs, name, max_texture=256, log=print,
         bone_fields = _clone_bone_fields(reuse['bone_fields'])
         parsed_motions = reuse['parsed_motions']
         slot_actions = reuse['slot_actions']
-        gf_mats = _iris_eyes(_idle_materials(gf_mats, parsed_motions, slot_actions), tex_dict, smoke_regs)
+        gf_mats = _iris_eyes(_shiny_materials(_idle_materials(gf_mats, parsed_motions, slot_actions), shiny_constants), tex_dict,
+                             smoke_regs)
         used_indices = reuse['used_indices']
         hideable = reuse['hideable']
         geometry = reuse['geometry']
@@ -2977,7 +3047,8 @@ def build(model_data, tex_blobs, battle_blobs, name, max_texture=256, log=print,
         parsed_motions, slot_actions, used_indices = _select_battle_motions(battle_blobs)
         _stand_on_floor(gf, parsed_motions, idle_box, log)
         order, orig_to_pos, unique_names, bone_fields = _prepare_skeleton(gf['skeleton'])
-        gf_mats = _iris_eyes(_idle_materials(gf_mats, parsed_motions, slot_actions), tex_dict, smoke_regs)
+        gf_mats = _iris_eyes(_shiny_materials(_idle_materials(gf_mats, parsed_motions, slot_actions), shiny_constants), tex_dict,
+                             smoke_regs)
         if not used_indices:
             # Create a minimal 2-frame static idle animation if a model has no motions
             parsed_motions = {0: {'frames': 1, 'loop': True, 'bones': {}, 'visibility': {}}}
@@ -3381,7 +3452,8 @@ def convert(slot_data, name, shiny=False, max_texture=256, log=print, bake=False
     tex_blobs = slot_data['shiny_tex_pc'] if shiny else slot_data['normal_tex_pc']
     regs = tev.shaders(slot_data['model_pc'][1:])
     return build(slot_data['model_pc'][0], tex_blobs, slot_data['battle_motions'], name, max_texture, log,
-                 shader_regs=regs if bake else None, smoke_regs=regs, idle_box=idle_box(slot_data))[0]
+                 shader_regs=regs if bake else None, smoke_regs=regs, idle_box=idle_box(slot_data),
+                 shiny_constants=slot_data.get('shiny_constants') if shiny else None)[0]
 
 
 def convert_pair(slot_data, name, shiny_name, max_texture=256, log=print, portraits=None, bake=False):
@@ -3395,8 +3467,11 @@ def convert_pair(slot_data, name, shiny_name, max_texture=256, log=print, portra
     regs = every if bake else None
     first, made = build(model_data, slot_data['normal_tex_pc'], battle, name, max_texture, log, portraits=normal, shader_regs=regs,
                         smoke_regs=every, idle_box=idle_box(slot_data))
-    second, _ = build(model_data, slot_data['shiny_tex_pc'], battle, shiny_name, max_texture, log, reuse=made, portraits=shiny,
-                      shader_regs=regs, smoke_regs=every)
+    # (a shiny with colours of its own besides its textures' is made afresh: they can be on its points, as a flame's are)
+    recoloured = slot_data.get('shiny_constants')
+    second, _ = build(model_data, slot_data['shiny_tex_pc'], battle, shiny_name, max_texture, log,
+                      reuse=None if recoloured else made, portraits=shiny, shader_regs=regs, smoke_regs=every,
+                      idle_box=idle_box(slot_data) if recoloured else None, shiny_constants=recoloured)
     if portraits is not None:
         portraits['normal'], portraits['shiny'] = normal, shiny
     return first, second

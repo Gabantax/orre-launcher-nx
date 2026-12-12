@@ -1100,3 +1100,10 @@ test('a 3DS conversion\'s face is mirrored to look right, as the game\'s own fac
   assert.deepEqual([...packs.mirrored(image).rgba], [5, 6, 7, 8, 1, 2, 3, 4]);
   assert.deepEqual([...image.rgba], [1, 2, 3, 4, 5, 6, 7, 8], 'the image read stays as it was');
 });
+
+test('EGGS carries National numbers and full move IDs in both games', () => {
+  const file = packs.compile({ eggMoves: new Map([[133, [174, 503]], [470, [174]]]) });
+  assert.equal(file.toString('ascii', 16, 20), 'EGGS');
+  assert.equal(file.readUInt32BE(20), 14);
+  assert.deepEqual(Array.from({ length: 7 }, (_, i) => file.readUInt16BE(24 + i * 2)), [133, 2, 174, 503, 470, 1, 174]);
+});
