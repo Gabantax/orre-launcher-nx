@@ -1,0 +1,25 @@
+# Online battles as a player on the Switch: COLO_ONLINE_JOIN=<room code> (settings.txt, launcher.env) joins that room right after the settings are read, before the game boots (host/swonline.c, a Switch file: the PC launcher's part of an online battle, the room server's WebSocket and the local port the game's online code connects to). Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -294,7 +294,7 @@ void colo_backtrace(void)
+ }
+ #endif
+ 
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__SWITCH__)   /* (the Switch: horizon.c maps MEM1) */
+ /* MEM1 from `from` to `to` (XD's 16 MiB more: colo.h COLO_MEM_WINDOW_WANT), at its cached addresses, and if those are
+  * free, at its uncached and physical ones too; where they aren't, MEM1 stays as it was */
+ static void* map_at(gptr at, u32 len, int memfd, u32 off)
+@@ -511,6 +511,10 @@ int main(int argc, char** argv)
+      * launcher's drawing leaves heap memory the GPU has used, which cannot become the game's code memory */
+     if (!colo_switch_launcher()) return 0;
+     switch_settings();
++    /* COLO_ONLINE_JOIN=<room code>: into that online battle room, as a player (swonline.c: the PC launcher's part of
++     * it, which sets COLO_ONLINE for the game's online code) */
++    extern void colo_switch_online_join(void);
++    colo_switch_online_join();
+ #endif
+ #ifdef __APPLE__
+     colo_macos_load_game();   /* the game's code and data (macos.c): before anything calls them */

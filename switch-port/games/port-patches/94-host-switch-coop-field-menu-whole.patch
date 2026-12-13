@@ -1,0 +1,41 @@
+# why: Colosseum's field menu (pause) runs inside heroMoveMain and draws its own frames there; with split-screen co-op on, the Switch showed its picture as four copies side by side (the user, 2026-12-13). While heroMoveMain runs (host/cheathooks.c sets colo_coop_in_hero_move) host/coop.c's splitting() says no: the menu is shown whole, the hero's, as XD's menus are. Switch only.
+diff --git a/host/cheathooks.c b/host/cheathooks.c
+--- a/host/cheathooks.c
++++ b/host/cheathooks.c
+@@ -217,6 +217,15 @@ u32 __wrap_heroMoveMain(void)
+     /* host/coop.c: player 2, read before the hero moves (the hero's START or menu button can run the field menu here
+      * until it closes) */
+     { extern void colo_coop_field(int free); colo_coop_field(free); }
++#ifdef __SWITCH__
++    {   /* frames drawn in here are the field menu's (host/coop.c splitting: whole, as XD's menus) */
++        extern int colo_coop_in_hero_move;
++        colo_coop_in_hero_move = 1;
++        const u32 r = __real_heroMoveMain();
++        colo_coop_in_hero_move = 0;
++        return r;
++    }
++#endif
+     return __real_heroMoveMain();
+ }
+ 
+diff --git a/host/coop.c b/host/coop.c
+--- a/host/coop.c
++++ b/host/coop.c
+@@ -888,11 +888,17 @@ static void p2_camera(f32* eye, f32* at)
+  * (lbl_8047AD71, std136_fieldClearFlag_8047ad71; fn_801171C8 follows the hero only while it is set and the scene's mode
+  * is 0), and that scene is shown whole, as the hero's. */
+ extern u32 GSscene_GetMode(void);
++#ifdef __SWITCH__
++int colo_coop_in_hero_move;   /* host/cheathooks.c: heroMoveMain is running */
++#endif
+ static int splitting(void)
+ {
+     if (colo_netcoop_on()) return 0;   /* online co-op: each player has their own screen */
+ #ifdef __SWITCH__
+     if (was_online) return 0;   /* online co-op just ended: its player 2 is gone at the next field frame (a menu holds them off) */
++#endif
++#ifdef __SWITCH__
++    if (colo_coop_in_hero_move) return 0;   /* the field menu (it runs inside heroMoveMain): whole, as XD's menus */
+ #endif
+     const gptr st = rd32(CAM_STATE);
+     return colo_coop_enabled() && joined && p2_person() && in_field() && hero_model() && rd8(0x8047AD71u) != 0 &&

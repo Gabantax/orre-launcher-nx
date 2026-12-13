@@ -7,10 +7,14 @@
   "_games": "Each game's NRO on the SD card, in its folder: the Orre Launcher (switch-port/orre, sdmc:/switch/orre-launcher/orre-launcher.nro) starts it through the Homebrew loader; the games and their names are the launcher's own (src/games.js, src/index.html).",
   "games": { "colosseum": "sdmc:/switch/orre-launcher/colosseum/colosseum.nro", "xd": "sdmc:/switch/orre-launcher/pokemon-xd/xd.nro" },
 
-  "_panes": "Left out: Sound (the pinned game reads no volume), Game Boy Advance (GBA games are set up by the launcher on a PC) and Manage game (where a PC gets the port's source).",
-  "panes": ["gameplay", "battles", "randomizer", "generations", "display", "graphics", "controls", "launcher"],
+  "_stage": "The Play page on the Switch's 1280x720 screen, for src/play-stage.js (gen.js): the top bar's height (pageTop), the Play panel (launcher.c draws it here too) and the headline's line height (the 18 px body font).",
+  "stage": { "pageTop": 64, "play": { "left": 330, "right": 950, "top": 554, "height": 126 }, "headlineHeight": 25 },
+
+  "_panes": "The tabs, in the PC launcher's order (gen.js layoutPanes: its current layout). Left out: Sound (the pinned game reads no volume), Game Boy Advance (GBA games are set up by the launcher on a PC) and Manage game (where a PC gets the port's source).",
+  "panes": ["gameplay", "battles", "randomizer", "generations", "coop", "display", "graphics", "controls", "launcher"],
 
   "hidden": {
+    "coopPads": "the Switch has no keyboard: its own row (switch.coopPads) sets who player 1 is",
     "fullscreen": "the game always fills the Switch's screen",
     "fullscreenMode": "the game always fills the Switch's screen",
     "exclusiveResolution": "the game always fills the Switch's screen",
@@ -29,6 +33,7 @@
 
   "launcherOnly": ["darkMode", "autoBackups"],
 
+  "_defaults_battleSpeed": "Battle speed is the PC launcher's own default (1.5x, src/port.js battleSpeedSetting): the user, 2026-12-09, so that a Switch in a co-op story keeps up with a PC's battles (co-op doesn't send it).",
   "_defaults_hdModels": "HD models (upstream's detailed models of people in the field, about twice the triangles and four times the texture area) cost frames on the console: off on the Switch until turned on (Graphics).",
   "defaults": {
     "renderer": "opengl",
@@ -36,15 +41,14 @@
     "vsync": "on",
     "shaderWarmup": false,
     "resolution": "auto",
-    "hdModels": false,
-    "battleSpeed": 1
+    "hdModels": false
   },
 
   "_dropOptions": "Choices of the launcher's the Switch leaves out: 120 fps (the Switch shows 60 frames a second at most).",
   "dropOptions": { "frameRate": ["120"] },
 
   "extraOptions": {
-    "resolution": [{ "value": "auto", "label": "Automatic (720p; Pokémon XD docked: 1080p)", "first": true }]
+    "resolution": [{ "value": "auto", "label": "1.5x (720 lines, handheld and docked)", "first": true }]
   },
 
   "rangeFormat": {
@@ -74,15 +78,34 @@
 
   "_switchRows": "Rows of the Switch's own, after the launcher's: settings only the console has.",
   "switchRows": {
+    "coop": [
+      { "id": "switch.coopPads", "group": "Split-screen co-op", "after": "coopSplit", "label": "Player 2 plays on",
+        "help": "With a controller beside the console's own controls (a Pro Controller with a Switch Lite, or Joy-Cons off a console held in hand): choose the controller, and the console is player 1, menus included, and the controller player 2. Otherwise the console reads the two as one player. Docked, the controllers are players 1 and 2 as always.",
+        "options": [
+          { "value": "controllers", "label": "A second controller", "env": "" },
+          { "value": "handheld", "label": "The controller (the console is player 1)", "env": "COLO_COOP_PADS=handheld" }
+        ], "default": "controllers" }
+    ],
+    "gameplay": [
+      { "id": "switch.storyHero", "group": "Story", "after": "chooseHero", "label": "Play the story as",
+        "help": "Who you walk the story as, whatever hero your save was made with: an older save, or one made as another hero, plays as this one. The save's own hero stays in it for when you set this back. In a co-op story it is who the other player sees you as. On a PC this is the Customize page's Play the story as.",
+        "options": [
+          { "value": "auto", "label": "The save's hero", "env": "" },
+          { "value": "michael", "label": "Michael", "env": "COLO_PLAYER=michael", "games": ["xd"] },
+          { "value": "wes", "label": "Wes", "env": "COLO_PLAYER=wes" },
+          { "value": "brendan", "label": "Brendan", "env": "COLO_PLAYER=brendan" },
+          { "value": "may", "label": "May", "env": "COLO_PLAYER=may" },
+          { "value": "red", "label": "Red", "env": "COLO_PLAYER=red" },
+          { "value": "leaf", "label": "Leaf", "env": "COLO_PLAYER=leaf" }
+        ], "default": "auto" }
+    ],
     "graphics": [
       { "id": "switch.loadAllShaders", "label": "Shaders", "help": "At start: every shader the game has drawn before is prepared behind the loading screen, so nothing stutters while playing (the first start takes a few minutes, later ones seconds). On the fly: a shorter start, but a stutter the first time something is drawn.",
         "options": [{ "value": "1", "label": "At start", "env": "SMS_GX_LOAD_ALL=1" }, { "value": "0", "label": "On the fly", "env": "SMS_GX_LOAD_ALL=0" }], "default": "1" }
     ],
     "display": [
       { "id": "switch.adaptiveFps", "label": "Hold the frame rate", "help": "Where the console cannot keep 60 fps (Phenac's water), the game moves at the GameCube's even 30 until it can again, instead of stuttering.",
-        "options": [{ "value": "1", "label": "Adaptive", "env": "COLO_FPS_ADAPTIVE=1" }, { "value": "0", "label": "Always 60", "env": "COLO_FPS_ADAPTIVE=0" }], "default": "0" },
-      { "id": "switch.consoleMode", "label": "Console mode", "help": "Draw the game as docked (sharper, slower) or handheld (faster), whatever the console is. Auto follows the console. While playing, hold - and press R to swap.",
-        "options": [{ "value": "auto", "label": "Auto", "env": "COLO_MODE=auto" }, { "value": "docked", "label": "Docked", "env": "COLO_MODE=docked" }, { "value": "handheld", "label": "Handheld", "env": "COLO_MODE=handheld" }], "default": "auto" }
+        "options": [{ "value": "1", "label": "Adaptive", "env": "COLO_FPS_ADAPTIVE=1" }, { "value": "0", "label": "Always 60", "env": "COLO_FPS_ADAPTIVE=0" }], "default": "0" }
     ]
   },
 

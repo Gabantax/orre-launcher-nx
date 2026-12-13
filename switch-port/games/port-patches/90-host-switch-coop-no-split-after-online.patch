@@ -1,0 +1,30 @@
+# why: closing an online co-op room from the pause menu (Settings -> Co-op) turns host/netcoop.c off at once, but
+# host/coop.c takes the other player's person away only at the next field frame, which the open menu holds off; in
+# between that person counted as a local player 2 and splitting() split the screen, and the Switch's renderer
+# crashed on that frame (GL thread, HW 2026-12-13, twice). No split until that field frame. XD's host/xd/coop.c
+# already splits only right after a field frame. Switch only.
+diff --git a/host/coop.c b/host/coop.c
+--- a/host/coop.c
++++ b/host/coop.c
+@@ -601,9 +601,10 @@ static int drive_end(int free)
+ 
+ /* each field frame, before the hero moves (host/cheathooks.c's heroMoveMain wrap) */
+ static void online_field(int free);
++static int was_online;   /* (also splitting's: online co-op's player 2 is not one to split for) */
+ void colo_coop_field(int free)
+ {
+-    static int was_online, saved_hero = -1;
++    static int saved_hero = -1;
+     if (colo_netcoop_on()) {
+         if (!was_online) { was_online = 1; saved_hero = hero; }
+         online_field(free);
+@@ -890,6 +891,9 @@ extern u32 GSscene_GetMode(void);
+ static int splitting(void)
+ {
+     if (colo_netcoop_on()) return 0;   /* online co-op: each player has their own screen */
++#ifdef __SWITCH__
++    if (was_online) return 0;   /* online co-op just ended: its player 2 is gone at the next field frame (a menu holds them off) */
++#endif
+     const gptr st = rd32(CAM_STATE);
+     return colo_coop_enabled() && joined && p2_person() && in_field() && hero_model() && rd8(0x8047AD71u) != 0 &&
+            GSscene_GetMode() == 0 && st && rd8(st) == 0 && !rd8(st + 1);   /* following (mode 0), no scripted move */

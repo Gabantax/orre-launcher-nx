@@ -1,0 +1,40 @@
+# why: hosting online co-op from inside the game (START -> Settings -> Co-op, or the pause menu's Host Online Game) asks the PC launcher over the launcher link, and on the Switch no launcher runs beside the game, so the page only said "Start the game from the launcher"; on the Switch host/swonline.c takes coop-host, coop-listed and coop-stop in this process and gives back coop-hosted, coop-error and coop-closed. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/netcoop.c b/host/netcoop.c
+--- a/host/netcoop.c
++++ b/host/netcoop.c
+@@ -64,6 +64,16 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#ifdef __SWITCH__
++/* No launcher runs beside the game on the Switch: its part of a live co-op room is host/swonline.c's, in this process
++ * (coop-host, coop-listed, coop-stop; its answers come from colo_switch_coop_poll) */
++extern int colo_switch_coop_send(const char* text);
++extern int colo_switch_coop_poll(char* line, size_t line_size, char* data, size_t data_size);
++#define colo_launcher_linked() 1
++#define colo_launcher_link_number() 1u
++#define colo_launcher_send(text, payload, size) colo_switch_coop_send(text)
++#endif
++
+ #if COLO_XD
+ #define FLOOR_CHANGE_INFO 0x80446F2Cu   /* _floorChangeInfo: from, to, by entry (1) or place (0), entry, place, turn */
+ extern u8 __real_floorChange(u32 id);
+@@ -468,6 +478,17 @@ void colo_netcoop_link_frame(void)
+         colo_launcher_handle("coop-closed", on_coop_closed);
+         colo_launcher_handle("coop-listed", on_coop_listed);
+     }
++#ifdef __SWITCH__
++    {
++        char line[160], data[64];
++        if (colo_switch_coop_poll(line, sizeof line, data, sizeof data)) {
++            const u32 n = (u32)strlen(data);
++            if (!strncmp(line, "coop-hosted", 11)) on_coop_hosted(line, (const u8*)data, n);
++            else if (!strncmp(line, "coop-error", 10)) on_coop_error(line, (const u8*)data, n);
++            else if (!strncmp(line, "coop-closed", 11)) on_coop_closed(line, (const u8*)data, n);
++        }
++    }
++#endif
+     if ((live_opening || live_managed) && colo_launcher_link_number() != live_link_num) {
+         if (live_opening) snprintf(live_error, sizeof live_error, "Lost connection to the launcher.");
+         colo_log("multiplayer: launcher link closed, ending live co-op room\n");

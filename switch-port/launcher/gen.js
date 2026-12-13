@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Builds the launcher (../../src) for the Switch: its pages, settings, labels, help texts and options (src/index.html),
 // what each choice sets for the game (src/port.js buildEnvironment, run here as the launcher runs it), its changelog,
-// versions and pictures, written as C data (launcher_data.c) for the Switch's screen (port/src/host/launcher.c).
+// versions and pictures, written as C data (launcher_data.c) for the Switch's screen (launcher/src/host/launcher.c).
 // switch.json says what differs on the console. A setting whose variables the pinned game does not read is left out.
-//   node launcher/gen.js [out-dir [game checkout]]   (setup.sh runs it before each build; default out: port/work/launcher,
-//   checkout work/pokemon-colosseum; XD's: port-xd/work/launcher and work/pokemon-colosseum-xd)
+//   node launcher/gen.js [out-dir [game checkout]]   (setup.sh runs it before each build; default out: games/work/colosseum/launcher,
+//   checkout work/pokemon-colosseum; XD's: games/work/xd/launcher and work/pokemon-colosseum-xd)
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,17 +12,42 @@ const zlib = require('node:zlib');
 
 const HERE = __dirname;
 const SP = path.dirname(HERE);                 // switch-port
-const REPO = path.dirname(SP);                 // the launcher
+const REPO = process.env.LAUNCHER_REPO || path.dirname(SP);   // the launcher (setup.sh: its sources at pins.env LAUNCHER_COMMIT)
 const SRC = path.join(REPO, 'src');
-const OUT = path.resolve(process.argv[2] || path.join(SP, 'port', 'work', 'launcher'));
-const PORTDIR = path.dirname(path.dirname(OUT));   // port/ or port-xd/ (its work/launcher is OUT)
+const OUT = path.resolve(process.argv[2] || path.join(SP, 'games', 'work', 'colosseum', 'launcher'));
+const PORTDIR = path.join(SP, 'games');   // both games' patches and src (OUT is its work/<game>/launcher)
 const GAMES = require(path.join(SRC, 'games.js'));
-const GAME_ID = path.basename(PORTDIR) === 'port-xd' ? 'xd' : 'colosseum';   // the game this launcher is built for
+const GAME_ID = path.basename(path.dirname(OUT)) === 'xd' ? 'xd' : 'colosseum';   // the game this launcher is built for
 const GAME = path.resolve(process.argv[3] || path.join(SP, 'work', 'pokemon-colosseum'));   // the port at its pin (setup.sh fetch): Colosseum's, or XD's checkout
 const cfg = JSON.parse(fs.readFileSync(path.join(HERE, 'switch.json'), 'utf8'));
+const heroColors = require(path.join(SRC, 'hero-colors.js'));
+const { STORY_MODELS } = require(path.join(SRC, 'hero-story.js'));
 
 const port = require(path.join(SRC, 'port.js'));
 const html = fs.readFileSync(path.join(SRC, 'index.html'), 'utf8');
+const PINNED_HTML = html;
+// The settings' tabs, groups and order as the PC launcher has them now (the repo's own src/index.html, newer than the
+// pinned release: Gameplay, Battles, Randomizer, Generations, Co-op ...), so the Switch's look as the user's PC does
+// (the user, 2026-12-09). The rows themselves (labels, help, choices, what they set) stay the pinned release's: the
+// pinned game reads those. A pinned row the newer layout doesn't place stays on its pinned tab, at its end.
+const LAYOUT_FILE = path.join(path.dirname(SP), 'src', 'index.html');
+function layoutPanes() {
+  const pinned = settingsPanes(PINNED_HTML);
+  if (!fs.existsSync(LAYOUT_FILE)) return pinned;
+  const layout = settingsPanes(fs.readFileSync(LAYOUT_FILE, 'utf8'));
+  const byId = new Map(pinned.flatMap(p => p.rows.map(r => [r.id, { row: r, pane: p.id }])));
+  const placed = new Set();
+  const panes = layout.map(p => ({ id: p.id, name: p.name, rows: p.rows.filter(r => byId.has(r.id)).map(r => {
+    placed.add(r.id);
+    return { ...byId.get(r.id).row, group: r.group || byId.get(r.id).row.group };
+  }) }));
+  for (const p of pinned) for (const r of p.rows) {
+    if (placed.has(r.id)) continue;
+    const home = panes.find(x => x.id === p.id) || panes[0];
+    home.rows.push(r);
+  }
+  return panes;
+}
 const rendererJs = fs.readFileSync(path.join(SRC, 'renderer.js'), 'utf8');
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
 const changelog = JSON.parse(fs.readFileSync(path.join(REPO, 'changelog.json'), 'utf8'));
@@ -43,8 +68,44 @@ const byId = (id, tag = '[a-z0-9]+') => {
   return m ? clean(m[2]) : null;
 };
 
+// ---------------------------------------------------------------- texts by id
+// launcher.c writes T_<id> (its dashes as _) for a text index.html has under that id: launcher_text.h defines them, so
+// a text changed on the PC comes over with the next build, and one gone from index.html stops the build here.
+function textHeader() {
+  const texts = new Map();
+  const re = /<([a-z0-9]+)\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/g;
+  for (let m; (m = re.exec(html)); re.lastIndex = m.index + 1)   // (from each id on: ids sit inside other ids)
+    if (!texts.has(m[2].replace(/-/g, '_'))) texts.set(m[2].replace(/-/g, '_'), clean(m[3]));
+  const src = fs.readFileSync(path.join(HERE, 'src', 'host', 'launcher.c'), 'utf8');
+  const used = [...new Set([...src.matchAll(/\bT_(\w+)/g)].map(m => m[1]))].sort();
+  const out = ["/* made by switch-port/launcher/gen.js: the launcher's index.html texts launcher.c uses, by id (T_<id>) */", '#pragma once'];
+  for (const u of used) {
+    if (!texts.get(u)) die(`launcher.c uses T_${u}, but index.html has no text under the id ${u.replace(/_/g, '-')}`);
+    out.push(`#define T_${u} ${JSON.stringify(texts.get(u))}`);
+  }
+  // the room server's protocol of this launcher (src/online.js PROTOCOL): swonline.c says it, so a room lets the Switch in
+  const protocol = /^const PROTOCOL = (\d+);/m.exec(fs.readFileSync(path.join(SRC, 'online.js'), 'utf8'));
+  if (!protocol) die('src/online.js has no `const PROTOCOL = <n>;` any more: swonline.c needs the room protocol');
+  out.push(`#define LNC_ONLINE_PROTOCOL ${protocol[1]}`);
+  return out.join('\n') + '\n';
+}
+
+// Ids index.html has that launcher/pc-ids.txt doesn't: new on the PC since the Switch was last brought up to it, to
+// port or leave out. The list as it is now goes to OUT/pc-ids.txt: copied over launcher/pc-ids.txt, it's taken as seen.
+function reportIds() {
+  const ids = [...new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]))].sort();
+  const list = ids.join('\n') + '\n', known = path.join(HERE, 'pc-ids.txt');
+  fs.writeFileSync(path.join(OUT, 'pc-ids.txt'), list);
+  if (!fs.existsSync(known)) { fs.writeFileSync(known, list); return; }
+  const seen = new Set(fs.readFileSync(known, 'utf8').split('\n').filter(Boolean));
+  const added = ids.filter(i => !seen.has(i)), gone = [...seen].filter(i => !ids.includes(i));
+  if (added.length || gone.length)
+    console.log(`gen.js: index.html changed since launcher/pc-ids.txt: new ${added.join(', ') || '-'}; gone ${gone.join(', ') || '-'}` +
+                ` (port or leave out, then: cp ${path.join(OUT, 'pc-ids.txt')} ${known})`);
+}
+
 // the settings sheet: its tabs, in order, and each pane's groups and rows
-function settingsPanes() {
+function settingsPanes(html = PINNED_HTML) {
   const panes = [];
   for (const m of html.matchAll(/<button id="tab-([\w-]+)" class="settings-tab"[^>]*>([\s\S]*?)<\/button>/g))
     panes.push({ id: m[1], name: clean(m[2]) });
@@ -79,7 +140,9 @@ function settingsPanes() {
       const row = { id, label, help: rowHelp, group, sub: /\bsub\b/.test(cls), feature: featureOf(mm[3]) || groupFeature };
       if (input[1] === 'select') {
         row.kind = 'select';
-        row.options = [...inner.matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)]
+        // (an option may have other attributes before its value: <option id="battle-rules-gen3" value="3">, which
+        // was missed, so the Switch had Gen 4 battle rules only, the user, 2026-12-09)
+        row.options = [...inner.matchAll(/<option\b[^>]*?\bvalue="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)]
           .filter(o => !/\bhidden\b/.test(o[0].slice(0, o[0].indexOf('>')))).map(o => ({ value: o[1], label: clean(o[2]) }));
       } else if (/type="checkbox"/.test(attrs)) {
         row.kind = 'switch';
@@ -93,6 +156,69 @@ function settingsPanes() {
     }
   }
   return panes;
+}
+
+function heroColorHeader() {
+  const heroes = heroColors.HEROES.filter(hero => hero.playable !== false && !hero.imported && hero.regions?.length);
+  const previewModel = (hero, game) => {
+    const found = { ...hero, ...(hero[game] || {}) };
+    const kind = found.stand ? 'stand' : 'battle';
+    return found.drawn?.[kind] || (kind !== 'battle' && found[kind]) || found.battle || null;
+  };
+  const modelText = model => model ? `{"${model.file}",${model.entry === undefined ? 0 : `0x${model.entry.toString(16)}`},${model.entry === undefined ? 0 : 1}}` : '{"",0,0}';
+  const lines = [
+    '#ifndef COLO_HERO_COLORS_DATA_H',
+    '#define COLO_HERO_COLORS_DATA_H',
+    '#include <stddef.h>',
+    '#include <stdint.h>',
+    'typedef struct { const char* file; uint32_t entry; int has_entry; } ColoHeroColorModel;',
+    'typedef struct { const char* id; const char* label; const char* part; const uint8_t (*seeds)[3]; size_t nseeds; const uint8_t (*keep)[3]; size_t nkeep; } ColoHeroColorRegion;',
+    // (story[0] Colosseum's, story[1] XD's: hero-story.js STORY_MODELS, the models whose textures the game repaints)
+    'typedef struct { const char* file; uint32_t entry; int has_entry; const uint8_t* indices; size_t nindices; } ColoHeroStoryModel;',
+    'typedef struct { const char* id; const char* label; unsigned games; const ColoHeroColorRegion* regions; size_t nregions; const uint8_t (*keep)[3]; size_t nkeep; ColoHeroColorModel preview_colosseum, preview_xd; const ColoHeroStoryModel* story[2]; size_t nstory[2]; } ColoHeroColorHero;',
+  ];
+  const storyText = (h, game) => {
+    const list = STORY_MODELS[game]?.[h.id] || [];
+    if (!list.length) return { name: 'NULL', n: 0 };
+    const name = `colo_hero_${ident(h.id)}_story_${game}`;
+    list.forEach((m, i) => { if (m.textureIndices) lines.push(`static const uint8_t ${name}_${i}[] = {${m.textureIndices.join(',')}};`); });
+    lines.push(`static const ColoHeroStoryModel ${name}[] = {${list.map((m, i) => `{"${m.file}",${m.entry === undefined ? 0 : `0x${m.entry.toString(16)}`},${m.entry === undefined ? 0 : 1},${m.textureIndices ? `${name}_${i},${m.textureIndices.length}` : 'NULL,0'}}`).join(',')}};`);
+    return { name, n: list.length };
+  };
+  const ident = value => value.replace(/[^a-z0-9_]/gi, '_');
+  const seedArray = (name, seeds) => {
+    lines.push(`static const uint8_t ${name}[][3] = {${seeds.length ? seeds.map(rgb => `{${rgb.join(',')}}`).join(',') : '{0,0,0}'}};`);
+    return seeds.length;
+  };
+  for (const hero of heroes) {
+    const h = ident(hero.id);
+    for (const region of hero.regions) {
+      seedArray(`colo_hero_${h}_${ident(region.id)}_seeds`, region.seeds || []);
+      seedArray(`colo_hero_${h}_${ident(region.id)}_keep`, region.keep || []);
+    }
+    seedArray(`colo_hero_${h}_keep`, hero.keep || []);
+    // (Colosseum's preview is XD's model too: Wes's battle .pkx, which moves and reads quickly, where Colosseum's own
+    // choice was his field model in field_common.fsys, with no motions; every model XD's preview picks is on both discs)
+    lines.push(`static const ColoHeroColorModel colo_hero_${h}_preview_colosseum = ${modelText(previewModel(hero, 'xd'))};`);
+    lines.push(`static const ColoHeroColorModel colo_hero_${h}_preview_xd = ${modelText(previewModel(hero, 'xd'))};`);
+    lines.push(`static const ColoHeroColorRegion colo_hero_${h}_regions[] = {`);
+    for (const region of hero.regions) {
+      const seeds = region.seeds || [];
+      const keep = region.keep || [];
+      lines.push(`  {"${region.id}","${region.label}","${region.part || ''}",colo_hero_${h}_${ident(region.id)}_seeds,${seeds.length},colo_hero_${h}_${ident(region.id)}_keep,${keep.length}},`);
+    }
+    lines.push('};');
+  }
+  const story = new Map(heroes.map(hero => [hero.id, [storyText(hero, 'colosseum'), storyText(hero, 'xd')]]));
+  lines.push('static const ColoHeroColorHero colo_hero_colors[] = {');
+  for (const hero of heroes) {
+    const [sc, sx] = story.get(hero.id);
+    const games = !hero.games ? 3 : hero.games.reduce((mask, game) => mask | (game === 'xd' ? 2 : 1), 0);
+    lines.push(`  {"${hero.id}","${hero.label}",${games},colo_hero_${ident(hero.id)}_regions,${hero.regions.length},colo_hero_${ident(hero.id)}_keep,${(hero.keep || []).length},colo_hero_${ident(hero.id)}_preview_colosseum,colo_hero_${ident(hero.id)}_preview_xd,{${sc.name},${sx.name}},{${sc.n},${sx.n}}},`);
+  }
+  lines.push('};', `#define COLO_HERO_COLOR_HERO_COUNT ${heroes.length}`,
+    `#define COLO_HERO_COLOR_MAX_REGIONS ${Math.max(...heroes.map(hero => hero.regions.length))}`, '#endif', '');
+  return lines.join('\n');
 }
 
 // ---------------------------------------------------------------- what the pinned game reads
@@ -109,7 +235,7 @@ function gameVariables() {
     }
   };
   walk(GAME);
-  walk(path.join(SP, 'port', 'src'));
+  walk(path.join(PORTDIR, 'src'));
   walk(path.join(PORTDIR, 'port-patches'));
   walk(path.join(PORTDIR, 'decomp-patches'));
   return vars;
@@ -148,20 +274,22 @@ function randomizerRow(r, base, read) {
   const known = new Set([...src.matchAll(/\bOPT_\w+ = (\d+)/g)].map(m => Number(m[1])));
   if (opt === RZ.PACKS) return 'Pokémon packs are made by the launcher on a PC';
   if (opt !== undefined && !known.has(opt)) return 'the pinned game does not know it';
-  // the fourth: with Generation 4 Pokémon (sd-extras.js makes them on a PC), when the game takes later generations
+  // the later ones: with their generation's Pokémon (sd-extras.js makes them on a PC), when the game takes later
+  // generations; gen: the generation whose Pokémon row it needs (the fifth's are the sixth's row's: randomizer.js GEN56)
   if (gen !== undefined && gen > 4 && !src.includes('randomizer: later generations')) return 'the pinned game takes no later generations';
-  randBits.push({ id: r.id, bit: opt ?? gen, gen: gen === undefined ? 0 : gen > 4 ? 2 : 1 });
+  randBits.push({ id: r.id, bit: opt ?? gen, gen: gen === undefined ? 0 : gen === RZ.GENERATIONS.randomizerGen4 ? 4 : gen === RZ.GENERATIONS.randomizerGen7 ? 7 : gen > 4 ? 6 : 1 });
   return { kind: 'switch', launcherOnly: true, keys: [], opts: [
     { value: 'false', raw: false, label: 'Off', env: '' }, { value: 'true', raw: true, label: 'On', env: '' }] };
 }
 
 // What the launcher makes on a PC from the disc and the Switch reads from the SD card (sd-extras.js puts it there):
-// a language pack (COLO_LANGUAGE: the pack's folder) and the later generations' file for the battle rules and
-// Generation 4 Pokémon chosen (COLO_POKEMON_PACKS). launcher.c finds them at Play (@LANGUAGE@, generations_env).
+// a language pack (COLO_LANGUAGE: the pack's folder) and the later generations' file for the battle rules, the later
+// generations' Pokémon and the Gen 6 types chosen (COLO_POKEMON_PACKS). launcher.c finds them at Play (@LANGUAGE@,
+// generations_file).
 const LP = require(path.join(SRC, 'language-packs.js'));
 // Button prompts: the launcher draws one strip of icons per style (src/prompts.js drawStrip) for the game
 // (SMS_BUTTON_PROMPT_DIR). On the Switch launcher.c draws them, from what prompts.js would draw (promptIcons, with the
-// Switch's own button layout: port/bindings.txt); the keyboard's needs a keyboard.
+// Switch's own button layout: games/bindings.txt); the keyboard's needs a keyboard.
 const PR = require(path.join(SRC, 'prompts.js'));
 const PROMPT_STYLES = PR.DRAWN.filter(s => s !== 'keyboard');
 function switchPadBindings() {
@@ -198,7 +326,7 @@ function sdRow(r, read) {
   }
   // (the Move Relearner, Colosseum's: the launcher puts it in the game's file of Pokémon, as later generations, main.js
   // preparePokemonPacks; launcher.c picks the file with it, generations_file)
-  if (r.id === 'battleRules' || r.id === 'generation4Pokemon' || r.id === 'moveRelearner') {
+  if (r.id === 'battleRules' || /^generation\dPokemon$/.test(r.id) || r.id === 'fairyType' || r.id === 'moveRelearner') {
     if (!read.has('COLO_POKEMON_PACKS')) return 'the pinned game does not read COLO_POKEMON_PACKS';
     const opts = r.kind === 'select' ? r.options.map(o => ({ value: String(o.value), label: o.label, env: '' }))
       : [{ value: 'false', label: 'Off', env: '' }, { value: 'true', label: 'On', env: '' }];
@@ -229,8 +357,9 @@ function build() {
   const read = gameVariables();
   const deps = dependents();
   const htmlRows = Object.fromEntries(settingsPanes().flatMap(p => p.rows).map(r => [r.id, r]));
+  const allPanes = layoutPanes();
   const base = normalize({ ...cfg.defaults, resolution: undefined });
-  const panes = settingsPanes().filter(p => cfg.panes.includes(p.id));
+  const panes = cfg.panes.map(id => allPanes.find(p => p.id === id)).filter(Boolean);
   const tabs = [], rows = [], left = [];
   for (const pane of panes) {
     const tab = { name: pane.name, rows: [] };
@@ -241,7 +370,8 @@ function build() {
       const rz = sdRow(r, read) ?? randomizerRow(r, base, read);
       if (typeof rz === 'string') { left.push(`${r.id} (${rz})`); continue; }
       if (rz) {
-        const dv = r.id === 'generation4Pokemon' ? String((base.generationPokemon || []).includes(4)) : String(cfg.defaults[r.id] ?? base[r.id]);
+        const later = /^generation(\d)Pokemon$/.exec(r.id);
+        const dv = later ? String((base.generationPokemon || []).includes(Number(later[1]))) : String(cfg.defaults[r.id] ?? base[r.id]);
         const d = rz.opts.findIndex(o => o.value === dv);
         tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: rz.kind, opts: rz.opts, def: d < 0 ? 0 : d, launcherOnly: rz.launcherOnly, keys: rz.keys });
         continue;
@@ -279,8 +409,13 @@ function build() {
       tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: r.kind, opts, def: d, launcherOnly, keys, depOn: dep });
     }
     for (const s of (cfg.switchRows[pane.id] || [])) {
-      const opts = s.options.map(o => ({ value: o.value, label: o.label, env: o.env }));
-      tab.rows.push({ id: s.id, label: s.label, help: s.help, group: 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false });   // (a game's own default: defaults.<game>)
+      // (an option only one game has: games; a row under the launcher's own heading, after one of its rows: group, after)
+      const opts = s.options.filter(o => !o.games || o.games.includes(GAME_ID)).map(o => ({ value: o.value, label: o.label, env: o.env }));
+      const row = { id: s.id, label: s.label, help: s.help, group: s.group || 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false };   // (a game's own default: defaults.<game>)
+      if (row.def < 0) die(`${s.id}: its default is not one of its options`);
+      const at = s.after ? tab.rows.findIndex(r => r.id === s.after) : -1;
+      if (s.after && at < 0) die(`${s.id}: no row ${s.after} on ${pane.id} to go after`);
+      if (at >= 0) tab.rows.splice(at + 1, 0, row); else tab.rows.push(row);
     }
     // the tab tuned for the Switch: each setting held at its Switch value, until the override row (first) is on
     const L = cfg.locked;
@@ -401,17 +536,9 @@ function scaled(img, w, h) {
   return { w, h, px: out };
 }
 
-// "cover", as the launcher's CSS places it (40% center / cover)
-function cover(img, w, h, fx = 0.4) {
-  const s = Math.max(w / img.w, h / img.h), cw = Math.round(w / s), ch = Math.round(h / s);
-  const ox = Math.round((img.w - cw) * fx), oy = Math.round((img.h - ch) / 2);
-  const crop = Buffer.alloc(cw * ch * 4);
-  for (let y = 0; y < ch; y++) img.px.copy(crop, y * cw * 4, ((y + oy) * img.w + ox) * 4, ((y + oy) * img.w + ox + cw) * 4);
-  return scaled({ w: cw, h: ch, px: crop }, w, h);
-}
-
 // ---------------------------------------------------------------- C
-const used = new Set([0x25B6, 0x2190, 0x2192, 0x2191, 0x2193, 0x2713, 0x00B7]);   /* (the screen's own signs) */
+const used = new Set([0x2605, 0x2606, 0x2640, 0x2642, 0x25B6, 0x2190, 0x2192, 0x2191, 0x2193, 0x2713, 0x00B7,
+  0x25B8, 0x25BE, 0x203A, 0x20BD, 0x2014]);   /* (the screen's own signs; ▸ ▾ › ₽ —: the Story editor's, storypage.h) */
 const q = s => { for (const ch of String(s)) if (ch.codePointAt(0) > 255) used.add(ch.codePointAt(0)); return qq(s); };
 const qq = s => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
   .replace(/[^\x20-\x7e]/g, ch => [...Buffer.from(ch, 'utf8')].map(b => '\\' + b.toString(8).padStart(3, '0')).join('')) + '"';
@@ -421,11 +548,21 @@ function main() {
   const { tabs, left, order } = build();
   fs.mkdirSync(OUT, { recursive: true });
 
-  const bg = cover(readPng(path.join(SRC, 'assets', 'launcher-bg.png')), 1280, 720);
+  // (the launcher mark and Play backgrounds are its own assets; only the games' logos are read from the player's disc)
   const mark = scaled(readPng(path.join(SRC, 'assets', 'brand-mark.png')), 96, 96);
-  fs.writeFileSync(path.join(OUT, 'launcher-bg.rgba'), bg.px);
+  const backdrops = [
+    ['colosseum', 'launcher-bg.png'],
+    ['xd', 'xd-launcher-bg.png'],
+  ].map(([id, name]) => {
+    const image = readPng(path.join(SRC, 'assets', name));
+    const compressed = zlib.deflateSync(image.px, { level: 9 });
+    const file = path.join(OUT, `launcher-bg-${id}.z`);
+    fs.writeFileSync(file, compressed);
+    return { id, image, compressed, file };
+  });
+  fs.rmSync(path.join(OUT, 'launcher-bg.rgba'), { force: true });
   fs.writeFileSync(path.join(OUT, 'brand-mark.rgba'), mark.px);
-  const hash = require('node:crypto').createHash('sha1').update(bg.px).update(mark.px).digest('hex').slice(0, 12);
+  const hash = require('node:crypto').createHash('sha1').update(mark.px).digest('hex').slice(0, 12);
 
   const c = [];
   c.push('/* generated by switch-port/launcher/gen.js from the launcher (src/index.html, src/port.js, changelog.json, package.json,');
@@ -495,12 +632,36 @@ function main() {
   }
   c.push('};', `const int lnc_ngames = ${gameIds.length};`, `const char* const lnc_switch_label = ${q(switchLabel)};`, '');
 
+  // the Play page's stage: src/play-stage.js run for the Switch's 1280x720 screen (switch.json stage: its top bar and
+  // Play panel), for each chosen game and each logo shape. The logos come from the player's disc on the console, so
+  // their shape is known only there: here each width / height from STAGE_A0 in steps of 1/STAGE_STEPS, launcher.c
+  // takes the nearest. Per chosen game (lnc_games order) and shape: each game's logo {cx, cy, w, h} and the headline
+  // {cx, top, max width}, in screen pixels.
+  const PS = require(path.join(SRC, 'play-stage.js')), st = cfg.stage;
+  const A0 = 1, STEPS = 100, NA = 301;
+  const logos = [], heads = [];
+  for (const active of gameIds) for (let k = 0; k < NA; k++) {
+    const a = A0 + k / STEPS, aspect = Object.fromEntries(gameIds.map(id => [id, a]));
+    const out = PS.layout({ W: 1280, H: 720, pageTop: st.pageTop, active, panel: false, aspect, banner: null,
+      play: { left: st.play.left, right: st.play.right, top: st.play.top - st.pageTop }, headlineHeight: st.headlineHeight });
+    for (const id of gameIds) { const b = out[id]; logos.push(b.cx, b.cy + st.pageTop, b.w, b.h); }
+    heads.push(out.headline.cx, out.headline.top + st.pageTop, out.headline.maxWidth);
+  }
+  // (a layout play-stage.js can't make for this screen, e.g. after a change to it, stops the build instead of drawing nowhere)
+  if (![...logos, ...heads].every(Number.isFinite) || logos.some((v, i) => i % 4 >= 2 && v <= 0))
+    die('play-stage.js gave no usable layout for the Switch screen (switch.json stage)');
+  const fl = v => (Math.round(v * 10) / 10).toString();
+  c.push(`const float lnc_stage[] = {${logos.map(fl).join(',')}};`, `const float lnc_stage_headline[] = {${heads.map(fl).join(',')}};`);
+  c.push(`const LStage lnc_stage_info = {${A0}, ${STEPS}, ${NA}, ${st.play.left}, ${st.play.right}, ${st.play.top}, ${st.play.height}};`, '');
+
   const homeTitle = (rendererJs.match(/\$\('home-title'\)\.textContent = ready \? '([^']+)'/) || [])[1] || 'Pokémon Colosseum';
   const ready = (rendererJs.match(/needsUpdate \? `[^`]*` : '([^']+)'/) || [])[1] || 'Ready when you are.';
   const play = (rendererJs.match(/: '▶ +(Play)'/) || [])[1] || 'Play';
   const eyebrow = require(path.join(SRC, 'games.js')).GAMES.colosseum.title;   /* (launcher.c shows the game's own) */
   const s = {
     launcher_version: 'v' + pkg.version, game_pin: (pins.PORT_COMMIT || '').slice(0, 7), decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
+    // the games' commits as co-op matches them (src/together.js coopBuild: the game's id and 16 of its commit)
+    colosseum_commit: (pins.PORT_COMMIT || '').slice(0, 16), xd_commit: (pins.XD_PORT_COMMIT || pins.PORT_COMMIT || '').slice(0, 16),
     eyebrow: clean(eyebrow), home_title: homeTitle, ready, play,
     settings: 'Settings', saves_title: byId('saves-title') || 'Saves', saves_intro: clean((html.match(/<h1 id="saves-title">[^<]*<\/h1><p>([^<]*)<\/p>/) || [])[1]),
     saved_games: 'Saved games', backup_saves: byId('backup-saves', 'button') || 'Back up saves', restore_saves: byId('restore-saves', 'button') || 'Restore backup',
@@ -529,16 +690,30 @@ function main() {
   c.push('const LReason lnc_reasons[] = {' + Object.entries(reasons).map(([k, v]) => `{${q(k)}, ${q(v)}}`).join(', ') + '};');
   c.push(`const int lnc_nreasons = ${Object.keys(reasons).length};`);
   c.push(`const int lnc_extra_cp[] = {${[...used].sort((a, b) => a - b).join(', ')}};`, `const int lnc_nextra = ${used.size};`);
-  c.push('', `/* the pictures (${hash}): RGBA, the backdrop as the launcher's CSS places it on a 1280x720 screen */`);
-  c.push(`__asm__(".section .rodata\\n.balign 16\\n.globl lnc_bg_rgba\\nlnc_bg_rgba:\\n.incbin \\"${path.join(OUT, 'launcher-bg.rgba')}\\"\\n"`);
-  c.push(`        ".balign 16\\n.globl lnc_mark_rgba\\nlnc_mark_rgba:\\n.incbin \\"${path.join(OUT, 'brand-mark.rgba')}\\"\\n.text\\n");`);
-  c.push(`const int lnc_bg_w = ${bg.w}, lnc_bg_h = ${bg.h}, lnc_mark_w = ${mark.w}, lnc_mark_h = ${mark.h};`);
+  c.push('', `/* the launcher's mark (${hash}): RGBA */`);
+  c.push(`__asm__(".section .rodata\\n.balign 16\\n.globl lnc_mark_rgba\\nlnc_mark_rgba:\\n.incbin \\"${path.join(OUT, 'brand-mark.rgba')}\\"\\n.text\\n");`);
+  c.push(`const int lnc_mark_w = ${mark.w}, lnc_mark_h = ${mark.h};`);
+  for (const { id, image, compressed, file } of backdrops) {
+    c.push('', `/* the launcher's ${id} Play background: zlib-compressed RGBA */`);
+    c.push(`__asm__(".section .rodata\\n.balign 16\\n.globl lnc_bg_${id}_z\\nlnc_bg_${id}_z:\\n.incbin \\"${file}\\"\\n.text\\n");`);
+    c.push(`const unsigned int lnc_bg_${id}_z_size = ${compressed.length};`);
+    c.push(`const unsigned int lnc_bg_${id}_rgba_size = ${image.px.length};`);
+    c.push(`const int lnc_bg_${id}_w = ${image.w}, lnc_bg_${id}_h = ${image.h};`);
+  }
   c.push('#endif', '');
   // the NRO's version, as the launcher's (link_switch.py reads it)
   fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + '\n');
   const text = c.join('\n');
   const file = path.join(OUT, 'launcher_data.c');
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
+  for (const [name, body] of [['launcher_text.h', textHeader()]]) {
+    const f = path.join(OUT, name);
+    if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) fs.writeFileSync(f, body);
+  }
+  reportIds();
+  const colorsFile = path.join(OUT, 'hero-colors-data.h');
+  const colorsText = heroColorHeader();
+  if (!fs.existsSync(colorsFile) || fs.readFileSync(colorsFile, 'utf8') !== colorsText) fs.writeFileSync(colorsFile, colorsText);
   console.log(`gen.js: ${tabs.map(t => `${t.name} ${t.rows.length}`).join(', ')}; ${rel.length} releases`);
   console.log('gen.js: left out on the Switch: ' + left.join('; '));
 }

@@ -1,0 +1,12 @@
+# why: launcher.c includes the launcher's own headers (storypage.h, ui.h, gen.js's launcher_text.h); an edit to one alone left the old launcher.c.o linked. Switch only.
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -115,6 +115,7 @@ INCLUDES = {'gx_glue.cpp': [P + '/host/shader_keys.inc', P + '/host/xd/shader_ke
+             'randomizer.c': [P + '/host/trainer_sets.h'],   # (Difficulty's Showdown sets: tools/sets/make_trainer_sets.js)
+             # the custom soundtrack's decoder, whose struct both share
+             'music.c': [P + '/host/musicdecode.h'], 'musicdecode.c': [P + '/host/musicdecode.h']}
++if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/*.h')   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
+ def cc(src):
+     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'
+     deps = HEADERS + INCLUDES.get(os.path.basename(src), [])

@@ -2,81 +2,219 @@
 // What the launcher on a PC makes for the game from your own disc, made here for the Switch's SD card: the files the
 // Switch can't make itself. It runs the launcher's own code (../src), as the launcher does before a play.
 //
-//   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" [--sd <folder>] [--languages all|none|fr,de,...]
+//   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" [--xd "Pokemon XD (USA).iso"] [--sd <folder>] [--languages all|none|fr,de,...]
+//                                 [--story <the launcher's story-edits.json>] [--online <the launcher's preferences.json>]
+//                                 [--models [<the launcher's usum-models/models>] [--only <generations file>]]
+// (the launcher's files are found in its data folder on Linux, macOS and Windows when not given: launcherData below)
 //
-// Writes into <folder> (default switch-port/../../switch-sd/switch, the SD card's switch/ folder):
-//   orre-launcher/colosseum/generations/*.bin   later generations (src/generations.js, src/pokemon-packs.js): Generation 4 battle
-//                                 rules, Generation 4 Pokémon, and both, made from Colosseum's disc, each also with the Move
-//                                 Relearner (*-relearner.bin). XD reads Colosseum's
-//                                 too (its host/xd/packs.c), so they go to orre-launcher/pokemon-xd/generations/ as well.
+// Writes into <folder> (default switch-sd/switch in the current folder; its switch/ goes onto the SD card's root):
+//   orre-launcher/generations/*.bin   later generations (src/generations.js, src/pokemon-packs.js), once for both games (XD
+//                                 reads Colosseum's: its host/xd/packs.c): every choice of battle rules (generation 4, 6 or 7),
+//                                 the later generations' Pokémon (4, 6, 7) and the Gen 6 types (Fairy), made from Colosseum's
+//                                 disc, each also with the Move Relearner (*-relearner.bin, Colosseum's only: XD has none).
+//                                 With --models (the 3DS models the launcher made from your ROM: Settings → Later generations,
+//                                 scripts/3ds2pkx/make_models.py) the file carries the later generations' models and the
+//                                 Mega Evolutions' and other forms' (main.js modelLooks, formModelsFor), and mega-evolution.bin
+//                                 goes beside it (COLO_MEGA_EFFECT). Such a file is ~800 MB and all of them some 40 GB, so
+//                                 only one gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin); the others are
+//                                 made without, as always. Its -relearner copy is left out (the Switch plays the file without it).
+//                                 --only without --models makes that one file alone.
+//   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
+//                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
+//                                 story/import.txt: the PC launcher's own versions (its story-edits.json, --story), added on the
+//                                 Switch at its next start.
+//   orre-launcher/battle/data.txt   what the Switch's team builder (Online → Battles, teambuild.c) builds parties from: each
+//                                 generation's Pokémon, moves, items and learnsets, read from Colosseum's disc (team-data.js,
+//                                 the launcher's battle-data.js). battle/import.txt: the PC launcher's parties and room options
+//                                 (--online, its preferences.json), added on the Switch at its next start.
 //   orre-launcher/colosseum/languages/<code>/   the launcher's language packs (src/language-packs.js), downloaded and checked.
-// The Switch launcher (Settings → Gameplay: Battle rules, Generation 4 Pokémon, Language) offers what it finds there.
+//   orre-launcher/pokemon-xd/hero-field/        with --xd: the heroes' field models for XD (src/hero-field-worker.js), so a New
+//                                 Game asks who to play as and Play the story as can be Wes, Brendan, May, Red or Leaf.
+//   orre-launcher/<game>/hero-vehicles/   the world map's ride (Colosseum's motorcycle, XD's scooter) with each hero on it
+//                                 (src/hero-vehicle-worker.js): without them the hero played rides as Wes or Michael.
+// The Switch launcher (Settings → Later generations, Language, Play the story as) offers what it finds there.
+// (The Pokédex, its sprites and 3D models, it reads from the disc itself: launcher.c, dexdisc.c, dexhsd.c.)
 // Nothing here goes into the repository: the files are made from your disc.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SRC = path.join(__dirname, '..', 'src');
+// the launcher at the game's pin (setup.sh's work/launcher-src) when it's there: the files as the pinned game reads them
+const PINNED = path.join(__dirname, 'work', 'launcher-src', 'src');
+const SRC = fs.existsSync(PINNED) ? PINNED : path.join(__dirname, '..', 'src');
 const generations = require(path.join(SRC, 'generations.js'));
 const pokemonPacks = require(path.join(SRC, 'pokemon-packs.js'));
 const languagePacks = require(path.join(SRC, 'language-packs.js'));
 const games = require(path.join(SRC, 'games.js'));
+const mechanics = require(path.join(SRC, 'mechanics.js'));
+const storyEdits = require(path.join(SRC, 'story-edits.js'));
 
 function usage(msg) {
   if (msg) console.error(`sd-extras.js: ${msg}`);
-  console.error('usage: node switch-port/sd-extras.js --colosseum <GC6E01 .iso> [--sd <folder>] [--languages all|none|fr,de,...]');
+  console.error('usage: node switch-port/sd-extras.js --colosseum <GC6E01 .iso> [--xd <GXXE01 .iso>] [--sd <folder>] [--languages all|none|fr,de,...]');
   process.exit(msg ? 1 : 0);
 }
 
-const args = { sd: path.join(__dirname, '..', '..', 'switch-sd', 'switch'), languages: 'all' };
+// The PC launcher's data folder (Electron's userData: the app's name in the system's own place), the first that's there
+function launcherData() {
+  const os = require('node:os'), home = os.homedir();
+  const base = process.platform === 'win32' ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
+    : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+    : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const each = ['colosseum-launcher', 'Colosseum Launcher'].map(name => path.join(base, name));
+  return each.find(dir => fs.existsSync(dir)) || each[0];
+}
+const DATA = launcherData();
+const args = { sd: path.join(process.cwd(), 'switch-sd', 'switch'), languages: 'all',
+  story: path.join(DATA, 'story-edits.json'), online: path.join(DATA, 'preferences.json') };
 for (let i = 2; i < process.argv.length; i++) {
   const k = process.argv[i];
   if (k === '-h' || k === '--help') usage();
-  if (!['--colosseum', '--sd', '--languages'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
+  if (k === '--models' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.models = path.join(DATA, 'usum-models', 'models'); continue; }
+  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--online', '--models', '--only'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
   args[k.slice(2)] = process.argv[++i];
 }
 if (!args.colosseum) usage('give your own Pokémon Colosseum disc with --colosseum');
+if (args.models && !fs.existsSync(path.join(args.models, 'mega-evolution.bin'))) usage(`no 3DS models in ${args.models} (no mega-evolution.bin): make them in the PC launcher first (Settings → Later generations → Pokémon models → 3DS Pokémon ROM), or give their folder after --models`);
+if (args.models && !args.only) args.only = 'rules7-pokemon4-pokemon6-pokemon7.bin';
 
 // the disc: the North American one (GC6E01, revision 0), as the game needs
 const head = Buffer.alloc(8);
-const fd = fs.openSync(args.colosseum, 'r'); fs.readSync(fd, head, 0, 8, 0); fs.closeSync(fd);
-const want = games.GAMES.colosseum;
-if (head.toString('latin1', 0, 6) !== want.discId) usage(`${args.colosseum} is ${head.toString('latin1', 0, 6)}, not ${want.name} (${want.discId})`);
-if (head[7] !== want.revision) usage(`${args.colosseum} is revision ${head[7]}; the game needs revision ${want.revision}`);
+function checkDisc(file, want) {
+  const fd = fs.openSync(file, 'r'); fs.readSync(fd, head, 0, 8, 0); fs.closeSync(fd);
+  if (head.toString('latin1', 0, 6) !== want.discId) usage(`${file} is ${head.toString('latin1', 0, 6)}, not ${want.name} (${want.discId})`);
+  if (head[7] !== want.revision) usage(`${file} is revision ${head[7]}; the game needs revision ${want.revision}`);
+}
+checkDisc(args.colosseum, games.GAMES.colosseum);
+if (args.xd) checkDisc(args.xd, games.GAMES.xd);
 
 const dirs = { colosseum: path.join(args.sd, 'orre-launcher', 'colosseum'), xd: path.join(args.sd, 'orre-launcher', 'pokemon-xd') };   // (the games' folders, in the Orre Launcher's)
+const GENERATIONS = path.join(args.sd, 'orre-launcher', 'generations');   // (both games', launcher.c generations_file)
 
-// ---- later generations: each choice the Switch launcher offers is a file, named by it (launcher.c generations_env)
-function fileName(rules, pokemon) {
-  return [rules > generations.COLOSSEUM_RULES ? `rules${rules}` : '', ...pokemon.map(g => `pokemon${g}`)].filter(Boolean).join('-') + '.bin';
+// ---- later generations: each choice the Switch launcher offers is a file, named by it (launcher.c generations_file):
+// rules6-pokemon4-pokemon7-fairy-relearner.bin. -fairy only where the rules haven't the Gen 6 types already.
+function fileName(chosen) {
+  const fairy = chosen.fairyType && !mechanics.preset(chosen.battleRules).includes('gen6Types');
+  return [chosen.battleRules > generations.COLOSSEUM_RULES ? `rules${chosen.battleRules}` : '', ...chosen.generationPokemon.map(g => `pokemon${g}`),
+    fairy ? 'fairy' : ''].filter(Boolean).join('-') + '.bin';
 }
 function makeGenerations() {
-  const later = generations.available().map(each => each.generation).filter(g => g > generations.COLOSSEUM_RULES);
-  console.log(`== later generations from ${path.basename(args.colosseum)}: ${later.map(g => `Generation ${g}`).join(', ')}`);
+  const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
+  const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
+  console.log(`== later generations from ${path.basename(args.colosseum)}: rules of ${rulesOf.join(', ')}, Pokémon of ${species.join(', ')}`);
   const tables = pokemonPacks.readGameTables(args.colosseum);
-  const made = [];
-  for (const rules of [generations.COLOSSEUM_RULES, ...later])
-    for (let mask = 0; mask < 1 << later.length; mask++) {
-      const pokemon = later.filter((_, i) => mask & (1 << i));
-      const chosen = generations.normalize({ battleRules: rules, generationPokemon: pokemon });
-      if (chosen.battleRules <= generations.COLOSSEUM_RULES && !chosen.generationPokemon.length) continue;   // the game as it is
-      const built = generations.build(tables, chosen);
-      const { pokemon: rows, problems } = pokemonPacks.generationPokemon(tables, built);
-      for (const p of problems) console.log(`  ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
-      const name = fileName(chosen.battleRules, chosen.generationPokemon);
-      // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off, main.js
-      // preparePokemonPacks); its file alone the Switch launcher writes itself
-      for (const relearner of [false, true]) {
-        const data = pokemonPacks.compile({ pokemon: rows, moves: built.moves, rules: built.rules, relearner });
-        const file = relearner ? name.replace(/\.bin$/, '-relearner.bin') : name;
-        for (const dir of Object.values(dirs)) {
-          fs.mkdirSync(path.join(dir, 'generations'), { recursive: true });
-          fs.writeFileSync(path.join(dir, 'generations', file), data);
+  // (the most the game reads, as the launcher checks it: port.js packsFileLimit, from the pinned game's host/colo.h)
+  const colo = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'colo.h');
+  const m = fs.existsSync(colo) && /^#define COLO_PACKS_FILE_MIB (\d+)\b/m.exec(fs.readFileSync(colo, 'utf8'));
+  const limit = m ? Number(m[1]) << 20 : Infinity;
+  const made = new Set(), lines = [];
+  for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
+  if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
+    for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
+  for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
+    for (let mask = 0; mask < 1 << species.length; mask++)
+      for (const fairyType of [false, true]) {
+        const chosen = generations.normalize({ battleRules, generationPokemon: species.filter((_, i) => mask & (1 << i)), fairyType });
+        const name = fileName(chosen);
+        if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
+        made.add(name);
+        const models = args.models && name === args.only ? args.models : null;   // (the one file with the 3DS models)
+        // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks), with no packs; the 3DS
+        // models for every later generation with --models (main.js modelLooks with each source '3ds'), else none
+        const built = generations.build(tables, chosen);
+        const looks = models ? { sources: { 4: '3ds', 5: '3ds', 6: '3ds', 7: '3ds' }, modelsDirectories: { 4: models, 5: models, 6: models, 7: models },
+          formsDirectory: models, ownSource: 'original' } : {};
+        const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
+        // (female models: the later generations' only, the game's own Pokémon keep the disc's as ownSource original does)
+        const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds: national => national > 386 }) : [];
+        for (const p of problems) console.log(`  ${name}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
+        const own = pokemonPacks.ownRows(tables, built, pokemon, []);
+        // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off); its file alone
+        // the Switch launcher writes itself
+        for (const relearner of models ? [false] : [false, true]) {
+          const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner,
+            looks: [], types: built.types, speciesChanges: built.speciesChanges, forms }, limit);
+          if (bytes.length > limit) { console.log(`  ${name}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); break; }
+          const file = relearner ? name.replace(/\.bin$/, '-relearner.bin') : name;
+          // (a relearner copy without the models would be played in place of this one)
+          if (models) fs.rmSync(path.join(GENERATIONS, name.replace(/\.bin$/, '-relearner.bin')), { force: true });
+          fs.mkdirSync(GENERATIONS, { recursive: true });
+          fs.writeFileSync(path.join(GENERATIONS, file), bytes);
         }
+        lines.push(`${name} (${pokemon.length} Pokémon, ${forms.length} forms, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
       }
-      made.push(`${name} (${rows.length} Pokémon, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''})`);
-    }
-  for (const m of made) console.log(`  ${m}`);
+  for (const l of lines) console.log(`  ${l}`);
+  // (the effect the game plays as a Pokémon Mega Evolves: launcher.c COLO_MEGA_EFFECT)
+  const to = path.join(GENERATIONS, 'mega-evolution.bin');
+  if (args.models) fs.copyFileSync(path.join(args.models, 'mega-evolution.bin'), to); else if (!args.only) fs.rmSync(to, { force: true });
+}
+
+// ---- the Story editor on the Switch (launcher.c's Story editor page, host/storyedit.c): everything the PC's editor reads
+// from the disc (story-edits.js readStoryData) and the later generations' Pokémon, moves and items it offers (main.js
+// storyLaterLists, without packs), with which of them each choice of Settings → Later generations gives the game (the
+// lines V: the Switch compiles a version at each Play as main.js prepareStoryEdits does, compileEdits's `available`).
+// Into orre-launcher/<game>/story/data.txt, tab-separated lines (storyedit.c story_load reads them). The PC launcher's
+// own versions (--story, its story-edits.json) go to story/import.txt: the Switch adds the ones it hasn't at its next start.
+const { storyDataText, versionsText, storyLaterLists } = require('./story-data.js');
+function makeStory() {
+  const tables = pokemonPacks.readGameTables(args.colosseum);
+  const store = fs.existsSync(args.story) ? storyEdits.normalizeStore(JSON.parse(fs.readFileSync(args.story, 'utf8'))) : null;
+  for (const [game, iso] of [['colosseum', args.colosseum], ['xd', args.xd]]) {
+    if (!iso) continue;
+    const disc = storyEdits.readStoryData(iso), later = storyLaterLists(disc, tables);
+    const dir = path.join(dirs[game], 'story');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.rmSync(path.join(dirs[game], 'story-edits.txt'), { force: true });   // (made by the Switch at each Play now)
+    fs.writeFileSync(path.join(dir, 'data.txt'), storyDataText(disc, later));
+    console.log(`== ${game}: the Story editor's data (${disc.trainers.length} trainers, ${Object.keys(disc.shadows).length} Shadow Pokémon, ${disc.shops.length} shops; later ${later.species.length} Pokémon, ${later.moves.length} moves, ${later.items.length} items) into ${dir}`);
+    const entry = store?.[game];
+    if (!entry?.versions.length) { fs.rmSync(path.join(dir, 'import.txt'), { force: true }); continue; }
+    const all = list => list.map(each => ({ ...each, available: true }));
+    const data = { ...disc, later: { species: all(later.species), moves: all(later.moves), items: all(later.items),
+      shadows: { ok: true, pool: storyEdits.ADDED_SHADOWS[game] }, prices: { ok: true }, hidden: { ok: true, on: true }, partial: false } };
+    fs.writeFileSync(path.join(dir, 'import.txt'), versionsText({ active: entry.active, versions: entry.versions.map(v => storyEdits.normalizeVersion(v, data)) }));
+    console.log(`  the PC launcher's ${entry.versions.length} version(s) into ${path.join(dir, 'import.txt')}: the Switch adds them at its next start`);
+  }
+}
+// ---- the team builder's data and the PC's parties (team-data.js), once for both games: orre-launcher/battle/
+function makeTeams() {
+  const { teamDataText, onlineText } = require('./team-data.js');
+  const dir = path.join(args.sd, 'orre-launcher', 'battle');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'data.txt'), teamDataText(args.colosseum));
+  console.log(`== the team builder's data from ${path.basename(args.colosseum)} into ${dir}`);
+  let online = null;
+  try { online = JSON.parse(fs.readFileSync(args.online, 'utf8')).online; } catch (_) { /* no PC launcher here */ }
+  if (!online) { fs.rmSync(path.join(dir, 'import.txt'), { force: true }); return; }
+  fs.writeFileSync(path.join(dir, 'import.txt'), onlineText(online));
+  console.log(`  the PC launcher's ${online.parties?.length || 0} parties and room options into ${path.join(dir, 'import.txt')}: the Switch adds them at its next start`);
+}
+// ---- the heroes' models made from a disc by the launcher's own workers, as main.js runs them before a play, each into a
+// folder of its own, then copied whole into the game's folder: XD's field models (src/hero-field-worker.js, hero-field/,
+// the game's COLO_HERO_FIELD) and both games' rides between places with each hero on them (src/hero-vehicle-worker.js,
+// hero-vehicles/, COLO_HERO_VEHICLES)
+function makeHeroModels(workerFile, game, rom, into, what) {
+  if (!rom) return Promise.resolve();
+  const { Worker } = require('node:worker_threads');
+  const os = require('node:os');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hero-models-'));
+  console.log(`== ${what} from ${path.basename(rom)} (a minute or two)`);
+  return new Promise((resolve, reject) => {
+    // (the launcher at the game's pin, setup.sh's work/launcher-src, when it's there: the models as the pinned game reads them)
+    const pinned = path.join(__dirname, 'work', 'launcher-src', 'src', workerFile);
+    const worker = new Worker(fs.existsSync(pinned) ? pinned : path.join(SRC, workerFile), { workerData: { rom, game, root } });
+    worker.once('error', reject);
+    worker.once('message', ({ folder, error }) => {
+      worker.terminate();
+      if (error || !folder) return reject(new Error(`${what} couldn't be made: ${error || 'no folder'}`));
+      fs.rmSync(into, { recursive: true, force: true });
+      fs.cpSync(folder, into, { recursive: true });
+      fs.rmSync(root, { recursive: true, force: true });
+      const made = JSON.parse(fs.readFileSync(path.join(into, 'made.json'), 'utf8'));
+      console.log(`  ${made.heroes.join(', ')} into ${into}${Object.keys(made.failed || {}).length ? `; not all made: ${Object.keys(made.failed).join(', ')}` : ''}`);
+      resolve();
+    });
+  });
 }
 
 // ---- language packs: the launcher's catalog, downloaded and checked as the launcher installs them
@@ -97,6 +235,11 @@ async function makeLanguages() {
 
 (async () => {
   makeGenerations();
+  makeStory();
+  makeTeams();
+  await makeHeroModels('hero-field-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-field'), "the heroes' field models for XD");
+  await makeHeroModels('hero-vehicle-worker.js', 'colosseum', args.colosseum, path.join(dirs.colosseum, 'hero-vehicles'), "the heroes' rides between places for Colosseum");
+  await makeHeroModels('hero-vehicle-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-vehicles'), "the heroes' rides between places for XD");
   await makeLanguages();
-  console.log(`Copy ${args.sd} to the SD card's switch/ folder as usual.`);
+  console.log(`Done. Copy the folder ${args.sd} onto your SD card's root (it merges with the switch folder there).`);
 })().catch(error => { console.error(`sd-extras.js: ${error.message}`); process.exit(1); });

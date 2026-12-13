@@ -1,0 +1,93 @@
+# why: XD encodes every pack cry to DSP-ADPCM at each start, ~20 s on the console with a frozen screen after the models; on the Switch the archive is kept on the SD card (cache/xd-cries.bin, keyed by the cries) and made once behind the loading screen. Switch only.
+diff --git a/host/xd/cries.c b/host/xd/cries.c
+--- a/host/xd/cries.c
++++ b/host/xd/cries.c
+@@ -146,15 +146,78 @@ static u8* stream_of(const Cry* c, u8* head, u32* data_n)
+     return data;
+ }
+ 
++#ifdef __SWITCH__
++/* Encoding every cry takes ~20 s on the console at each start: the archive is kept on the SD card, keyed by the cries
++ * it was made from (the same bytes as made anew). */
++#include "../horizon.h"
++#include <stdint.h>
++void colo_preload_progress(const char* title, const char* note, unsigned long long done, unsigned long long total);
++#define CRIES_CACHE COLO_SWITCH_DIR "/cache/xd-cries.bin"
++static const char CRIES_MAGIC[8] = { 'X', 'D', 'C', 'R', 'Y', 'v', '1', 0 };
++static uint64_t cries_key(void)
++{
++    uint64_t h = 1469598103934665603ull;
++#define MIX(b) (h = (h ^ (u8)(b)) * 1099511628211ull)
++    for (u32 k = 0; k < ncries; k++) {
++        const Cry* c = &cries[k];
++        for (int i = 0; i < 4; i++) { MIX(c->rate >> (8 * i)); MIX(c->n >> (8 * i)); }
++        MIX(c->species); MIX(c->species >> 8);
++        for (u32 i = 0; i < c->n * 2; i++) MIX(c->pcm[i]);
++    }
++#undef MIX
++    return h;
++}
++/* the archive kept, or NULL: n and its table of contents' size */
++static u8* cries_cached(uint64_t key, u32* n, u32* toc)
++{
++    FILE* f = fopen(CRIES_CACHE, "rb");
++    if (!f) return NULL;
++    struct { char magic[8]; uint64_t key; u32 n, toc; } h;
++    u8* d = NULL;
++    if (fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, CRIES_MAGIC, 8) && h.key == key && h.n && h.n < (256u << 20)
++        && (d = malloc(h.n)) && fread(d, 1, h.n, f) == h.n) { *n = h.n; *toc = h.toc; }
++    else { free(d); d = NULL; }
++    fclose(f);
++    return d;
++}
++static void cries_keep(uint64_t key, const u8* d, u32 n, u32 toc)
++{
++    struct { char magic[8]; uint64_t key; u32 n, toc; } h;
++    memcpy(h.magic, CRIES_MAGIC, 8); h.key = key; h.n = n; h.toc = toc;
++    FILE* f = fopen(CRIES_CACHE ".new", "wb");
++    if (!f) return;
++    const int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(d, 1, n, f) == n;
++    if (fclose(f) || !ok) { remove(CRIES_CACHE ".new"); return; }
++    remove(CRIES_CACHE);   /* (Horizon's rename doesn't replace a file) */
++    if (rename(CRIES_CACHE ".new", CRIES_CACHE)) remove(CRIES_CACHE ".new");
++}
++#endif
++
+ /* At the disc's opening (host/xd/packs.c's colo_pokemon_packs_init): the archive of every cry, laid out as XD's own */
+ void colo_xd_cries_init(void)
+ {
+     if (!ncries || added) return;
++#ifdef __SWITCH__
++    const uint64_t key = cries_key();
++    {
++        u32 cn = 0, ctoc = 0;
++        u8* kept = cries_cached(key, &cn, &ctoc);
++        if (kept && colo_disc_add_file("stm_pack_cries.fsys", kept, cn) >= 0) {
++            added = 1; toc_size = ctoc;
++            colo_log("pokemon packs: %u cries streamed as XD's (%u KB, kept on the SD card)\n", ncries, cn >> 10);
++            return;
++        }
++        free(kept);
++    }
++#endif
+     u32 entries = ncries * 2, list = 0x60, names = (list + entries * 4 + 15) & ~15u, records = (names + entries * 16 + 15) & ~15u;
+     u32 toc = align32(records + entries * RECORD), size = toc;
+     u8** blobs = calloc(entries, sizeof *blobs);
+     u32* blob_n = calloc(entries, sizeof *blob_n);
+     for (u32 k = 0; k < ncries; k++) {
++#ifdef __SWITCH__
++        colo_preload_progress("Preparing Pokemon cries", "Made once, then kept on the SD card.", k, ncries);
++#endif
+         blobs[k * 2] = malloc(HEAD_N); blob_n[k * 2] = HEAD_N;
+         blobs[k * 2 + 1] = stream_of(&cries[k], blobs[k * 2], &blob_n[k * 2 + 1]);
+         if (!blobs[k * 2 + 1]) blob_n[k * 2 + 1] = 0;
+@@ -179,6 +242,9 @@ void colo_xd_cries_init(void)
+     }
+     free(blobs); free(blob_n);
+     memcpy(f + n - 4, "FSYS", 4);
++#ifdef __SWITCH__
++    cries_keep(key, f, n, toc);
++#endif
+     if (colo_disc_add_file("stm_pack_cries.fsys", f, n) >= 0) { added = 1; toc_size = toc; colo_log("pokemon packs: %u cries streamed as XD's (%u KB)\n", ncries, n >> 10); }
+     else free(f);
+ }

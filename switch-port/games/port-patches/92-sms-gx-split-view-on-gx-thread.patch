@@ -1,0 +1,36 @@
+# why: split-screen co-op crashed Colosseum on the Switch at its first split frame (HW, 2026-12-13: the GL thread jumped through a torn command). host/coop.c's GXPC_SetSplitView/SetSplitFrameHeight/SetViewFix ran on the game's thread and flushed batches beside the GX thread (two writers of the GL ring); XD's split (host/xd/coop.c) also saves/restores the GX state and sets its replay and projection scale there, out of order with the FIFO runs the GX thread plays. They go through the GX thread's queue now, in order; SetViewFix as a copy of the caller's matrix, SaveState waits only the first time (it makes the buffer). gx_gxthread.cpp is the Switch's own GX thread.
+diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
+--- a/ext/sms_gx/src/gx_gxthread.cpp
++++ b/ext/sms_gx/src/gx_gxthread.cpp
+@@ -1012,6 +1012,31 @@ GXT_ASYNC(GXPC_SetHud, (int on), (on))
+ GXT_ASYNC(GXPC_SetWidescreen, (float widthOver43), (widthOver43))
+ GXT_ASYNC(GXPC_SetWidescreenAuto, (int on), (on))
+ GXT_ASYNC(GXPC_SkipNextPresent, (int skip), (skip))
++// split-screen co-op (host/coop.c, host/xd/coop.c): in order with the drawing they place; run on the game's thread
++// they flushed batches beside the GX thread's and the GL thread ran a torn command (HW crash, 2026-12-13)
++GXT_ASYNC(GXPC_SetSplitView, (int on, float x, float y, float w, float h), (on, x, y, w, h))
++GXT_ASYNC(GXPC_SetSplitFrameHeight, (float h), (h))
++GXT_ASYNC(GXPC_SetSplitProj, (float xScale), (xScale))
++GXT_ASYNC(GXPC_SetReplay, (int on), (on))
++GXT_ASYNC(GXPC_RestoreState, (const void* kept), (kept))
++void __real_GXPC_SetViewFix(const float* m);
++void __wrap_GXPC_SetViewFix(const float* m) {   // (the caller's matrix changes each view: queued as a copy)
++    if (!gxt::forwardAlways()) return __real_GXPC_SetViewFix(m);
++    struct Fix { float m[12]; bool on; } f{};
++    f.on = m != nullptr;
++    if (m) memcpy(f.m, m, sizeof f.m);
++    gxt::post([=] { __real_GXPC_SetViewFix(f.on ? f.m : nullptr); });
++}
++void* __real_GXPC_SaveState(void* keep);
++void* __wrap_GXPC_SaveState(void* keep) {   // (the first call makes the buffer: waits; later ones only fill it, queued)
++    if (!gxt::forwardAlways()) return __real_GXPC_SaveState(keep);
++    if (!keep) {
++        gxt::sync("GXPC_SaveState", [&] { keep = __real_GXPC_SaveState(nullptr); });
++        return keep;
++    }
++    gxt::post([=] { __real_GXPC_SaveState(keep); });
++    return keep;
++}
+ GXT_SYNC(GXPC_SetWindowIcon, (const uint8_t* rgba, int w, int h), (rgba, w, h))
+ GXT_SYNC(GXPC_SetWindowTitle, (const char* title), (title))
+ 

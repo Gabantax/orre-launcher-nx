@@ -1,0 +1,21 @@
+# why: Horizon's rename() doesn't replace an existing file, so every card write over a file failed on the Switch (card-slot: Continue stayed on an empty slot, "no save on the Memory Card"; .stat). Switch only.
+diff --git a/host/card.c b/host/card.c
+--- a/host/card.c
++++ b/host/card.c
+@@ -74,6 +74,16 @@ static int replace_file(const char* from, const char* to)
+ {
+ #ifdef _WIN32
+     return MoveFileExA(from, to, 0x1 | 0x8) ? 0 : -1;   /* MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH */
++#elif defined(__SWITCH__)
++    /* Horizon's rename doesn't replace a file either: the old one steps aside as to.old (no card file's name, so never
++     * read as a save; a crash between the renames leaves it to put back by hand), then goes */
++    if (!rename(from, to)) return 0;
++    char old[640]; snprintf(old, sizeof old, "%s.old", to);
++    remove(old);
++    if (rename(to, old)) return -1;
++    if (rename(from, to)) { rename(old, to); return -1; }
++    remove(old);
++    return 0;
+ #else
+     return rename(from, to);
+ #endif

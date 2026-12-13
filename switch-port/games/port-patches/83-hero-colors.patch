@@ -1,0 +1,356 @@
+# Recolors the selected story hero from the launcher and applies it to base and replacement textures.
+diff --git a/ext/sms_gx/src/gx_hires.cpp b/ext/sms_gx/src/gx_hires.cpp
+--- a/ext/sms_gx/src/gx_hires.cpp
++++ b/ext/sms_gx/src/gx_hires.cpp
+@@ -28,11 +28,13 @@
+ #include "gx_glcache.h"
+ #include "gx_glthread.h"
+ #include "gx_path.h"
++#include "../../../host/hero-colors-data.h"
+ 
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
+@@ -94,6 +96,252 @@ static uint8_t* loadImage(const std::string& path, int* w, int* h) {
+ 
+ namespace gx {
+ 
++uint64_t xxh64(const void* data, size_t len, uint64_t seed);
++
++struct HeroColor {
++    uint8_t rgb[3] = {0, 0, 0};
++    bool set = false;
++};
++
++// The heroes' chosen colours (COLO_HERO_COLORS) and the disc textures of each hero's story models, by the hash the game
++// names them by (COLO_HERO_TEXTURES, the launcher's list: hero-story.js STORY_MODELS): only those are repainted.
++static std::once_flag s_heroColorsOnce;
++static std::vector<std::vector<HeroColor>> s_heroColors;
++static std::unordered_map<uint64_t, int> s_heroTextures;
++static std::mutex s_heroCacheMu;
++static std::unordered_map<uint64_t, std::vector<uint8_t>> s_heroCache;   // (hash + level) -> the repainted texels
++
++static void loadHeroColors() {
++    s_heroColors.resize(COLO_HERO_COLOR_HERO_COUNT);
++    for (size_t h = 0; h < s_heroColors.size(); h++)
++        s_heroColors[h].resize(colo_hero_colors[h].nregions);
++
++    const char* path = getenv("COLO_HERO_COLORS");
++    if (!path || !*path) return;
++
++    FILE* file = fopen(path, "r");
++    if (!file) {
++        fprintf(stderr, "hero colors: couldn't read %s\n", path);
++        return;
++    }
++
++    char line[128];
++    while (fgets(line, sizeof line, file)) {
++        char heroId[32], regionId[32], hex[16];
++        if (sscanf(line, "%31s %31s %15s", heroId, regionId, hex) != 3 || strlen(hex) != 6) continue;
++        char* end = nullptr;
++        unsigned long value = strtoul(hex, &end, 16);
++        if (!end || *end) continue;
++        for (size_t h = 0; h < s_heroColors.size(); h++) {
++            if (strcmp(heroId, colo_hero_colors[h].id)) continue;
++            for (size_t r = 0; r < s_heroColors[h].size(); r++) {
++                if (strcmp(regionId, colo_hero_colors[h].regions[r].id)) continue;
++                HeroColor& color = s_heroColors[h][r];
++                color.rgb[0] = uint8_t(value >> 16);
++                color.rgb[1] = uint8_t(value >> 8);
++                color.rgb[2] = uint8_t(value);
++                color.set = true;
++            }
++        }
++    }
++    fclose(file);
++
++    const char* list = getenv("COLO_HERO_TEXTURES");
++    if (!list || !(file = fopen(list, "r"))) {
++        fprintf(stderr, "hero colors: no texture list (%s): nothing repainted\n", list ? list : "COLO_HERO_TEXTURES unset");
++        return;
++    }
++    while (fgets(line, sizeof line, file)) {
++        char heroId[32];
++        unsigned long long hash;
++        if (sscanf(line, "%31s %llx", heroId, &hash) != 2) continue;
++        for (size_t h = 0; h < s_heroColors.size(); h++) {
++            bool painted = false;
++            for (const HeroColor& color : s_heroColors[h]) painted |= color.set;
++            if (painted && !strcmp(heroId, colo_hero_colors[h].id)) s_heroTextures.emplace(hash, int(h));
++        }
++    }
++    fclose(file);
++    logmsg("hero colors: %zu textures to repaint", s_heroTextures.size());
++}
++
++bool heroColorsActive() {
++    std::call_once(s_heroColorsOnce, loadHeroColors);
++    return !s_heroTextures.empty();
++}
++
++static int heroColorsHero(uint64_t hash) {
++    auto it = s_heroTextures.find(hash);
++    return it == s_heroTextures.end() ? -1 : it->second;
++}
++
++int heroColorsHeroOf(const uint8_t* data, size_t bytes) {
++    return heroColorsActive() ? heroColorsHero(xxh64(data, bytes, 0)) : -1;
++}
++
++static void rgbToHsl(const uint8_t* rgb, double* hue, double* saturation, double* lightness) {
++    double r = rgb[0] / 255.0, g = rgb[1] / 255.0, b = rgb[2] / 255.0;
++    double hi = fmax(r, fmax(g, b)), lo = fmin(r, fmin(g, b));
++    double delta = hi - lo;
++    *lightness = (hi + lo) / 2.0;
++    *hue = *saturation = 0.0;
++    if (delta == 0.0) return;
++    *saturation = delta / (1.0 - fabs(2.0 * *lightness - 1.0));
++    if (hi == r) *hue = fmod((g - b) / delta, 6.0);
++    else if (hi == g) *hue = (b - r) / delta + 2.0;
++    else *hue = (r - g) / delta + 4.0;
++    *hue /= 6.0;
++    if (*hue < 0.0) *hue += 1.0;
++}
++
++static double hueChannel(double p, double q, double t) {
++    if (t < 0.0) t += 1.0;
++    if (t > 1.0) t -= 1.0;
++    if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
++    if (t < 1.0 / 2.0) return q;
++    if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
++    return p;
++}
++
++static double rgbLightness(const uint8_t* rgb) {
++    double r = rgb[0] / 255.0, g = rgb[1] / 255.0, b = rgb[2] / 255.0;
++    return (fmax(r, fmax(g, b)) + fmin(r, fmin(g, b))) / 2.0;
++}
++
++static void hslToRgb(double hue, double saturation, double lightness, uint8_t* rgb) {
++    double r, g, b;
++    if (saturation == 0.0) r = g = b = lightness;
++    else {
++        double q = lightness < 0.5 ? lightness * (1.0 + saturation) : lightness + saturation - lightness * saturation;
++        double p = 2.0 * lightness - q;
++        r = hueChannel(p, q, hue + 1.0 / 3.0);
++        g = hueChannel(p, q, hue);
++        b = hueChannel(p, q, hue - 1.0 / 3.0);
++    }
++    rgb[0] = uint8_t(lround(r * 255.0));
++    rgb[1] = uint8_t(lround(g * 255.0));
++    rgb[2] = uint8_t(lround(b * 255.0));
++}
++
++static bool heroColorsRecolorWith(int player, uint8_t* rgba, uint32_t w, uint32_t h,
++                                  const std::vector<HeroColor>& chosen) {
++    if (!rgba || !w || !h || player < 0 || size_t(player) >= s_heroColors.size()) return false;
++    const ColoHeroColorHero& hero = colo_hero_colors[player];
++    bool hasCustomColor = false;
++    for (const HeroColor& color : chosen) hasCustomColor |= color.set;
++    if (!hasCustomColor) return false;
++    size_t texels = size_t(w) * h;
++    std::vector<int16_t> pixelRegions(texels, -1);
++    std::vector<size_t> regionCounts(hero.nregions, 0);
++    std::vector<int> partSources(hero.nregions, -1);
++    std::vector<uint8_t> activeParts(hero.nregions, 0), suppressedRegions(hero.nregions, 0);
++    const int maxDistance = 3 * 52 * 52;
++
++    for (size_t r = 0; r < hero.nregions; r++) {
++        const ColoHeroColorRegion& region = hero.regions[r];
++        if (!region.part[0] || !region.nkeep) continue;
++        size_t keepPixels = 0;
++        for (size_t i = 0; i < texels && keepPixels < 2; i++) {
++            const uint8_t* pixel = rgba + i * 4;
++            if (pixel[3] < 32) continue;
++            for (size_t s = 0; s < region.nkeep; s++) {
++                const uint8_t* seed = region.keep[s];
++                int dr = int(pixel[0]) - seed[0], dg = int(pixel[1]) - seed[1], db = int(pixel[2]) - seed[2];
++                if (dr * dr + dg * dg + db * db <= maxDistance) { keepPixels++; break; }
++            }
++        }
++        if (keepPixels < 2) continue;
++        for (size_t source = 0; source < hero.nregions; source++) {
++            if (!strcmp(region.part, hero.regions[source].id) && hero.regions[source].nseeds) {
++                partSources[r] = int(source);
++                activeParts[r] = 1;
++                suppressedRegions[source] = 1;
++                break;
++            }
++        }
++    }
++
++    for (size_t i = 0; i < texels; i++) {
++        const uint8_t* pixel = rgba + i * 4;
++        if (pixel[3] < 32) continue;
++        int bestDistance = maxDistance + 1;
++        int bestRegion = -1;
++        for (size_t r = 0; r < hero.nregions; r++) {
++            if (suppressedRegions[r]) continue;
++            const ColoHeroColorRegion& region = hero.regions[r];
++            const uint8_t (*seeds)[3] = region.seeds;
++            size_t nseeds = region.nseeds;
++            if (!nseeds && activeParts[r]) {
++                const ColoHeroColorRegion& source = hero.regions[partSources[r]];
++                seeds = source.seeds;
++                nseeds = source.nseeds;
++            }
++            for (size_t s = 0; s < nseeds; s++) {
++                const uint8_t* seed = seeds[s];
++                int dr = int(pixel[0]) - seed[0], dg = int(pixel[1]) - seed[1], db = int(pixel[2]) - seed[2];
++                int distance = dr * dr + dg * dg + db * db;
++                if (distance < bestDistance) {
++                    bestDistance = distance;
++                    bestRegion = int(r);
++                }
++            }
++        }
++        if (bestRegion < 0 || bestDistance > maxDistance) continue;
++
++        int keepDistance = maxDistance + 1;
++        for (size_t s = 0; s < hero.nkeep; s++) {
++            const uint8_t* seed = hero.keep[s];
++            int dr = int(pixel[0]) - seed[0], dg = int(pixel[1]) - seed[1], db = int(pixel[2]) - seed[2];
++            keepDistance = std::min(keepDistance, dr * dr + dg * dg + db * db);
++        }
++        const ColoHeroColorRegion& region = hero.regions[bestRegion];
++        for (size_t s = 0; s < region.nkeep; s++) {
++            const uint8_t* seed = region.keep[s];
++            int dr = int(pixel[0]) - seed[0], dg = int(pixel[1]) - seed[1], db = int(pixel[2]) - seed[2];
++            keepDistance = std::min(keepDistance, dr * dr + dg * dg + db * db);
++        }
++        if (keepDistance <= bestDistance) continue;
++        pixelRegions[i] = int16_t(bestRegion);
++        regionCounts[bestRegion]++;
++    }
++
++    bool changed = false;
++    for (size_t r = 0; r < hero.nregions; r++) {
++        if (!chosen[r].set || regionCounts[r] < std::max<size_t>(12, texels / 80)) continue;
++        double targetHue, targetSaturation, targetLightness;
++        rgbToHsl(chosen[r].rgb, &targetHue, &targetSaturation, &targetLightness);
++        (void)targetLightness;
++        for (size_t i = 0; i < texels; i++) {
++            if (pixelRegions[i] != int16_t(r)) continue;
++            uint8_t* pixel = rgba + i * 4;
++            hslToRgb(targetHue, targetSaturation, rgbLightness(pixel), pixel);
++            changed = true;
++        }
++    }
++    return changed;
++}
++
++// Repaints one level of a listed texture (`hash` its name's hash), once: later uploads copy the result.
++void heroColorsRecolor(int hero, uint64_t hash, uint32_t level, uint8_t* rgba, uint32_t w, uint32_t h) {
++    if (hero < 0 || size_t(hero) >= s_heroColors.size() || !rgba) return;
++    const uint64_t key = hash + level;
++    const size_t bytes = size_t(w) * h * 4;
++    {
++        std::lock_guard<std::mutex> lk(s_heroCacheMu);
++        auto it = s_heroCache.find(key);
++        if (it != s_heroCache.end() && it->second.size() == bytes) {
++            memcpy(rgba, it->second.data(), bytes);
++            return;
++        }
++    }
++    const auto start = std::chrono::steady_clock::now();
++    heroColorsRecolorWith(hero, rgba, w, h, s_heroColors[hero]);
++    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
++    if (!level) logmsg("hero colors: %s's %016llx %ux%u repainted in %.2f ms", colo_hero_colors[hero].id, (unsigned long long)hash, w, h, ms);
++    std::lock_guard<std::mutex> lk(s_heroCacheMu);
++    s_heroCache[key].assign(rgba, rgba + bytes);
++}
++
+ // ------------------------------------------------------------------ XXH64
+ // From the xxHash specification (Yann Collet): 64-bit lanes over 32-byte
+ // stripes, then the tail and the avalanche.
+@@ -1116,6 +1364,12 @@ static void originalScale(const std::string& name, Loaded* L) {
+ // decoded anyway).
+ static Loaded* decode(const std::string& name, bool whole, bool cached = true) {
+     const PackFile& f = s_index.at(name);
++    // a hero's listed texture, by the hash in its name (tex1_WxH[_m]_<hash>...): repainted as the disc's would be
++    const size_t named = name.rfind("tex1_");
++    const char* hashAt = named == std::string::npos ? nullptr : strchr(name.c_str() + named + 5, '_');
++    if (hashAt && !strncmp(hashAt, "_m_", 3)) hashAt += 2;
++    const uint64_t heroHash = hashAt ? strtoull(hashAt + 1, nullptr, 16) : 0;
++    const int hero = hashAt && heroColorsActive() ? heroColorsHero(heroHash) : -1;
+     Loaded* L = new Loaded;
+     L->arbitrary = f.arbitrary;
+     {
+@@ -1141,6 +1395,18 @@ static Loaded* decode(const std::string& name, bool whole, bool cached = true) {
+                 L->levels.push_back(std::move(mip.levels.front()));
+             }
+         }
++        if (!L->failed && hero >= 0) {
++            int lw = L->w, lh = L->h;
++            uint32_t at = 0;
++            for (std::vector<uint8_t>& level : L->levels) {
++                if (L->compressed) level = decodeBlocks(L->blocks, level.data(), lw, lh);
++                heroColorsRecolor(hero, heroHash ^ 0x484450ull, at++, level.data(), lw, lh);   // (the HD image's own cache key)
++                lw = std::max(1, lw / 2);
++                lh = std::max(1, lh / 2);
++            }
++            L->compressed = 0;
++            L->blocks = 0;
++        }
+         if (!L->failed) clearAlphaFloor(name, L);
+         if (cached && !L->failed && L->compressed) loadCachedLevels(name, f, L);
+         originalScale(name, L);
+@@ -1156,6 +1422,7 @@ static Loaded* decode(const std::string& name, bool whole, bool cached = true) {
+     }
+     L->levels.emplace_back(px, px + size_t(L->w) * L->h * 4);
+     stbi_image_free(px);
++    if (hero >= 0) heroColorsRecolor(hero, heroHash ^ 0x484450ull, 0, L->levels.back().data(), L->w, L->h);
+     int lw = L->w, lh = L->h;
+     for (const std::string& mp : f.mips) {  // explicit levels, in order, while their sizes fit
+         lw = std::max(1, lw / 2);
+@@ -1168,6 +1435,7 @@ static Loaded* decode(const std::string& name, bool whole, bool cached = true) {
+         }
+         L->levels.emplace_back(m, m + size_t(mw) * mh * 4);
+         stbi_image_free(m);
++        if (hero >= 0) heroColorsRecolor(hero, heroHash ^ 0x484450ull, uint32_t(L->levels.size() - 1), L->levels.back().data(), mw, mh);
+     }
+     clearAlphaFloor(name, L);
+     originalScale(name, L);
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -316,6 +316,9 @@ uint32_t encodeTexture(const uint8_t* rgba, uint32_t fmt, uint32_t w, uint32_t h
+ uint32_t texLevelBytes(uint32_t fmt, uint32_t w, uint32_t h);
+ void decodeTexture(const uint8_t* src, uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* tlut, uint32_t tlutFmt,
+                    uint8_t* out);
++bool heroColorsActive();
++int heroColorsHeroOf(const uint8_t* data, size_t bytes);   // the hero whose listed texture this is, or -1
++void heroColorsRecolor(int hero, uint64_t hash, uint32_t level, uint8_t* rgba, uint32_t w, uint32_t h);
+ // Texture packs (gx_hires.cpp)
+ bool hiresEnabled();
+ bool hiresLog();
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -952,8 +952,11 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+         float mipDiff = 0.0f;
+         std::vector<float> coverage;  // for the replacement's levels (hiresNoteOriginal)
+ #ifdef __SWITCH__
++        // a hero's listed texture is repainted (repainted texels go up as RGBA8, not the disc's CMPR blocks)
++        const int hero = heroColorsActive() ? heroColorsHeroOf(ptr, texLevelBytes(fmt, w, h)) : -1;
++        const bool recolor = hero >= 0;
+         bool bc1 = false;
+-        if ((fmt & 15) == 14 && cmprAsBc1()) {
++        if (!recolor && (fmt & 15) == 14 && cmprAsBc1()) {
+             bc1 = cmprOpaque(ptr, w, h, levels);
+             if (bc1) s_bc1Count++;
+             else s_bc1Kept++;
+@@ -965,6 +968,7 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+             s_decodeBuf.resize(size_t(lw) * lh * 4);
+             decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
+ #ifdef __SWITCH__
++            if (recolor) heroColorsRecolor(hero, e.dataHash ^ 0x5047ull, l, s_decodeBuf.data(), lw, lh);   // (any key per data)
+             if (bc1) {
+                 cmprToBc1(src, lw, lh, s_bc1Buf);
+                 glCompressedTexImage2D(GL_TEXTURE_2D, GLint(l), 0x83F0 /* COMPRESSED_RGB_S3TC_DXT1 */, GLsizei(lw),

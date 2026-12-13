@@ -1,0 +1,121 @@
+# why: a file of Pokemon with the 3DS models (hundreds of MB) is read and its models made before the window opens, a minute of black screen; on the Switch a screen as the shader screen says what happens (host/preload.cpp). Switch only.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -220,6 +220,31 @@ static void packs_unusable(const char* path, const char* why)
+     exit(1);
+ }
+ 
++#ifdef __SWITCH__
++/* A file of hundreds of MB (the 3DS models, sd-extras.js --models) is read and its models made before the window opens,
++ * a minute of black screen otherwise: a screen as the shader screen's says what happens (host/preload.cpp, Switch). */
++void colo_preload_progress(const char* title, const char* note, unsigned long long done, unsigned long long total);
++void colo_preload_done(void);
++static int preload_shown;
++static int read_shown(u8* to, long long n, FILE* f)
++{
++    preload_shown = n >= (64ll << 20);
++    for (long long at = 0; at < n;) {
++        size_t part = n - at > (8 << 20) ? (size_t)8 << 20 : (size_t)(n - at);
++        if (fread(to + at, 1, part, f) != part) return 0;
++        at += (long long)part;
++        if (preload_shown) colo_preload_progress("Loading Pokemon", "The later generations and their models, from the SD card.", (unsigned long long)at, (unsigned long long)n);
++    }
++    return 1;
++}
++#define PACKS_READ(to, n, f) read_shown(to, n, f)
++#define PACKS_PREPARING(i, n) do { if (preload_shown) colo_preload_progress("Preparing Pokemon models", "Made at each start.", (unsigned long long)(i), (unsigned long long)(n)); } while (0)
++#define PACKS_SHOWN_DONE() colo_preload_done()
++#else
++#define PACKS_READ(to, n, f) (fread(to, 1, (size_t)(n), f) == (size_t)(n))
++#define PACKS_PREPARING(i, n) ((void)0)
++#define PACKS_SHOWN_DONE() ((void)0)
++#endif
+ static int read_file(const char* path)
+ {
+     extern void colo_mechanics_load(const u8* d, u32 n);
+@@ -238,7 +263,7 @@ static int read_file(const char* path)
+         packs_unusable(path, n < 16 ? "is empty or can't be read" : "is bigger than the game reads");
+     }
+     file = malloc((size_t)n);
+-    int ok = file && fread(file, 1, (size_t)n, f) == (size_t)n;
++    int ok = file && PACKS_READ(file, n, f);
+     fclose(f);
+     if (!ok) packs_unusable(path, file ? "can't be read" : "doesn't fit in memory");
+     if (be32(file) != MAGIC || be32(file + 4) != VERSION) packs_unusable(path, "isn't one this version of the game reads");
+@@ -324,6 +349,7 @@ void colo_pokemon_packs_init(void)
+     u32 models = 0, sprites = 0;
+     for (int i = 0; i < npacked; i++) {
+         Packed* p = &packed[i];
++        PACKS_PREPARING(i, npacked);
+         for (int s = 0; s < 2; s++) {   /* its models (its forms' are host/packlooks.c's) */
+             const u8* pkx = p->asset[A_MODEL + s];
+             u32 pkx_n = p->asset_n[A_MODEL + s];
+@@ -367,6 +393,7 @@ void colo_pokemon_packs_init(void)
+     colo_log("pokemon packs: %d Pokemon, %u models\n", npacked, models);
+     colo_pack_looks_own_reader(own_model);
+     looks_added = colo_pack_looks_add(models, FIRST_HANDLE, look_archive);
++    PACKS_SHOWN_DONE();
+ }
+ 
+ /* ---- the disc's files: gsfsys.toc names the model archives, and the sprite archives get their entries ---- */
+diff --git a/host/xd/packs.c b/host/xd/packs.c
+--- a/host/xd/packs.c
++++ b/host/xd/packs.c
+@@ -264,6 +264,31 @@ static void packs_unusable(const char* path, const char* why)
+     exit(1);
+ }
+ 
++#ifdef __SWITCH__
++/* A file of hundreds of MB (the 3DS models, sd-extras.js --models) is read and its models made before the window opens,
++ * a minute of black screen otherwise: a screen as the shader screen's says what happens (host/preload.cpp, Switch). */
++void colo_preload_progress(const char* title, const char* note, unsigned long long done, unsigned long long total);
++void colo_preload_done(void);
++static int preload_shown;
++static int read_shown(u8* to, long long n, FILE* f)
++{
++    preload_shown = n >= (64ll << 20);
++    for (long long at = 0; at < n;) {
++        size_t part = n - at > (8 << 20) ? (size_t)8 << 20 : (size_t)(n - at);
++        if (fread(to + at, 1, part, f) != part) return 0;
++        at += (long long)part;
++        if (preload_shown) colo_preload_progress("Loading Pokemon", "The later generations and their models, from the SD card.", (unsigned long long)at, (unsigned long long)n);
++    }
++    return 1;
++}
++#define PACKS_READ(to, n, f) read_shown(to, n, f)
++#define PACKS_PREPARING(i, n) do { if (preload_shown) colo_preload_progress("Preparing Pokemon models", "Made at each start.", (unsigned long long)(i), (unsigned long long)(n)); } while (0)
++#define PACKS_SHOWN_DONE() colo_preload_done()
++#else
++#define PACKS_READ(to, n, f) (fread(to, 1, (size_t)(n), f) == (size_t)(n))
++#define PACKS_PREPARING(i, n) ((void)0)
++#define PACKS_SHOWN_DONE() ((void)0)
++#endif
+ static void load(void)
+ {
+     extern void colo_mechanics_load(const u8* d, u32 n);
+@@ -285,7 +310,7 @@ static void load(void)
+         packs_unusable(path, n < 16 ? "is empty or can't be read" : "is bigger than the game reads");
+     }
+     file = malloc((size_t)n);
+-    int ok = file && fread(file, 1, (size_t)n, f) == (size_t)n;
++    int ok = file && PACKS_READ(file, n, f);
+     fclose(f);
+     if (!ok) packs_unusable(path, file ? "can't be read" : "doesn't fit in memory");
+     if (be32(file) != MAGIC || be32(file + 4) != VERSION) packs_unusable(path, "isn't one this version of the game reads");
+@@ -541,6 +566,7 @@ void colo_pokemon_packs_init(void)
+     u32 models = 0, sprites = 0, failed = 0;
+     for (int i = 0; i < npacked; i++) {
+         Packed* p = &packed[i];
++        PACKS_PREPARING(i, npacked);
+         for (int s = 0; s < 2; s++) {   /* its models (its forms' are host/packlooks.c's) */
+             const u8* from = p->asset[A_MODEL + s];
+             u32 from_n = p->asset_n[A_MODEL + s];
+@@ -591,6 +617,7 @@ void colo_pokemon_packs_init(void)
+     looks_added = colo_pack_looks_add(models, FIRST_HANDLE, look_archive);
+     { extern void colo_xd_cries_init(void); colo_xd_cries_init(); }   /* (host/xd/cries.c) */
+     { extern void colo_pokespot_init(void); colo_pokespot_init(); }   /* (host/xd/pokespot.c) */
++    PACKS_SHOWN_DONE();
+ }
+ 
+ enum { TOC_ROW = 16 };

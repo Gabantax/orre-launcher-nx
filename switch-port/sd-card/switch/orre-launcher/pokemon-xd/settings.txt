@@ -2,7 +2,7 @@
 # Without any of them the defaults apply; the launcher's own settings (Settings in the Orre Launcher) are set
 # there. A line here wins over the launcher.
 
-# Internal resolution (default: 1.5 handheld, 2.25 docked). Lower is smoother on a busy screen, higher is sharper:
+# Internal resolution (default: 1.5, handheld and docked). Lower is smoother on a busy screen, higher is sharper:
 #   1 = the GameCube's own (640x528), 1.5 = 720 lines, 2.25 = 1080 lines
 #SMS_GX_SCALE=1
 

@@ -1,0 +1,27 @@
+# Online co-op on the Switch: the multiplayer network thread (mp_net.cpp run) raises itself above the renderer's threads (host/swonline.c colo_switch_net_thread): at the default priority it shared cores 1 and 2 with the GL thread and the sound's, and the other player's packets waited for them (the Switch lagged behind the PC in co-op, the user, 2026-12-09). Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+diff --git a/host/mp_net.cpp b/host/mp_net.cpp
+--- a/host/mp_net.cpp
++++ b/host/mp_net.cpp
+@@ -40,6 +40,11 @@
+ #include <thread>
+ #include <vector>
+ 
++#ifdef __SWITCH__
++// the Switch's network thread runs above the renderer's (host/swonline.c colo_switch_net_thread)
++extern "C" void colo_switch_net_thread(const char* name);
++#endif
++
+ namespace mp {
+ namespace {
+ 
+@@ -957,6 +962,9 @@ void tick(Session& s, uint32_t now)
+ 
+ void run(Session* s)
+ {
++#ifdef __SWITCH__
++	colo_switch_net_thread("multiplayer");
++#endif
+ 	// read a batch without the lock, so a flood of packets never holds up
+ 	// the game thread (every mp_* call takes the lock), then handle it
+ 	struct Packet {

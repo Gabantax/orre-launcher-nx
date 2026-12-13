@@ -1,0 +1,44 @@
+# XD's OSYieldThread sleeps 0.1 ms after its turn among the game's threads. XD waits for the frame's draw done by
+# yielding in a loop (render.cpp waitForDrawComplete); on the Switch the GX thread that finishes that frame shares the
+# game's core 0 at a lower priority (horizon.c), so the game spun on and the GX thread got the core in scraps: frames
+# of 57-104 ms in XD's field with little or no drawing in them, the game thread in waitTick/OSYieldThread/alarm_due
+# (console, stock clocks, 2026-11-24). Not in deterministic runs. Switch and XD only.
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -149,7 +149,7 @@ s64 __OSGetSystemTime(void) { return (s64)game_clock(); }
+ /* ---------------------------------------------------------------- low memory */
+ #ifndef _WIN32   /* win32.c */
+ static gptr low_next = COLO_LOW_BASE;
+-#ifndef __APPLE__   /* (macOS reserves it in colo_macos_load_game) */
++#if !defined(__APPLE__) && !defined(__SWITCH__)   /* (macOS reserves it in colo_macos_load_game; the Switch maps its own) */
+ /* The region, reserved before main. Linux starts the heap (brk) at a random point up to 1 GiB past
+  * the executable's end (6.9 and later; 32 MiB before), and malloc grows it upward from there. The
+  * executable ends near 0x21600000, so the heap can start as high as 0x61600000, and the packs the
+@@ -787,6 +787,17 @@ void OSYieldThread(void)
+     colo_det_poll();
+ #endif
+     colo_poll();
++#if defined(__SWITCH__) && COLO_XD
++    /* The yield gives the core away for 0.1 ms. On the Switch sms_gx's GX thread shares the game's core 0 below it
++     * (horizon.c), and the frame XD waits for there (waitForDrawComplete: gsgfxState->xfb cleared by the draw done)
++     * is the GX thread's work: yielding only among the game's own threads, the game spun on at its higher priority
++     * and the GX thread got the core in scraps. XD's field on the console (2026-11-24, stock clocks): frames of
++     * 57-104 ms with little or no drawing in them, the game thread busy in waitTick/OSYieldThread/alarm_due. */
++    if (!colo_det) {
++        const struct timespec d = {0, 100000};
++        nanosleep(&d, NULL);
++    }
++#endif
+ }
+ 
+ void OSExitThread(u32 val)
+@@ -1067,7 +1078,7 @@ extern void colo_log_stack_scan(u64 pc, u64 sp, int max);
+ #ifdef _WIN32
+ extern int colo_thread_pc_sp(pthread_t t, u64* pc, u64* sp);
+ extern int colo_handle_pc_sp(void* handle, u64* pc, u64* sp);
+-#elif !defined(__APPLE__)
++#elif !defined(__APPLE__) && !defined(__SWITCH__)
+ #include <ucontext.h>
+ /* on Linux the thread reads its own registers, in a signal's handler */
+ static volatile u64 sig_pc, sig_sp; static volatile int sig_done;

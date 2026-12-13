@@ -1,0 +1,45 @@
+# why: split-screen co-op draws the field twice a frame, and on the Switch the frame rate fell below 60 and back unevenly (the user, 2026-12-13). While player 2 plays on this console (host/coop.c, host/xd/coop.c colo_coop_local_p2: joined, not online) the Switch paces as the console does: 30 fps in the field with an even step, 60 in battles (not split; the user) (host/sdk.c colo_frame_wait_mode, the adaptive pacing's own switch fp_paced_low). Switch only.
+diff --git a/host/coop.c b/host/coop.c
+--- a/host/coop.c
++++ b/host/coop.c
+@@ -899,6 +899,11 @@ static int splitting(void)
+            GSscene_GetMode() == 0 && st && rd8(st) == 0 && !rd8(st + 1);   /* following (mode 0), no scripted move */
+ }
+ 
++#ifdef __SWITCH__
++/* player 2 plays on this console: a split frame is drawn twice, so the Switch paces as the console does (host/sdk.c) */
++int colo_coop_local_p2(void) { return joined && !colo_netcoop_on() && !was_online && in_field(); }   /* (battles: 60, not split) */
++#endif
++
+ /* The model bound test (fn_80191118, from GSmodelApplyAll before the frame is drawn) looks through the hero's camera
+  * only: a model only player 2 sees would be left undrawn, and unanimated. While the screen is split, every model counts
+  * as on screen (a field floor is small). */
+diff --git a/host/sdk.c b/host/sdk.c
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -555,6 +555,10 @@ u8 colo_frame_wait_mode(u8 mode)
+      * game keeps the console's pacing, and the rest of the frame time is the decoder's */
+     extern volatile u64 colo_movie_drawn_ns;
+     if (fps >= 60 && colo_movie_drawn_ns && now - colo_movie_drawn_ns < 200000000ull) { fp_paced_low = 0; return mode; }
++#ifdef __SWITCH__
++    extern int colo_coop_local_p2(void);
++    if (colo_coop_local_p2()) { fp_paced_low = 1; return mode; }   /* split-screen co-op: 30 in the field, evenly */
++#endif
+     if (fps < 60) { fp_paced_low = 1; return mode; }
+     /* (a frame of over 80 ms is a load - an area, a room, a battle's start - not the place's cost: left out.
+      * Back at 60 only after the place has been calm for `hold` frames, and each fall back within 20 s of
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -792,6 +792,11 @@ static int splitting(void)
+     return colo_coop_enabled() && joined && VIGetRetraceCount() - field_stamp <= 2 && p2_model() && hero_model();
+ }
+ 
++#ifdef __SWITCH__
++/* player 2 plays on this console: a split frame is drawn twice, so the Switch paces as the console does (host/sdk.c) */
++int colo_coop_local_p2(void) { return joined && !colo_netcoop_on() && field_floor() && !fightIsFight(); }   /* (battles: 60, not split) */
++#endif
++
+ extern s32 __real_GSboundIsInViewFast(gptr bound);
+ s32 __wrap_GSboundIsInViewFast(gptr bound)
+ {

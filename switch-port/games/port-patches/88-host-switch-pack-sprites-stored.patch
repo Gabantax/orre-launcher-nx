@@ -1,0 +1,55 @@
+# why: the battle's first look into poke_face.fsys made its 721 pack faces LZSS-compressed on the game thread, a ~600 ms freeze (audio gap) before the Pokémon are sent out on the console; on the Switch the pack sprites go in as LZSS of literals only, which the game reads the same way. Switch only.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -438,6 +438,23 @@ static void extend_toc(int entry)
+     free(f);
+ }
+ 
++#ifdef __SWITCH__
++/* Switch: the sprites go in as LZSS of literals only. Compressing 721 faces when the battle opens
++   poke_face.fsys held the game ~600 ms on the console; the game reads either the same way. */
++static u8* sprite_store(const u8* x, u32 n, u32* out_n)
++{
++    u8* o = malloc(16 + n + (n + 7) / 8);
++    if (!o) return NULL;
++    u32 q = 16;
++    for (u32 i = 0; i < n; i += 8) { u32 m = n - i < 8 ? n - i : 8; o[q++] = 0xFF; memcpy(o + q, x + i, m); q += m; }
++    memcpy(o, "LZSS", 4); put32(o + 4, n); put32(o + 8, q); put32(o + 12, 0);
++    *out_n = q;
++    return o;
++}
++#else
++#define sprite_store colo_lzss_write
++#endif
++
+ /* An archive with more entries: a bigger table of contents (retail's, then a longer list, the new records and their names),
+  * the disc's entries after it, moved along by as much, then the new ones and the trailer again. */
+ static void extend_archive(int entry, int sprite)
+@@ -474,7 +491,7 @@ static void extend_archive(int entry, int sprite)
+         if (!id) continue;
+         const u8* data = p->asset[sprite + s];
+         u32 raw_n = p->asset_n[sprite + s], stored_n = 0;
+-        u8* stored = colo_lzss_write(data, raw_n, &stored_n);
++        u8* stored = sprite_store(data, raw_n, &stored_n);
+         if (!stored) continue;
+         u32 place = align(tail_n, 0x20);
+         tail = realloc(tail, place + stored_n);
+@@ -497,7 +514,7 @@ static void extend_archive(int entry, int sprite)
+             u16 sp = 0, fm = 0;
+             const u8* data = id ? colo_pack_form_face_data(i, &raw_n, &sp, &fm) : NULL;
+             if (!data || !raw_n) continue;
+-            u8* stored = colo_lzss_write(data, raw_n, &stored_n);
++            u8* stored = sprite_store(data, raw_n, &stored_n);
+             if (!stored) continue;
+             u32 place = align(tail_n, 0x20);
+             tail = realloc(tail, place + stored_n);
+@@ -522,7 +539,7 @@ static void extend_archive(int entry, int sprite)
+             if (!id || (s && id == colo_pack_form_box_get_id(i, 0))) continue;
+             const u8* data = colo_pack_form_box_body(i, s, &raw_n, &sp, &fm);
+             if (!data || !raw_n) continue;
+-            u8* stored = colo_lzss_write(data, raw_n, &stored_n);
++            u8* stored = sprite_store(data, raw_n, &stored_n);
+             if (!stored) continue;
+             u32 place = align(tail_n, 0x20);
+             tail = realloc(tail, place + stored_n);
