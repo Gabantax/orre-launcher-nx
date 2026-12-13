@@ -304,11 +304,14 @@ test('spoilerMatches verifies seed, options and generations so updating a run in
   assert.equal(randomizer.spoilerMatches(null, { seed: 'C0FFEE11', options: 19, generations: 15 }), false);
 });
 
-test('writeStamp round-trips Gen 5/6-only runs and clears cleanly on null', () => {
+test('writeStamp round-trips every single generation and the combined Gen 5/6 pack and clears cleanly on null', () => {
   const plain = Buffer.alloc(0x1df80 + 8 + 0x20);
   const at = 0x1df80 + 8;
-  randomizer.writeStamp(plain, at, { seed: '1234ABCD', options: 531, generations: 48 });
-  assert.deepEqual(randomizer.runOf(plain, at), { seed: '1234ABCD', options: 531, generations: 48 });
+  for (const generations of [...Object.values(randomizer.GENERATIONS), 48]) {
+    const run = { seed: '1234ABCD', options: 531, generations };
+    randomizer.writeStamp(plain, at, run);
+    assert.deepEqual(randomizer.runOf(plain, at), run);
+  }
   randomizer.writeStamp(plain, at, null);
   assert.equal(randomizer.runOf(plain, at), null);
   assert.equal(plain.subarray(at, at + 0x20).every(byte => byte === 0), true);

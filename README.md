@@ -167,6 +167,12 @@ The **Story editor** tab changes the Pokémon every trainer in the story battles
 
 A Shadow Pokémon is one Pokémon wherever you meet it, so a change to it shows in each of its battles, and the Snag List names its new species. **Shadow Pokémon** lists them all, with the trainers who battle with each. In XD you can also change a Shadow Pokémon's Shadow moves. **Shops**, or a town's shops under Places, lets you add items, take them out or change their order. Prices are each item's own, so an item the disc gives no price is free. Mt. Battle's and the Colosseums' trainers are in their own rooms, and trainers no battle names (Battle Mode's) are at the end.
 
+Expand **Battle quotes** on a trainer to edit their opening, victory and defeat lines. A blank line restores the original. The game still decides which scenes play. Choose **Shiny** on an individual opponent to make it shiny for that battle. Shadow Pokémon keep their usual shiny rules.
+
+**Chests** changes the item and quantity in unopened item boxes. Story keys stay in place. **TMs** lets you pick a move for each of TM01–50, including moves from enabled generations. Every copy changes, and the same Pokémon can learn it as before. TM51–184 keep their Game Corner moves. Add them or the four new Poké Balls under **Shops** or **Chests**. The Pokémon that can learn those extra TMs depend on your run’s active generations.
+
+In XD, **Poké Spots** lets you pick up to 32 equally likely visitors per spot. This overrides the usual pool for new visits. Munchlax and Bonsly keep their special visits. Reset a spot to use your normal settings again.
+
 Every change is saved as you make it, in a version: keep as many as you like, and turn on **Play with this version** for the one the story plays with. With none chosen, the game plays as the disc has it. **Export** saves a version as a file to share, and **Import** (or dropping a file on the page) adds one someone shared. Your edits take the place of a randomized run's choices, and online battles don't use them.
 
 ### Online battles

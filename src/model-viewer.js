@@ -8,8 +8,8 @@ import { createParticles } from './pbr-particles.js';
 
 // The scene's lights, as the turntable sees them: an ambient light, the main light from above and in front, and a
 // dim one from behind, below. The game's materials mix ambient and lights the way GX lighting does.
-const AMBIENT_LIGHT = [0.8, 0.8, 0.82];
-const SCENE_LIGHTS = [{ direction: [-0.6, 1.4, 1.6], color: [0.78, 0.78, 0.76] }, { direction: [0.7, -0.5, -1.2], color: [0.22, 0.22, 0.26] }];
+export const AMBIENT_LIGHT = [0.8, 0.8, 0.82];
+export const SCENE_LIGHTS = [{ direction: [-0.6, 1.4, 1.6], color: [0.78, 0.78, 0.76] }, { direction: [0.7, -0.5, -1.2], color: [0.22, 0.22, 0.26] }];
 // The game's blink (gs_range_801DE698.c): none for 10 frames after the last, then a chance each 60th of a second
 // that grows to 1 in 60 by the first second and is certain after three; the blink plays at half speed.
 const BLINK_TICK = 1000 / 60, BLINK_RATE = 0.5;
@@ -144,43 +144,7 @@ export function createViewer(canvas, { onFrame = null, portrait = false } = {}) 
   // and `shiny` the shiny filter to draw it with, if any.
   function setModel(data, clip, { blink = null, shiny = null } = {}) {
     clearModel();
-    // An HD pack's image when it has one (decoded in showModel), else the disc's own; both top row first
-    const textures = data.textures.map(createTexture);
-    // A material's shader depends on its mesh too (vertex colours, bump vectors): one for each kind it's used with
-    const materials = data.materials.map(() => []), variants = new Map();
-    const materialFor = shape => {
-      const key = `${shape.material}:${shape.color ? 1 : 0}:${shape.binormal ? 1 : 0}:${shape.doubleSided ? 1 : 0}:${shape.farSide ? 1 : 0}`;
-      if (!variants.has(key)) {
-        const source = data.materials[shape.material], material = createMaterial(source, textures, lighting, { shape, shiny });
-        source.layers.forEach((layer, i) => { if (material.uniforms[`xform${i}`]) placeTexture(material.uniforms[`xform${i}`].value, layer, layer.translate[0], layer.translate[1], layer.scale[0], layer.scale[1]); });
-        materials[shape.material].push(material);
-        variants.set(key, material);
-      }
-      return variants.get(key);
-    };
-    const makeMesh = (shape, index) => {
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(shape.position.length), 3).setUsage(THREE.DynamicDrawUsage));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(shape.normal.length), 3).setUsage(THREE.DynamicDrawUsage));
-      for (const [source, uv] of Object.entries(shape.uv)) geometry.setAttribute(`hsdUv${source}`, new THREE.BufferAttribute(uv, 2));
-      if (shape.color) geometry.setAttribute('hsdColor', new THREE.BufferAttribute(shape.color, 4));
-      if (shape.binormal) {
-        geometry.setAttribute('hsdBinormal', new THREE.BufferAttribute(new Float32Array(shape.binormal.length), 3).setUsage(THREE.DynamicDrawUsage));
-        geometry.setAttribute('hsdTangent', new THREE.BufferAttribute(new Float32Array(shape.tangent.length), 3).setUsage(THREE.DynamicDrawUsage));
-      }
-      geometry.setIndex(new THREE.BufferAttribute(shape.index, 1));
-      const mesh = new THREE.Mesh(geometry, materialFor(shape));
-      mesh.frustumCulled = false;
-      // The game's passes in its order (HSD_JObjDispAll): solid parts, then cut-out and see-through ones that write
-      // the depth, then those that don't (RENDER_XLU | RENDER_NO_ZUPDATE). Sorted only by distance, Gastly's gas was
-      // drawn over the puffs around it. In each pass the parts go in the model's order, as the game draws them, not
-      // nearest last: sorted by distance, Venomoth's pupils showed through the pale shell the game draws over them.
-      const source = data.materials[shape.material];
-      mesh.renderOrder = (!source.xlu ? 0 : source.zUpdate ? 1 : 2) * 0x10000 + index;
-      turntable.add(mesh);
-      return { shape, mesh, geometry };
-    };
-    const rig = createRig(data, makeMesh);
+    const { rig, textures, materials } = buildModel(data, turntable, lighting, shiny);
     shown = { rig, clip, jointCount: data.joints.length, materials, sources: data.materials, textures, values: undefined, blink, blinking: null, ticks: 0, lastTick: 0,
       particles: data.particles ? createParticles(data.particles) : null, particleTime: 0, keyFrame: -1 };
     place();
@@ -496,3 +460,45 @@ export function createViewer(canvas, { onFrame = null, portrait = false } = {}) 
   };
 }
 
+
+// Shared by the interactive viewer and the Game Corner symbol renderer.
+export function buildModel(data, turntable, lighting, shiny = null) {
+  // An HD pack's image when it has one (decoded in showModel), else the disc's own; both top row first
+  const textures = data.textures.map(createTexture);
+  // A material's shader depends on its mesh too (vertex colours, bump vectors): one for each kind it's used with
+  const materials = data.materials.map(() => []), variants = new Map();
+  const materialFor = shape => {
+    const key = `${shape.material}:${shape.color ? 1 : 0}:${shape.binormal ? 1 : 0}:${shape.doubleSided ? 1 : 0}:${shape.farSide ? 1 : 0}`;
+    if (!variants.has(key)) {
+      const source = data.materials[shape.material], material = createMaterial(source, textures, lighting, { shape, shiny });
+      source.layers.forEach((layer, i) => { if (material.uniforms[`xform${i}`]) placeTexture(material.uniforms[`xform${i}`].value, layer, layer.translate[0], layer.translate[1], layer.scale[0], layer.scale[1]); });
+      materials[shape.material].push(material);
+      variants.set(key, material);
+    }
+    return variants.get(key);
+  };
+  const makeMesh = (shape, index) => {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(shape.position.length), 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(shape.normal.length), 3).setUsage(THREE.DynamicDrawUsage));
+    for (const [source, uv] of Object.entries(shape.uv)) geometry.setAttribute(`hsdUv${source}`, new THREE.BufferAttribute(uv, 2));
+    if (shape.color) geometry.setAttribute('hsdColor', new THREE.BufferAttribute(shape.color, 4));
+    if (shape.binormal) {
+      geometry.setAttribute('hsdBinormal', new THREE.BufferAttribute(new Float32Array(shape.binormal.length), 3).setUsage(THREE.DynamicDrawUsage));
+      geometry.setAttribute('hsdTangent', new THREE.BufferAttribute(new Float32Array(shape.tangent.length), 3).setUsage(THREE.DynamicDrawUsage));
+    }
+    geometry.setIndex(new THREE.BufferAttribute(shape.index, 1));
+    const mesh = new THREE.Mesh(geometry, materialFor(shape));
+    mesh.frustumCulled = false;
+    // The game's passes in its order (HSD_JObjDispAll): solid parts, then cut-out and see-through ones that write
+    // the depth, then those that don't (RENDER_XLU | RENDER_NO_ZUPDATE). Sorted only by distance, Gastly's gas was
+    // drawn over the puffs around it. In each pass the parts go in the model's order, as the game draws them, not
+    // nearest last: sorted by distance, Venomoth's pupils showed through the pale shell the game draws over them.
+    const source = data.materials[shape.material];
+    mesh.renderOrder = (!source.xlu ? 0 : source.zUpdate ? 1 : 2) * 0x10000 + index;
+    turntable.add(mesh);
+    return { shape, mesh, geometry };
+  };
+  const rig = createRig(data, makeMesh);
+  return { rig, textures, materials };
+}

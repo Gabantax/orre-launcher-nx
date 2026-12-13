@@ -21,6 +21,7 @@ const story = require('./generations/shadow-story.json');
 
 const SHADOW_AT = { colosseum: 0xd8, xd: 0xba };
 const COLOSSEUM = { gauge: 0xdc, poolExp: 0xe0, poolFriend: 0xe4 };
+const { shadowBall } = require('./balls');
 const XD_RECORD = { size: 0x48, ball: 0x06, ivs: 0x0b, poolFriend: 0x18, species: 0x1a, rnd: 0x1c, gauge: 0x24, trainerName: 0x28, id: 0x3e, revers: 0x40 };
 const XD_SNAGGED = 3, POOL_EXP_MAX = 0xfffff, POOL_FRIEND_MAX = 0xff;
 
@@ -52,7 +53,7 @@ function shadowState(game, data, record) {
 function xdRecord(p, id, state) {
   const r = Buffer.alloc(XD_RECORD.size), entry = storyOf('xd', id);
   r.writeUInt32BE((XD_SNAGGED << 29) >>> 0, 0);
-  r.writeUInt32BE(((Math.min(state.poolExp, POOL_EXP_MAX) << 12) | ((p.ball & 0x0f) << 8)) >>> 0, 0x04);
+  r.writeUInt32BE(((Math.min(state.poolExp, POOL_EXP_MAX) << 12) | (shadowBall(p.ball) << 8)) >>> 0, 0x04);
   p.ivs.forEach((value, i) => { r[XD_RECORD.ivs + i] = value & 0x1f; });
   r.writeUInt16BE(Math.min(state.poolFriend, POOL_FRIEND_MAX), XD_RECORD.poolFriend);
   r.writeUInt16BE(convert.speciesFromColosseum('xd', p.species), XD_RECORD.species);

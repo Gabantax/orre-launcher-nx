@@ -20,6 +20,8 @@ const RESULTS = 120;
 let state = null;          // { game, data, versions, active, takesEdits }
 let visible = false, loading = null, view = 'places';
 let room = null, openAreas = new Set(), shadowId = null, shopId = null;
+const fieldSelection = { spots: 0, tms: 1, chests: 1 };
+const fieldView = () => Object.hasOwn(fieldSelection, view);
 let open = null;           // the member whose fields are shown: { card, key, k }
 let showing = 'disc';      // the teams shown: 'disc' (the disc's, as the version changes them) or 'run' (the save's run, read-only)
 const cardStates = new Map(), unlinked = new Set();
@@ -32,7 +34,7 @@ let lookup = null;         // id -> thing maps, and where everything is
 const escape = text => String(text ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const fields = member => member && { species: member.species, level: member.level, item: member.item, moves: member.moves, ability: member.ability,
-  nature: member.nature, gender: member.gender, ivs: member.ivs, evs: member.evs, shadowMoves: member.shadowMoves, addShadow: member.addShadow ? true : undefined };
+  nature: member.nature, gender: member.gender, ivs: member.ivs, evs: member.evs, shiny: member.shiny || undefined, shadowMoves: member.shadowMoves, addShadow: member.addShadow ? true : undefined };
 // (two paired teams match whether or not one has a Pokémon made a Shadow Pokémon: the team after it's snagged hasn't)
 const matchFields = member => member && { ...fields(member), shadowMoves: member.addShadow ? undefined : member.shadowMoves, addShadow: undefined };
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -54,9 +56,14 @@ function baseStatus() {
   if (!state) return '';
   const version = current();
   if (!state.takesEdits) return 'This version of the game can\'t play story edits yet. Update the game (Play page) to play with them.';
-  if (!version) return 'Change any trainer\'s Pokémon or any shop to start a version of your own. The game plays as the disc has it until then.';
+  if (state.data.later?.extras === false) return 'Update the game on the Play page to use battle quotes, shiny opponents, chests, TMs and Poké Spots. Your edits are still saved.';
+  if (!version) return 'Your first change starts a version of your own. Until then, the game plays as it does on the disc.';
   const { trainers, shadows, shops, prices } = version.summary || { trainers: 0, shadows: 0, shops: 0, prices: 0 };
   const parts = [plural(trainers, 'trainer'), `${shadows} Shadow Pokémon`, plural(shops, 'shop'), ...(prices ? [plural(prices, 'price')] : [])];
+  for (const [field, label] of [['quotes', 'trainer with quotes'], ['chests', 'chest'], ['tms', 'TM'], ['spots', 'Poké Spot']]) {
+    const n = version.summary?.[field];
+    if (n) parts.push(field === 'quotes' ? `${plural(n, 'trainer')} with quotes` : plural(n, label));
+  }
   const playing = state.active === version.id ? 'You play with this version, except in online co-op, which plays the disc as it is.' : state.active ? 'You play with another version.' : 'You play without edits: turn on Play with this version to use it.';
   return `${parts.join(', ')} changed. ${playing}`;
 }
@@ -72,7 +79,9 @@ async function load() {
       const next = await window.colo.storyEditor();
       const sameDisc = state && state.game === next.game && state.data.trainers.length === next.data.trainers.length;
       state = next;
-      if (!sameDisc) { prepare(); cardStates.clear(); unlinked.clear(); open = null; shadowId = null; shopId = null; room = null; }
+      if (view === 'spots' && !state.data.spots.length) view = 'places';
+      prepare();   // The same disc can have different packs, moves and items after a settings change.
+      if (!sameDisc) { cardStates.clear(); unlinked.clear(); open = null; shadowId = null; shopId = null; room = null; }
       const remembered = localStorage.getItem(selectedKey());
       try { showing = localStorage.getItem(showKey()) === 'run' ? 'run' : 'disc'; } catch (_) { showing = 'disc'; }
       currentId = state.versions.some(version => version.id === currentId) ? currentId
@@ -98,6 +107,8 @@ async function load() {
 const ITEM_GROUPS = [
   ['gen4', 'Generation 4 items', 'Diamond and Pearl (Gen 4) battle rules or later'],
   ['gen6', 'Generation 5 and 6 items', 'X and Y (Gen 6) battle rules or later, or the Gen 6 items rule'],
+  ['machines', 'Game Corner TMs', 'an updated game and the move’s generation'],
+  ['balls', 'Game Corner Poké Balls', 'an updated game'],
   ['mega', 'Mega Stones', 'X and Y (Gen 6) battle rules or later, or the Mega Evolution rule'],
   ['z', 'Z-Crystals', 'Sun and Moon (Gen 7) battle rules, or the Z-Moves rule'],
   ['gen7', 'Generation 7 items', 'Sun and Moon (Gen 7) battle rules, or the Gen 7 items rule']
@@ -108,24 +119,26 @@ function itemNeeds(item) {
   if (!shadowsTaken()) return 'an update of the game (Play page)';
   return ITEM_GROUPS.find(([key]) => key === item.group)?.[2] || 'later battle rules';
 }
+const itemOrder = new Intl.Collator(undefined, { numeric: true });
+const sortedItems = list => [...list].sort((a, b) => itemOrder.compare(a.name, b.name));
+const itemLabel = item => escape(item.name) + (item.group === 'machines' && !item.available ? ' (off)' : '');
 // The Held item list: the disc's items, then the later games' by group, every one of them to choose (one the settings
 // leave out now stays in the version and is held once they put it in: compileEdits leaves it out until then)
-function itemOptions(discItems, laterItems) {
-  const sorted = list => [...list].sort((a, b) => a.name.localeCompare(b.name));
-  const optionsOf = list => sorted(list).map(item => `<option value="${item.id}">${escape(item.name)}</option>`).join('');
+function itemOptions(discItems, laterItems, chest = false) {
+  const optionsOf = list => sortedItems(list).map(item => `<option value="${item.id}">${itemLabel(item)}</option>`).join('');
   const groups = ITEM_GROUPS.map(([key, label]) => [label, laterItems.filter(item => item.group === key)]).filter(([, list]) => list.length);
-  if (!groups.length) return '<option value="0">No item</option>' + optionsOf(discItems);
-  return `<option value="0">No item</option><optgroup label="${state.data.game === 'xd' ? 'XD' : 'Colosseum'}'s items">${optionsOf(discItems)}</optgroup>`
+  const empty = chest ? '' : '<option value="0">No item</option>';
+  if (!groups.length) return empty + optionsOf(discItems);
+  return `${empty}<optgroup label="${state.data.game === 'xd' ? 'XD' : 'Colosseum'}'s items">${optionsOf(discItems)}</optgroup>`
     + groups.map(([label, list]) => {
       const off = list.every(item => item.available === false);
-      return `<optgroup label="${escape(off ? `${label} (held with ${itemNeeds(list[0])})` : label)}">${optionsOf(list)}</optgroup>`;
+      return `<optgroup label="${escape(off ? `${label} (available with ${itemNeeds(list[0])})` : label)}">${optionsOf(list)}</optgroup>`;
     }).join('');
 }
 // The list of items to add to a shop: the disc's, then the later games' by group (one the settings leave out now stays in
 // the shop and is sold once they put it in: compileEdits leaves it out until then), each with its price
 function shopItemOptions(discItems, laterItems) {
-  const sorted = list => [...list].sort((a, b) => a.name.localeCompare(b.name));
-  const optionsOf = list => sorted(list).map(item => `<option value="${item.id}">${escape(item.name)} · ₽${item.price || 0}</option>`).join('');
+  const optionsOf = list => sortedItems(list).map(item => `<option value="${item.id}">${itemLabel(item)} · ₽${item.price || 0}</option>`).join('');
   const groups = ITEM_GROUPS.map(([key, label]) => [label, laterItems.filter(item => item.group === key)]).filter(([, list]) => list.length);
   if (!groups.length) return optionsOf(discItems);
   return `<optgroup label="${state.data.game === 'xd' ? 'XD' : 'Colosseum'}'s items">${optionsOf(discItems)}</optgroup>`
@@ -152,9 +165,11 @@ function prepare() {
       ? `<optgroup label="${state.data.game === 'xd' ? 'XD' : 'Colosseum'}'s Pokémon">${speciesOptions(state.data.species)}</optgroup>`
         + laterGroups.map(([label, list]) => `<optgroup label="${escape(label)}">${speciesOptions(list)}</optgroup>`).join('')
       : speciesOptions(state.data.species),
+    visitors: speciesOptions(listed(species).filter(each => each.id !== 413 && each.id !== 414)),
+    chestItems: itemOptions(state.data.items.filter(item => [1, 2, 3, 4, 6].includes(item.kind)), later.items, true),
     moves: '<option value="0">—</option>' + sorted(listed(moves).filter(move => !move.shadow)).map(move => `<option value="${move.id}">${escape(move.name)}</option>`).join(''),
     shadowMoves: '<option value="0">—</option>' + sorted(moves.filter(move => move.shadow)).map(move => `<option value="${move.id}">${escape(move.name)}</option>`).join(''),
-    items: itemOptions(state.data.items, later.items),
+    items: itemOptions(state.data.items, later.items.filter(item => !item.bagOnly)),
     shopItems: shopItemOptions(state.data.items, later.items),
     natures: '<option value="">Random</option>' + natures.map((nature, i) => `<option value="${i}">${escape(nature)}</option>`).join(''),
     genders: '<option value="">Random</option>' + genders.map((gender, i) => `<option value="${i}">${escape(gender)}</option>`).join('')
@@ -257,7 +272,7 @@ function originalOf(trainer, k) {
 }
 function trainerEdited(trainer, version = current()) {
   if (!version || !trainer) return false;
-  return trainer.team.some((_, k) => !same(fields(originalOf(trainer, k)), fields(memberOf(trainer, k, version))));
+  return Boolean(version.quotes?.[trainer.key]) || trainer.team.some((_, k) => !same(fields(originalOf(trainer, k)), fields(memberOf(trainer, k, version))));
 }
 const cardTrainers = card => card.stages.flatMap(stage => stage.keys).map(key => lookup.trainers.get(key));
 const cardEdited = card => cardTrainers(card).some(trainer => trainerEdited(trainer));
@@ -292,7 +307,7 @@ const shadowEdited = id => Boolean(current()?.shadows[id]) && !same(fields(state
 function editable() {
   let version = current();
   if (version) return version;
-  version = { id: newId(), name: uniqueName(NEW_NAME), created: Date.now(), updated: Date.now(), trainers: {}, shadows: {}, shops: {}, prices: {} };
+  version = { id: newId(), name: uniqueName(NEW_NAME), created: Date.now(), updated: Date.now(), trainers: {}, shadows: {}, shops: {}, prices: {}, quotes: {}, chests: {}, tms: {}, spots: {} };
   state.versions.push(version);
   currentId = version.id;
   if (!state.active) state.active = version.id;   // a first version is the one played
@@ -388,14 +403,15 @@ function teamsNote() {
 
 function renderViews() {
   for (const button of document.querySelectorAll('#story-views [data-view]')) {
+    if (button.dataset.view === 'spots') button.hidden = !state.data.spots.length;
     const on = button.dataset.view === view;
     button.setAttribute('aria-selected', String(on));
     button.classList.toggle('on', on);
   }
-  const counts = { places: state.data.places?.reduce((n, area) => n + area.rooms.reduce((m, place) => m + place.cards.length, 0), 0) || 0,
+  const counts = { chests: state.data.chests.length, spots: state.data.spots.length, tms: state.data.tms.length, places: state.data.places?.reduce((n, area) => n + area.rooms.reduce((m, place) => m + place.cards.length, 0), 0) || 0,
     shadows: Object.keys(state.data.shadows).length + (runOn() ? runExtraShadows().length : addedShadows().length), shops: state.data.shops.filter(shop => !shop.locked).length };
   for (const [name, count] of Object.entries(counts)) { const small = document.querySelector(`#story-views [data-view="${name}"] small`); if (small) small.textContent = count; }
-  $('story-search').placeholder = view === 'places' ? 'Search trainers or Pokémon' : view === 'shadows' ? 'Search Shadow Pokémon' : 'Search shops or items';
+  $('story-search').placeholder = fieldView() ? { chests: 'Search places or items', tms: 'Search TMs or moves', spots: 'Search spots or Pokémon' }[view] : view === 'places' ? 'Search trainers or Pokémon' : view === 'shadows' ? 'Search Shadow Pokémon' : 'Search shops or items';
 }
 
 const speciesName = id => lookup.species.get(id)?.name || '?';
@@ -412,6 +428,7 @@ function renderList() {
   const list = $('story-list'), scroll = list.scrollTop, q = query();
   if (view === 'places') list.innerHTML = q ? searchHtml(q) : treeHtml();
   else if (view === 'shadows') list.innerHTML = shadowListHtml(q);
+  else if (fieldView()) list.innerHTML = fieldListHtml(q);
   else list.innerHTML = shopListHtml(q);
   list.scrollTop = scroll;
 }
@@ -498,11 +515,99 @@ function shopListHtml(q) {
   }).join('')}`).join('');
 }
 
+// The three field lists use the same navigation and reset. A spot without an edit uses
+// the player's normal draw, which may include more than the disc's three visitors.
+const fieldOriginal = entry => view === 'spots' ? entry.species.map(species => ({ species }))
+  : view === 'chests' ? { item: entry.item, count: entry.count } : entry.move;
+const visitorName = pick => pick.pack && lookup.species.get(pick.species)?.pack !== pick.pack ? 'Missing pack' : speciesName(pick.species);
+function fieldLabel(value) {
+  if (view === 'spots') return value.map(visitorName).join(', ');
+  if (view === 'chests') return `${lookup.items.get(value.item)?.name || 'Unavailable item'} × ${value.count}`;
+  return lookup.moves.get(value)?.name || 'Unavailable move';
+}
+const fieldTitle = entry => view === 'chests' ? `${entry.name} · #${entry.id}` : entry.name;
+
+function fieldListHtml(q) {
+  return state.data[view].map(entry => {
+    const edit = current()?.[view]?.[entry.id], original = fieldLabel(fieldOriginal(entry));
+    const title = fieldTitle(entry), label = edit ? fieldLabel(edit) : view === 'spots' ? 'Usual visitors' : original;
+    if (q && !`${title} ${original} ${label}`.toLowerCase().includes(q)) return '';
+    const on = entry.id === fieldSelection[view];
+    return `<button class="pokedex-entry se-entry${on ? ' selected' : ''}" type="button" data-field-entry="${entry.id}" aria-selected="${on}">
+      <span class="pokedex-entry-label"><span>${escape(title)}${edit ? '<i class="se-dot" title="Edited"></i>' : ''}</span>
+      <small>${escape(label)}</small></span></button>`;
+  }).join('') || '<p class="helper pokedex-empty">No matches.</p>';
+}
+
+function fieldHtml() {
+  const entry = state.data[view].find(each => each.id === fieldSelection[view]);
+  if (!entry) return '';
+  const edit = current()?.[view]?.[entry.id], original = fieldOriginal(entry), value = edit || original;
+  const control = (field, label, list, id, available) =>
+    `<label><span class="se-label">${label}</span><select data-field-change="${field}">
+      ${available ? '' : `<option value="${id}">${escape(fieldLabel(value))} (off)</option>`}${list}</select><!--value:${id}--></label>`;
+  let body;
+  if (view === 'spots') {
+    const picks = edit || [];
+    body = `<p class="helper">Each Pokémon you add has an equal chance to visit, even with More Poké Spot Pokémon off. Bonsly and Munchlax keep their special visits. Changes apply to the next draw.</p>
+      <ul class="se-shop">${picks.map((pick, i) => `<li class="se-shop-item">${sprite(pick.species)}
+        <span class="se-shop-name">${escape(visitorName(pick))}${speciesAvailable(pick.species) ? '' : ' (off)'}</span>
+        <button type="button" class="subtle se-small" data-field-action="remove" data-index="${i}">Remove</button></li>`).join('')}</ul>
+      <div class="se-shop-add"><select aria-label="Visitor to add" data-visitor>${options.visitors}</select>
+        <button type="button" data-field-action="add"${picks.length >= 32 ? ' disabled' : ''}>Add visitor</button></div>
+      <p class="helper">${picks.length} of 32 visitors selected. Without an enabled visitor, this spot uses your usual settings.</p>`;
+  } else if (view === 'chests') {
+    body = `<p class="helper">Only unopened chests change. Story keys stay in their original places.</p>
+      ${control('item', 'Item', options.chestItems, value.item, lookup.items.has(value.item))}
+      <label><span class="se-label">Quantity</span><input type="number" min="1" max="99" value="${value.count}" data-field-change="count"></label>
+      ${isAvailable(lookup.items, value.item) ? '' : `<p class="helper">This chest keeps its original contents until you have ${escape(itemNeeds(lookup.items.get(value.item)))}.</p>`}`;
+  } else {
+    const enabled = lookup.moves.has(value) && isAvailable(lookup.moves, value);
+    body = `<p class="helper">Changing TM01–50 affects every copy and keeps the same learners. TM51–184 have fixed moves. Add them under Shops or Chests.</p>
+      ${control('move', 'Move taught', options.moves.replace('<option value="0">—</option>', ''), value, enabled)}
+      ${enabled ? '' : '<p class="helper">Enable this move’s generation to replace the original move.</p>'}`;
+  }
+  return fillValues(`<article class="se-card${edit ? ' edited' : ''}">
+    <header class="se-card-head"><div class="se-card-who"><h3>${escape(fieldTitle(entry))}</h3>
+      <small>On the disc · ${escape(fieldLabel(original))}</small></div>
+      ${edit ? '<button class="subtle se-small" type="button" data-field-action="reset">Reset</button>' : ''}</header>
+    <div class="se-member se-field">${body}</div></article>`);
+}
+
+function changeField(target) {
+  const id = fieldSelection[view], entry = state.data[view].find(each => each.id === id);
+  const action = target.dataset.fieldAction, original = fieldOriginal(entry);
+  let value = current()?.[view]?.[id];
+  if (action === 'reset') value = null;
+  else if (view === 'spots') {
+    value = [...(value || [])];
+    if (action === 'add') {
+      const species = Number($('story-detail').querySelector('[data-visitor]').value), pack = lookup.species.get(species)?.pack;
+      if (!species || value.length >= 32) return;
+      if (value.some(pick => pick.species === species && (pick.pack || null) === (pack || null))) {
+        setStatus('That Pokémon is already on the visitor list.', 'warn');
+        return;
+      }
+      value.push(pack ? { species, pack } : { species });
+    } else value.splice(Number(target.dataset.index), 1);
+    if (!value.length) value = null;
+  } else if (view === 'chests') {
+    value = { ...(value || original), [target.dataset.fieldChange]: Math.round(Number(target.value)) };
+    value.count = Math.max(1, Math.min(99, value.count));
+  } else value = Number(target.value);
+  const entries = editable()[view];
+  if (!value || (view !== 'spots' && same(value, original))) delete entries[id];
+  else entries[id] = value;
+  renderDetail();
+  changed();
+}
+
 function renderDetail() {
   if (!state) return;
   const detail = $('story-detail');
   if (view === 'places') detail.innerHTML = roomHtml(lookup.rooms.get(room));
   else if (view === 'shadows') detail.innerHTML = shadowHtml(shadowId);
+  else if (fieldView()) detail.innerHTML = fieldHtml();
   else detail.innerHTML = shopId === null ? `<div class="se-empty"><p>Choose a shop to change what it sells and what each item costs.</p><p class="helper">${escape(PRICE_NOTE)}</p></div>`
     : shopHtml(state.data.shops.find(shop => shop.id === shopId), true);
 }
@@ -573,7 +678,17 @@ function cardHtml(card) {
     ${others.length ? `<p class="se-also">${escape(card.name)} is also battled in ${others.map(other => `<button class="se-link" type="button" data-goto="${escape(other.room.key)}" data-goto-card="${escape(other.card.key)}">${escape(other.area.name === other.room.name ? other.room.name : `${other.area.name} › ${other.room.name}`)}</button>`).join(', ')}.</p>` : ''}
     <div class="se-tiles">${tiles}${firstEmpty >= 0 ? `<button class="se-tile se-tile-add" type="button" data-action="add" data-k="${firstEmpty}">+ Add a Pokémon</button>` : ''}</div>
     ${editor}
+    ${run ? '' : quotesHtml(trainer)}
   </article>`;
+}
+
+function quotesHtml(trainer) {
+  const lines = current()?.quotes?.[trainer.key];
+  return `<details class="se-more se-quotes"><summary>Battle quotes${lines ? ' · Edited' : ''}</summary>
+    <p class="helper">Use up to 28 characters per line. Leave a line blank for the original dialogue. Some battles skip these scenes.</p>
+    ${['Before battle', 'Trainer wins', 'Trainer loses'].map((label, slot) =>
+      `<label><span>${label}</span><input class="pokedex-search" type="text" data-quote="${slot}" maxlength="28" value="${escape(lines?.[slot] || '')}" placeholder="Original dialogue"></label>`).join('')}
+    </details>`;
 }
 
 function tileHtml(trainer, k, card) {
@@ -586,7 +701,7 @@ function tileHtml(trainer, k, card) {
   const off = !speciesAvailable(member.species);
   return `<button class="se-tile${shadow ? ' shadow' : ''}${edited ? ' edited' : ''}${isOpen ? ' open' : ''}${off ? ' off' : ''}" type="button" data-k="${k}" aria-expanded="${Boolean(isOpen)}"${off ? ' title="Its generation or pack is off under Settings → Later generations: the disc\'s Pokémon battles in its place"' : ''}>
     ${sprite(member.species)}<span class="se-tile-text"><span class="se-tile-name"><b>${escape(speciesName(member.species))}</b> <small>Lv ${member.level}</small></span>
-    ${shadow ? '<span class="badge se-shadow-badge">Shadow</span>' : ''}<span class="se-tile-moves">${escape(moves || 'No moves')}</span>
+    ${shadow ? '<span class="badge se-shadow-badge">Shadow</span>' : member.shiny ? '<span class="badge">★ Shiny</span>' : ''}<span class="se-tile-moves">${escape(moves || 'No moves')}</span>
     ${item ? `<span class="se-tile-item">${escape(item)}</span>` : ''}${edited ? `<span class="se-tile-was">${member.addShadow && same(matchFields(original), matchFields(member)) ? 'made a Shadow Pokémon' : `was ${escape(speciesName(original?.species))} Lv ${original?.level ?? '?'}`}</span>` : ''}</span></button>`;
 }
 
@@ -658,6 +773,7 @@ function memberHtml(trainer, k, { closable = true } = {}) {
       <label><span>Level</span><input type="number" min="1" max="100" data-field="level" data-k="${k}" value="${member.level}"></label>
       <label class="se-wide"><span>Held item</span>${selectHtml('item', options.items, member.item, { label: 'Held item', k })}</label>
     </div>
+    ${!shadow && !added ? `<label class="se-check se-shadow-toggle"><input type="checkbox" data-field="shiny" data-k="${k}"${member.shiny ? ' checked' : ''}> <b>Shiny</b></label>` : ''}
     ${canShadow ? `<label class="se-check se-shadow-toggle"><input type="checkbox" data-field="addShadow" data-k="${k}"${added ? ' checked' : ''}${(full || !shadowsTaken()) && !added ? ' disabled' : ''}> <span><b>Shadow Pokémon</b> <small>${used} of ${addedShadowLimit()} added in this version</small></span></label>` : ''}
     ${shadowNote ? `<p class="helper se-note">${escape(shadowNote)}</p>` : ''}
     ${speciesOff ? `<p class="helper se-note">${escape(speciesName(member.species))}'s ${species?.pack ? 'pack' : 'generation'} is off under Settings → Later generations, so the disc's Pokémon battles in its place until you turn it on.</p>` : ''}
@@ -772,7 +888,7 @@ function mirror(trainer, partner, k) {
   const version = editable(), member = teamFor(version, trainer)[k], was = teamFor(version, partner)[k];
   const copy = member ? clone(member) : null;
   // (a Pokémon made a Shadow Pokémon is so on its own team only: the paired team keeps its own say)
-  if (copy) { delete copy.addShadow; delete copy.shadowMoves; if (was?.addShadow) { copy.addShadow = true; copy.shadowMoves = was.shadowMoves; } }
+  if (copy) { delete copy.addShadow; delete copy.shadowMoves; if (was?.addShadow) { delete copy.shiny; copy.addShadow = true; copy.shadowMoves = was.shadowMoves; } }
   teamFor(version, partner)[k] = copy;
 }
 
@@ -824,6 +940,7 @@ function onTrainerChange(event) {
   switch (field) {
     case 'species': {
       member.species = Number(target.value);
+      delete member.pack;
       // (an ability slot the new Pokémon hasn't is its first)
       if (member.ability !== null && !abilitiesOf(member.species).some(each => each.slot === member.ability)) member.ability = 0;
       redraw = true;
@@ -838,8 +955,12 @@ function onTrainerChange(event) {
     }
     case 'moves': member.moves[i] = Number(target.value); break;
     case 'shadowMoves': member.shadowMoves[i] = Number(target.value); break;
+    case 'shiny':
+      if (target.checked) member.shiny = true; else delete member.shiny;
+      break;
     case 'addShadow':
       if (target.checked && takesAddedShadow(trainer) && addedShadows().length < addedShadowLimit()) {
+        delete member.shiny;
         member.addShadow = true;
         if (state.data.game === 'xd') member.shadowMoves = [state.data.moves.filter(move => move.shadow).sort((a, b) => a.id - b.id)[0]?.id || 0, 0, 0, 0];
       } else { delete member.addShadow; delete member.shadowMoves; }
@@ -875,12 +996,13 @@ function refresh(holder, { editor = true } = {}) {
     return;
   }
   const entry = lookup.cards.get(card.dataset.card);
-  const keepOpen = card.querySelector('details.se-more')?.open;
+  const keepOpen = card.querySelector('.se-editor details.se-more')?.open;
   const next = document.createElement('div');
   next.innerHTML = cardHtml(entry.card);
   const fresh = next.firstElementChild;
   if (!editor && card.querySelector('.se-editor') && fresh.querySelector('.se-editor')) fresh.querySelector('.se-editor').replaceWith(card.querySelector('.se-editor'));
-  else if (keepOpen && fresh.querySelector('details.se-more')) fresh.querySelector('details.se-more').open = true;
+  else if (keepOpen && fresh.querySelector('.se-editor details.se-more')) fresh.querySelector('.se-editor details.se-more').open = true;
+  if (fresh.dataset.key === card.dataset.key && card.querySelector('.se-quotes')?.open && fresh.querySelector('.se-quotes')) fresh.querySelector('.se-quotes').open = true;
   card.replaceWith(fresh);
   refreshRoomHead();
 }
@@ -924,6 +1046,7 @@ function onTrainerAction(button, holder) {
   } else if (action === 'reset-trainer') {
     const pair = lookup.pairs.get(trainer.key), partner = pair && !unlinked.has(pair.id) && teamsMatch(trainer, lookup.trainers.get(pair.partner)) ? lookup.trainers.get(pair.partner) : null;
     for (const each of [trainer, partner].filter(Boolean)) delete version.trainers[each.key];
+    delete version.quotes[trainer.key];
     for (const member of trainer.team) if (member?.shadow) delete version.shadows[member.shadow];
     open = null;
   } else if (action === 'learnset') {
@@ -994,6 +1117,8 @@ function onPriceChange(input) {
 
 function onDetailClick(event) {
   const target = event.target;
+  const action = target.closest('[data-field-action]');
+  if (action) { changeField(action); return; }
   const go = target.closest('[data-goto]');
   if (go) { goTo(go.dataset.goto, go.dataset.gotoCard); return; }
   const shop = target.closest('[data-shop]');
@@ -1071,7 +1196,13 @@ function wire() {
     const target = event.target;
     const area = target.closest('[data-area]'), place = target.closest('[data-room]');
     const shadow = target.closest('[data-shadow]'), shop = target.closest('[data-shop-entry]');
-    if (area) {
+    const entry = target.closest('[data-field-entry]');
+    if (entry) {
+      fieldSelection[view] = Number(entry.dataset.fieldEntry);
+      renderList();
+      renderDetail();
+      $('story-detail').scrollTop = 0;
+    } else if (area) {
       const key = area.dataset.area;
       if (openAreas.has(key)) openAreas.delete(key);
       else {
@@ -1084,7 +1215,28 @@ function wire() {
     else if (shadow) { shadowId = Number(shadow.dataset.shadow); renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
     else if (shop) { shopId = Number(shop.dataset.shopEntry); renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
   });
+  $('story-detail').addEventListener('input', event => {
+    const input = event.target;
+    if (!input.matches('[data-quote]')) return;
+    const key = input.closest('[data-key]').dataset.key, version = editable();
+    input.value = input.value.replace(/[^ -~À-ÿ’“”…]/g, '');
+    const wasEdited = Boolean(version.quotes[key]);
+    const lines = version.quotes[key] ||= ['', '', ''];
+    lines[Number(input.dataset.quote)] = input.value.trim();
+    if (!lines.some(Boolean)) delete version.quotes[key];
+    const card = input.closest('.se-card');
+    if (wasEdited !== Boolean(version.quotes[key])) {
+      const fresh = document.createElement('div');
+      fresh.innerHTML = cardHtml(lookup.cards.get(card.dataset.card).card);
+      card.classList.toggle('edited', fresh.firstElementChild.classList.contains('edited'));
+      card.querySelector('.se-card-tags').replaceWith(fresh.querySelector('.se-card-tags'));
+      card.querySelector('.se-quotes summary').textContent = version.quotes[key] ? 'Battle quotes · Edited' : 'Battle quotes';
+      refreshRoomHead();
+    }
+    changed();
+  });
   $('story-detail').addEventListener('change', event => {
+    if (event.target.matches('[data-field-change]')) { changeField(event.target); return; }
     if (event.target.matches('[data-price-item]')) onPriceChange(event.target);
     else if (event.target.matches('.se-add-item')) shopPick = Number(event.target.value);
     else if (!event.target.closest('[data-shop]')) onTrainerChange(event);
@@ -1099,7 +1251,7 @@ function wire() {
   });
   $('story-name').addEventListener('change', () => renderBar());
   $('story-new').addEventListener('click', () => {
-    const version = { id: newId(), name: uniqueName(NEW_NAME), created: Date.now(), updated: Date.now(), trainers: {}, shadows: {}, shops: {}, prices: {} };
+    const version = { id: newId(), name: uniqueName(NEW_NAME), created: Date.now(), updated: Date.now(), trainers: {}, shadows: {}, shops: {}, prices: {}, quotes: {}, chests: {}, tms: {}, spots: {} };
     state.versions.push(version);
     selectVersion(version.id);
     changed();

@@ -184,3 +184,14 @@ test('a Generation 5 or 6 Pokémon, move or held item can be offered: the other 
   assert.deepEqual(codes('colosseum', colosseum({ species: 260 })), ['pack']);
   assert.deepEqual(codes('colosseum', colosseum({ species: 64, shadow: 5, heart: 1000 })), ['shadow']);
 });
+
+test('Game Corner catches keep their ball between Colosseum and XD', () => {
+  for (const ball of [7, 13, 14, 15, 16]) {
+    const original = colosseum();
+    original[0x0f] = ball;
+    const xd = tc.convert('colosseum', original, anyReceiver('xd')).bytes;
+    assert.equal(tc.read('xd', xd).ball, ball);
+    const back = tc.convert('xd', xd, anyReceiver('colosseum')).bytes;
+    assert.equal(tc.read('colosseum', back).ball, ball);
+  }
+});

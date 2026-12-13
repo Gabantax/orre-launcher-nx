@@ -1,4 +1,6 @@
 'use strict';
+
+const { BALLS } = require('./balls');
 // Online Trades: a traded Pokémon made the receiver's game's (shadowtrade-work/research-trade-conversion.md). Colosseum
 // keeps a Pokémon in 0x138 bytes and XD in 0xC4, the same fields laid out apart (as each game's own GBA trade moves
 // them). read() takes either into one form, in Colosseum's numbering; problems() says what would keep the receiver's
@@ -152,7 +154,7 @@ function write(game, p) {
   b.writeUInt32BE(p.rnd >>> 0, x ? 0x28 : 0x04);
   Buffer.from(p.attest).copy(b, x ? 0x34 : 0x08);
   b.writeUInt16BE(p.metLocation, x ? 0x08 : 0x0c);
-  b[0x0e] = p.metLevel; b[0x0f] = p.ball >= 1 && p.ball <= 12 ? p.ball : 4;   // (a ball neither game has: a Poké Ball)
+  b[0x0e] = p.metLevel; b[0x0f] = p.ball >= 1 && p.ball <= BALLS.length ? p.ball : 4;   // (a ball neither game has: a Poké Ball)
   b[0x10] = p.otGender;
   b.writeUInt32BE(p.otId >>> 0, x ? 0x24 : 0x14);
   putUnits(b, x ? 0x38 : 0x18, p.otName, 11);

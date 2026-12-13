@@ -293,6 +293,10 @@ test('Colosseum\'s disc: its trainers, Shadow Pokémon and shops', withDisc(colo
   assert.equal(data.game, 'colosseum');
   assert.equal(Object.keys(data.shadows).length, 48);
   assert.equal(data.shops.length, 14);
+  assert.equal(data.chests.length, 44);
+  assert.deepEqual(data.spots, []);
+  assert.equal(data.tms[0].move, 264);
+  assert.equal(data.chests.some(box => box.item === 507), false, 'leave the U-Disk in place');
   const willie = data.trainers.find(trainer => trainer.key === 't10');
   assert.equal(`${willie.className} ${willie.name}`, 'Rider Willie');
   assert.deepEqual(willie.team.filter(Boolean).map(m => [m.species, m.level]), [[288, 24], [288, 24]]);
@@ -314,6 +318,10 @@ test('XD\'s disc: its decks\' trainers, Shadow Pokémon and shops', withDisc(xdD
   assert.equal(data.game, 'xd');
   assert.equal(Object.keys(data.shadows).length, 83);
   assert.equal(data.shops.length, 21);
+  assert.equal(data.chests.length, 89);
+  assert.equal(data.chests.some(box => box.item === 508), false, 'leave the System Lever in place');
+  assert.equal(data.tms[49].move, 315);
+  assert.deepEqual(data.spots.map(spot => spot.species), [[27, 207, 332], [187, 231, 311], [41, 382, 194]]);
   const resix = data.trainers.find(trainer => trainer.key === '1:33');
   assert.equal(`${resix.className} ${resix.name}`, 'Cipher Peon Resix');
   assert.ok(data.shadows[73].fixed, 'XD-001 keeps its species');
@@ -434,4 +442,76 @@ test('a hidden ability: Colosseum\'s ability byte 2, XD\'s 0x40 of the last byte
   assert.equal(xd[0x1e], 3 << 3 | 1 << 1);
   assert.equal(xd[0x1f], 0x40);
   assert.equal(se.xdRow(xd, { ...member({ species: 25 }), nature: null, ability: 1 })[0x1f], 0x80, 'random, its second ability: no hidden mark');
+});
+
+test('battle quotes and shiny opponents survive sharing without changing Shadow Pokémon', () => {
+  const data = coloData(), team = data.trainers[0].team;
+  const edit = se.normalizeVersion({ quotes: { t20: ['Go!\n', '', 'Well played!'], t999: ['Wrong trainer'] },
+    trainers: { t20: [{ ...team[0], shiny: true }, team[1], { shadow: 5 }, null, null, null] },
+    shadows: { 5: { ...team[2], shiny: true } } }, data);
+  const store = se.normalizeStore({ colosseum: { versions: [edit] } });
+  const copy = se.importVersion(se.exportVersion(store.colosseum.versions[0], data.game), data);
+  assert.deepEqual(copy.quotes, { t20: ['Go!', '', 'Well played!'] });
+  assert.equal(copy.shadows[5].shiny, undefined);
+  assert.equal(se.normalizeMember(member({ addShadow: true, shiny: true }), data).shiny, undefined);
+  const { text } = se.compileEdits(data, copy);
+  assert.match(text, /^quote 0 20 0 0047006f0021$/m);
+  assert.match(text, /^row 0 100 [0-9a-f]{160} shiny$/m);
+  assert.equal(se.summarize(data, copy).trainers, 1);
+  assert.equal(se.compileEdits({ ...data, later: { species: [], moves: [], items: [], extras: false } }, copy).changes, 0, 'older games leave the team untouched');
+  assert.doesNotMatch(text, /^quote 0 20 1 |^row 0 300 /m);
+});
+
+test('chests and TMs require valid slots, normal items, safe quantities and non-Shadow moves', () => {
+  const data = withLater(coloData());
+  data.chests = [1, 2, 3, 4].map(id => ({ id, item: 13, count: 2 }));
+  data.tms = [1, 2, 3].map(id => ({ id, move: 33 }));
+  data.moves.push({ id: 356, shadow: true });
+  data.items.push({ id: 500, kind: 5 });
+  data.items[1].kind = 2;
+  data.later.items[0].group = 'gen4';
+  const version = se.normalizeVersion({ chests: { 1: { item: 0x224, count: 5 }, 2: { item: 500, count: 1 },
+    3: { item: 13, count: 100 }, 4: { item: 13, count: 2 }, 5: { item: 13, count: 1 } },
+    tms: { 1: 358, 2: 356, 3: 33, 51: 85 }, spots: { 0: [{ species: 1 }] } }, data);
+  assert.deepEqual(version.chests, { 1: { item: 0x224, count: 5 } });
+  assert.deepEqual(version.tms, { 1: 358 });
+  assert.deepEqual(version.spots, {});
+  assert.match(se.compileEdits(data, version).text, /chest 1 548 5\ntm 1 358\n/);
+  assert.equal(se.compileEdits(withLater(data, { available: false }), version).changes, 0);
+  assert.equal(se.compileEdits({ ...data, later: { ...data.later, extras: false } }, version).changes, 0);
+});
+
+test('XD Poké Spots keep pack identities, reserve special visitors and fall back to the usual pool', () => {
+  const data = withLater({ ...coloData(), game: 'xd', decks: {}, spots: [{ id: 0 }, { id: 1 }] });
+  const v = se.normalizeVersion({ spots: { 0: [25, 1, 25, 413, 414, 999].map(species => ({ species })),
+    1: [{ species: 99, pack: 'frostfang' }], 2: [{ species: 4 }] } }, data);
+  assert.deepEqual(v.spots, { 0: [{ species: 25 }, { species: 1 }], 1: [{ species: 1000, pack: 'frostfang' }] });
+  assert.match(se.compileEdits(data, v).text, /spot 0 25 1\nspot 1 1000\n/);
+  const other = withLater(data);
+  other.later.species[1].pack = 'different';
+  const copy = se.importVersion(se.exportVersion(v, 'xd'), other);
+  assert.doesNotMatch(se.compileEdits(other, copy).text, /spot 1 /);
+  assert.equal(copy.spots[1][0].pack, 'frostfang');
+});
+
+test('Game Corner TMs and balls keep their Bag numbers in either game, independent of held items and TM01–50', () => {
+  for (const game of ['colosseum', 'xd']) {
+    const data = withLater({ ...coloData(), game, decks: {}, chests: [{ id: 1, item: 13, count: 1 }] });
+    const laterMoves = [{ id: game === 'xd' ? 375 : 358, name: 'Roost', available: true }];
+    const items = se.cornerItems(data, laterMoves, true);
+    data.later.items.push(...items);
+    assert.equal(items.filter(item => item.group === 'machines').length, 134);
+    assert.equal(items.find(item => item.id === 1200).name, 'TM51 · Roost');
+    assert.equal(items.find(item => item.id === 1333).name, 'TM184');
+    assert.equal(items.find(item => item.id === 903).name, 'Cherish Ball');
+    assert.equal(se.normalizeMember(member({ item: 1200 }), data).item, 0);
+    assert.equal(se.normalizeMember(member({ item: 900 }), data).item, 0);
+    const version = se.normalizeVersion({ shops: { 0: [1200, 903, 1333] }, chests: { 1: { item: 1200, count: 2 } }, tms: { 51: 85 } }, data);
+    const { text } = se.compileEdits(data, version);
+    assert.match(text, /^shop 0 1200 903$/m);
+    assert.match(text, /^chest 1 1200 2$/m);
+    assert.doesNotMatch(text, /^tm 51 /m);
+    assert.ok(se.cornerItems(data, laterMoves, false).every(item => !item.available));
+    assert.equal(se.cornerItems(data, [{ ...laterMoves[0], available: false }], true)[0].available, false);
+  }
 });

@@ -30,7 +30,7 @@
   // A set's ability: its species' first (0), second (1), or with generation 6 its hidden ability (2)
   const HIDDEN_ABILITY = 2;
   const ITEM_LAST = 0xffff;
-  const BALLS = 12, BALL = 4;     // Poké Ball
+  const BALLS = 16, BALL = 4;     // Poké Ball
   const NICKNAME_LENGTH = 10;
   const TRAINER = 0;              // the original trainer's ID the game checks shininess against
   const PP_UPS = 3;               // every move at its most PP

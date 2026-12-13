@@ -148,7 +148,7 @@ function writeStamp(plain, at, run) {
   const seed = parseInt(normalizeSeed(run.seed), 16) >>> 0;
   const options = Number(run.options) & 0xffff;
   const generations = Number(run.generations) & 0xff;
-  if (!normalizeSeed(run.seed) || !(options & PARTS) || !(generations & 63)) return;
+  if (!normalizeSeed(run.seed) || !(options & PARTS) || !(generations & (GAME_GENERATIONS | GEN4 | GEN56 | GEN7))) return;
   plain.writeUInt32BE(STAMP_MAGIC, at);
   plain[at + 4] = STAMP_VERSION;
   plain[at + 5] = options & 0xff;

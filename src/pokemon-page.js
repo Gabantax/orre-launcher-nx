@@ -336,7 +336,7 @@ const TS = () => window.coloTeamSets;
 const dataSpecies = summary => names?.species?.[summary.dataSpecies ?? summary.species] || null;
 const dataItem = summary => summary.dataItem ?? summary.item;
 const dataMove = move => names?.moveData.get(move.dataId ?? move.id);
-const BALLS = ['', 'Master Ball', 'Ultra Ball', 'Great Ball', 'Poké Ball', 'Safari Ball', 'Net Ball', 'Dive Ball', 'Nest Ball', 'Repeat Ball', 'Timer Ball', 'Luxury Ball', 'Premier Ball'];
+const BALLS = ['', 'Master Ball', 'Ultra Ball', 'Great Ball', 'Poké Ball', 'Safari Ball', 'Net Ball', 'Dive Ball', 'Nest Ball', 'Repeat Ball', 'Timer Ball', 'Luxury Ball', 'Premier Ball', 'Dusk Ball', 'Heal Ball', 'Quick Ball', 'Cherish Ball'];
 const RIBBONS = ['Champion', 'Winning', 'Victory', 'Artist', 'Effort', 'Marine', 'Land', 'Sky', 'Country', 'National', 'Earth', 'World'];
 const CONTEST = ['Cool', 'Beauty', 'Cute', 'Smart', 'Tough'];
 const RANKS = ['', 'Normal', 'Super', 'Hyper', 'Master'];

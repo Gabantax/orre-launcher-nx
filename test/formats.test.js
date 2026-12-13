@@ -186,7 +186,8 @@ test('only legal Pokémon: moves each could know in the third generation, items 
   assert.equal(odd(0, w => { w[21] = 256; }).length, 1);
   assert.equal(odd(0, w => { w[15] = 32; }).length, 1);
   assert.equal(odd(0, w => { w[8] = 4; }).length, 1);
-  assert.equal(odd(0, w => { w[3] = 13; }).length, 1);
+  assert.deepEqual(odd(0, w => { w[3] = 16; }), []);
+  assert.equal(odd(0, w => { w[3] = 17; }).length, 1);
   // a host can allow them, which makes the format custom; species alone are always legal; Casual checks none of it
   assert.deepEqual(formats.problems({ format: 'hoenn', legal: false }, ids, ids.map((id, i) => i ? wire(id) : wire(143, { moves: [147] }))), []);
   assert.deepEqual(formats.describe({ format: 'hoenn', legal: false }).changes, ['moves and items a Pokémon couldn\'t have allowed']);

@@ -11,7 +11,7 @@
 //   generation's);
 // - moves 1 to 354 (not Colosseum's Shadow moves 355 to 357, XD's 355 to 374, or a later generation's);
 // - the third generation's held items a Pokémon can hold (src/formats.js HOLDABLE), the same in both games;
-// - the second ability only for a species that has one; balls 1 to 12; IVs up to 31; EVs up to 255 each and 510 in
+// - the second ability only for a species that has one; balls 1 to 16; IVs up to 31; EVs up to 255 each and 510 in
 //   all; friendship up to 255; PP Ups up to 3; nickname letters both games take (src/team-sets.js nicknameLetter).
 // A member's numbers are src/story-party.js wireMember's.
 //
@@ -34,7 +34,7 @@ const SECOND_ABILITY = new Set([
   199, 203, 206, 207, 208, 209, 210, 211, 214, 215, 218, 219, 222, 225, 226, 227, 228, 229, 242, 295, 296, 297, 298,
   299, 300, 313, 314, 320, 326, 327, 332, 333, 334, 335, 336, 337, 338, 350, 351, 352, 355, 363, 367, 368, 381, 382,
   383, 384, 386, 392, 393, 394]);
-const BALLS = 12, IV_MOST = 31, EV_MOST = 255, EV_TOTAL = 510, PP_UPS = 3;
+const BALLS = 16, IV_MOST = 31, EV_MOST = 255, EV_TOTAL = 510, PP_UPS = 3;
 
 const within = (ranges, id) => Number.isInteger(id) && ranges.some(([first, last]) => id >= first && id <= last);
 const isSpecies = id => within(SPECIES, id);

@@ -467,7 +467,7 @@
         </div>
       </section>
       <section id="page-story" class="page sheet pokedex-page se-page" aria-labelledby="story-title" hidden>
-        <div class="modal-head se-head"><div><h1 id="story-title">Story editor</h1><p>Every trainer in the story, place by place, and every shop. Change their Pokémon and what they sell, keep versions, and share them as files.</p></div></div>
+        <div class="modal-head se-head"><div><h1 id="story-title">Story editor</h1><p>Change trainers, battle quotes, shops, chests and TMs. Keep versions and share them as files.</p></div></div>
         <div class="se-bar">
           <label class="se-version"><span>Version</span><select id="story-version" aria-label="Version"></select></label>
           <input id="story-name" class="pokedex-search se-name" type="text" maxlength="40" aria-label="Version name" placeholder="Version name">
@@ -488,6 +488,9 @@
               <button type="button" role="tab" data-view="places" aria-selected="true" class="on">Places <small></small></button>
               <button type="button" role="tab" data-view="shadows" aria-selected="false">Shadow Pokémon <small></small></button>
               <button type="button" role="tab" data-view="shops" aria-selected="false">Shops <small></small></button>
+              <button type="button" role="tab" data-view="chests" aria-selected="false">Chests <small></small></button>
+              <button type="button" role="tab" data-view="spots" aria-selected="false" hidden>Poké Spots <small></small></button>
+              <button type="button" role="tab" data-view="tms" aria-selected="false">TMs <small></small></button>
             </div>
             <input id="story-search" class="pokedex-search" type="search" placeholder="Search trainers or Pokémon" aria-label="Search">
             <div id="story-list" class="se-nav"></div>

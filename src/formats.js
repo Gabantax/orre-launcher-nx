@@ -376,7 +376,7 @@
   const HOLDABLE = [[1, 51], [63, 71], [73, 81], [83, 86], [93, 98], [103, 104], [106, 111], [133, 174], [179, 225], [254, 258]];
   const holdable = item => HOLDABLE.some(([first, last]) => item >= first && item <= last) || laterItem(item);
   // (generation 6 caps a stat's EVs at 252; the third and fourth at 255)
-  const LAST_MOVE = 0x162, BALLS = 12, EV_MOST = 255, EV_MOST_GEN6 = 252, EV_TOTAL = 510, IV_MOST = 31, PP_UPS = 3;
+  const LAST_MOVE = 0x162, BALLS = 16, EV_MOST = 255, EV_MOST_GEN6 = 252, EV_TOTAL = 510, IV_MOST = 31, PP_UPS = 3;
   const GENERATION_WORDS = { 3: 'third', 4: 'fourth', 6: 'sixth', 7: 'seventh' };
 
   // What makes a Pokémon one it couldn't be, from the member the room sends (src/story-party.js wireMember): its moves

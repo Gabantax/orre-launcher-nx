@@ -46,7 +46,8 @@ test('a Shadow Pokémon stays home', () => {
 
 test('numbers out of range: ball, second ability, EVs, IVs, friendship, nickname', () => {
   assert.match(one(94, { ball: 0 })[0], /a ball the other game doesn't have/);
-  assert.match(one(94, { ball: 13 })[0], /a ball the other game doesn't have/);
+  for (const ball of [13, 14, 15, 16]) assert.deepEqual(one(94, { ball }), []);
+  assert.match(one(94, { ball: 17 })[0], /a ball the other game doesn't have/);
   assert.match(one(94, { ability: 1 })[0], /a second ability its species doesn't have/);     // Gengar: Levitate only
   assert.deepEqual(one(143, { ability: 1 }), []);                                          // Snorlax: Immunity or Thick Fat
   assert.match(one(94, { evs: [255, 255, 255, 0, 0, 0] })[0], /more EVs/);

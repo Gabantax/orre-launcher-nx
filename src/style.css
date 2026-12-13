@@ -2447,3 +2447,11 @@ pre { height: 120px; margin: 0; padding: 12px; overflow: auto; border-radius: 8p
 .se-shop-buttons { display: flex; gap: 4px; }
 .se-shop-add { display: flex; gap: 8px; max-width: 640px; }
 .se-shop-add select { flex: 1; }
+
+.se-views:has([data-view="spots"][hidden]) [data-view="tms"] { grid-column: span 2; }
+.se-quotes { margin-top: 8px; }
+.se-quotes label { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 8px; font-size: 12px; }
+.se-quotes .pokedex-search { min-width: 0; width: 100%; }
+.se-field > label { display: grid; gap: 4px; max-width: 380px; }
+.se-field > label input[type="number"] { max-width: 100px; }
+.se-field .se-shop:empty { display: none; }

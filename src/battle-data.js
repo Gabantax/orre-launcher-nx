@@ -14,6 +14,7 @@
 
 const fsys = require('./fsys');
 const { Disc } = require('./disc');
+const { BALLS } = require('./balls');
 const pokedex = require('./pokedex');
 const { category } = require('./team-sets');
 const GEN3 = require('./generations/gen3-learnsets.json').species;
@@ -62,6 +63,7 @@ function readItems(dol, messages, docs) {
     if (kind === KIND.ball) balls.push(entry);
     else if ((kind === KIND.item || kind === KIND.berry) && dol.readUInt16BE(at + 0x0a)) items.push({ ...entry, berry: kind === KIND.berry });
   }
+  for (const ball of BALLS.slice(12)) balls.push({ ...ball, doc: '' });
   return { items: items.sort((a, b) => a.name.localeCompare(b.name)), balls };
 }
 

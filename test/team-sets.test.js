@@ -11,7 +11,7 @@ const UMBREON = 197;
 
 test('a set keeps only what the game accepts', () => {
   const set = T.normalizeSet({ species: UMBREON, nickname: '  Moon\u0001light  long name ', item: 200, ability: 1, nature: 23, gender: 'F', shiny: true,
-    moves: [236, 185, 236, 999, 0x163, 92, 104], evs: [252, 252, 252, 0, 0, 0], ivs: [31, 40, -1, 0, 31, 30], friendship: 300, ball: 13 }, UMBREON);
+    moves: [236, 185, 236, 999, 0x163, 92, 104], evs: [252, 252, 252, 0, 0, 0], ivs: [31, 40, -1, 0, 31, 30], friendship: 300, ball: 17 }, UMBREON);
   assert.equal(set.nickname, 'Moonlight');
   assert.deepEqual(set.moves, [236, 185, 92, 104]);
   assert.deepEqual(set.evs, [252, 252, 6, 0, 0, 0]);
@@ -212,7 +212,7 @@ test('the disc\'s moves, items and learnsets are where the team builder reads th
   assert.equal(move('Psycho Boost').id, T.MOVE_LAST);
   assert.equal(data.items.find(item => item.name === 'Leftovers').doc, 'A hold item that gradually restores HP in battle.');
   assert.ok(!data.items.some(item => item.name === 'Potion'));
-  assert.equal(data.balls.length, 12);
+  assert.equal(data.balls.length, 16);
   const umbreon = new Map(data.species[UMBREON].learnset);
   assert.equal(umbreon.get(236), 'Lv 52');     // Moonlight
   assert.equal(umbreon.get(92), 'TM06');       // Toxic

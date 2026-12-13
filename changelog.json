@@ -1,6 +1,11 @@
 {
   "beta": {
     "launcher": [
+      "In the Story editor, write battle quotes, make opponents shiny, edit chests and TM01–50, and choose Poké Spot visitors in XD.",
+      "You can now put Game Corner TMs and Poké Balls in shops and chests in the Story editor.",
+      "Changing an existing save to a Generation 7 only randomizer run now keeps that choice and its TM pool.",
+      "The launcher makes Miror B.’s slot symbol from your own game disc and saves it locally for offline play.",
+      "The Pokémon tab, trades and team builder now recognize Dusk, Heal, Quick and Cherish Balls.",
       "Fixed Install HD textures and Make 3DS Pokémon assets stopping with \"unknown encoding: idna\" on Windows: the launcher now checks the build tools' Python first and sets the build tools up again when antivirus has removed part of it.",
       "After an update, gold dots on Settings and its tabs point to new options such as Smarter trainers under Battles, marked New until you see them.",
       "In the team builder, choose a Hidden Power type and an IV spread for maximum stats, minimum Attack, minimum Speed or both.",
@@ -20,6 +25,20 @@
       "Fixed the message when 3DS Pokémon couldn't be made from a damaged ROM file: a long list of Pokémon numbers cut it off, and now it says the ROM is damaged and to decrypt it again."
     ],
     "game": [
+      "In XD, Poké Spot visitors now eat one Poké Snack when they arrive and stay until you meet them, leaving the other snacks for future visitors.",
+      "Vitamins can now raise each stat to 252 EVs in both games, with the same limit of 510 EVs in total.",
+      "In Colosseum, Shadow Pokémon now save 80% of the EXP they earn for purification, even with a full heart gauge, just as they do in XD.",
+      "With Pokémon sizes on, battle sizes now range from 0.30× to 2.00× in steps of 0.01×, so your existing Pokémon may look bigger or smaller.",
+      "In XD, you can now see each Pokémon’s size below its held item on the summary screen when Pokémon sizes is on.",
+      "Colosseum and XD now use your Story editor battle quotes, shiny opponents, chest contents and TM moves, and XD uses your visitor lists for new Poké Spot encounters.",
+      "The Bag in Colosseum and XD now holds up to 184 different TMs, keeping TM01 through TM50 and giving each extra move a permanent number.",
+      "Buy coins, play the slots and trade for TMs from your active generations at Realgam Tower.",
+      "Trade coins for 15 kinds of Poké Balls at Realgam Tower in both games, including Ultra Balls for 60 coins and Luxury Balls for 150 coins.",
+      "Line up three Miror B. symbols on the Realgam Tower slots to win 100 coins.",
+      "In XD, talk to the Realgam Tower clerk and choose Play Battle Bingo from the same menu as coins and prizes.",
+      "Get a random TM for 100 coins at the right end of the Realgam Tower casino counter or for ₽3,000 at the Poké Marts in Phenac and Agate.",
+      "Fixed Heal Pulse healing an opponent when your partner had fainted in a Double Battle.",
+      "Fixed Pursuit losing its Dark type when it hits a Pokémon switching out.",
       "Fixed the game crashing at start on Windows with a large number of Pokémon packs.",
       "Fixed XD's Shadow Monitor crashing when sorted by location with a Shadow Pokémon in PC box 9 or later.",
       "Fixed a crash in the starter picker and other Pokémon menus on some modified discs: a Pokémon picture missing from the disc is now left blank.",
