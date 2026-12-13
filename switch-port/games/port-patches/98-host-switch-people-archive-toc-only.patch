@@ -1,0 +1,57 @@
+# why: the first Continue as a GBA hero (host/player.c) held the game ~230 ms (HW profile 2026-12-13: ~200 ms reading all 18 MB of people_archive.fsys from the SD card, ~30 ms compressing the two rides), a black frame where the hero appears. On the Switch, without HD models only the archive's table of contents and trailer are read, and a ride or imported model goes in as LZSS of literals only (as patch 88). Switch only.
+diff --git a/host/hdmodels.c b/host/hdmodels.c
+--- a/host/hdmodels.c
++++ b/host/hdmodels.c
+@@ -954,8 +954,29 @@ static void prepare_archive(int entry, const char* name, int hd)
+ {
+     u32 off, n; int dir;
+     if (!colo_fst_entry(entry, &off, &n, &dir) || dir || n < 0x40) return;
++#ifdef __SWITCH__
++    /* Switch: without HD models only the table of contents (and the data's first gap) and the trailer are read: all
++       that is used then. people_archive.fsys is 18 MB, its whole read held the first Continue as a GBA hero ~200 ms. */
++    u8* f = hd ? malloc(n) : calloc(1, n);
++    if (!f) return;
++    if (hd) { if (colo_disc_read(f, off, n) != (s64)n) { free(f); return; } }
++    else {
++        u32 toc_n = 0;
++        if (colo_disc_read(f, off, 0x40) == 0x40) toc_n = be32p(f + 0x1C);
++        if (toc_n < 0x40 || toc_n > n - 0x20 || colo_disc_read(f, off, toc_n) != (s64)toc_n) { free(f); return; }
++        u32 first = n - 0x20;
++        for (u32 k = 0, count = fsys_count(f, n); k < count; k++) {
++            u32 e = fsys_at(f, n, k);
++            if (!e || e + 0x28 > toc_n) break;
++            if (be32p(f + e + 4) < first) first = be32p(f + e + 4);
++        }
++        if ((first > toc_n && colo_disc_read(f + toc_n, off + toc_n, first - toc_n) != (s64)(first - toc_n))
++            || colo_disc_read(f + n - 0x20, off + n - 0x20, 0x20) != 0x20) { free(f); return; }
++    }
++#else
+     u8* f = malloc(n);
+     if (!f || colo_disc_read(f, off, n) != (s64)n) { free(f); return; }
++#endif
+     u32 look_n = 0;
+     u8* look = colo_online_look(name, &look_n);
+     if (!look) look = colo_player_snag(name, &look_n);   /* player.c: a hero's battle model with Wes's snag motions */
+@@ -981,7 +1002,22 @@ static void prepare_archive(int entry, const char* name, int hd)
+         u8* mine = lang ? NULL : colo_player_model_field(name, be32p(f + e), &mine_n);   /* player.c: an imported character */
+         if (!lang && !mine) mine = colo_player_vehicle(name, be32p(f + e), &mine_n);       /* player.c: a ride with the hero on it */
+         if (lang) { own = colo_lzss_write(lang, lang_n, &stored_n); stored = own; size = lang_n; free(lang); from_pack++; }
++#ifdef __SWITCH__
++        /* Switch: a ride or a character's model goes in as LZSS of literals only (as patch 88's sprites): compressing
++           the two rides took ~30 ms more of that Continue. The game reads either the same way. */
++        else if (mine) {
++            own = malloc(16 + mine_n + (mine_n + 7) / 8);
++            if (own) {
++                u32 q = 16;
++                for (u32 i = 0; i < mine_n; i += 8) { u32 m = mine_n - i < 8 ? mine_n - i : 8; own[q++] = 0xFF; memcpy(own + q, mine + i, m); q += m; }
++                memcpy(own, "LZSS", 4); put_be32(own + 4, mine_n); put_be32(own + 8, q); put_be32(own + 12, 0);
++                stored = own; stored_n = q; size = mine_n;
++            }
++            free(mine);
++        }
++#else
+         else if (mine) { own = colo_lzss_write(mine, mine_n, &stored_n); stored = own; size = mine_n; free(mine); }
++#endif
+         else if (look) {
+             if (be32p(f + e + 0x20) != 0xF) continue;   /* the battle model */
+             own = colo_lzss_write(look, look_n, &stored_n); stored = own; size = look_n;

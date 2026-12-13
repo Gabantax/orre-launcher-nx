@@ -492,20 +492,18 @@ int colo_fsys_slice_over(void)
 }
 
 /* XD's modelShadowRender (decomp-patches-xd 98): wait for last frame's shadow and its model before drawing the shadow
- * again? Yes by default. Without the waits the game rewrites a model's commands before the GX thread has played them:
- * thousands of "unknown FIFO opcode" a run, more with a slower GPU, the picture broken in Gateon Port and at loads
- * (2026-12-08: 2727-9186 a run without, 0 with) - unless the GX thread plays copies of the lists (SMS_GX_DL_SNAP, the
- * default): then only the shadow's own token. COLO_SHADOW_WAIT (tests): 0 none, 1 both, 2 the shadow's token only,
- * 3 the model's only. */
+ * again? Without the waits the game rewrites a model's commands before the GX thread has played them: thousands of
+ * "unknown FIFO opcode" a run, the picture broken in Gateon Port and at loads (2026-12-08: 2727-9186 a run without,
+ * 0 with). With copies of the lists (SMS_GX_DL_SNAP, the default) only the model's token: the shadow's alone still
+ * flickered on HW, the model's alone gave 0 errors and 60 fps (2026-12-13). COLO_SHADOW_WAIT (tests): 0 none, 1 both,
+ * 2 the shadow's token only, 3 the model's only. */
 int colo_xd_shadow_wait(void)
 {
     static int on = -1;
     if (on < 0) {
-        /* the default: the model's commands are safe once the GX thread plays copies of their display lists
-         * (SMS_GX_DL_SNAP, on unless =0), so only the shadow's own token is waited for; without, both */
         const char* e = getenv("COLO_SHADOW_WAIT");
         const char* snap = getenv("SMS_GX_DL_SNAP");
-        on = e && e[0] >= '0' && e[0] <= '3' ? e[0] - '0' : (snap && snap[0] == '0' ? 1 : 2);
+        on = e && e[0] >= '0' && e[0] <= '3' ? e[0] - '0' : (snap && snap[0] == '0' ? 1 : 3);
     }
     return on;
 }
@@ -1073,6 +1071,7 @@ void userAppExit(void)
  * colosseum or xd), and the profile beside it (COLO_PROFILE=1: the same name, .profile.bin). Older ones go. */
 #include <dirent.h>
 #define LOG_GAME (COLO_XD ? "xd" : "colosseum")
+#define GAME_NAME (COLO_XD ? "Pokemon XD" : "Pokemon Colosseum")   /* crash and hang reports */
 enum { LOGS_KEPT = 10 };
 static char lg_stamp[96];
 static int lg_name_cmp(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
@@ -1270,7 +1269,7 @@ void colo_hang_write(const char* s)
         time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
         snprintf(path, sizeof path, COLO_SWITCH_DIR "/crashes/crash-%04d%02d%02d-%02d%02d%02d-hang.txt",
                  tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
-        if ((hang_f = fopen(path, "a"))) fputs("==== Pokemon Colosseum (Switch): the game stopped answering ====\n", hang_f);
+        if ((hang_f = fopen(path, "a"))) fprintf(hang_f, "==== %s (Switch): the game stopped answering ====\n", GAME_NAME);
     }
     if (hang_f) { fputs(s, hang_f); fflush(hang_f); }
     pthread_mutex_unlock(&hang_lock);
@@ -1295,7 +1294,7 @@ static void show_error(const char* what, const char* path)
     ErrorApplicationConfig c;
     char details[0x800];
     snprintf(details, sizeof details, "%s\n\nReport: %s", what, path ? path : "(none)");
-    if (R_SUCCEEDED(errorApplicationCreate(&c, "Pokemon Colosseum stopped.", details))) errorApplicationShow(&c);
+    if (R_SUCCEEDED(errorApplicationCreate(&c, COLO_XD ? "Pokemon XD stopped." : "Pokemon Colosseum stopped.", details))) errorApplicationShow(&c);
 }
 
 void colo_crash_message(const char* what)
@@ -1304,7 +1303,7 @@ void colo_crash_message(const char* what)
     fflush(stderr); lg_drain(0);
     char path[256]; FILE* f = open_report(path, sizeof path);
     if (f) {
-        fprintf(f, "Pokemon Colosseum (Switch) stopped: %s\n", what);
+        fprintf(f, "%s (Switch) stopped: %s\n", GAME_NAME, what);
         if (crash_mark_end) fprintf(f, "marked range %llx-%llx\n", (unsigned long long)crash_mark, (unsigned long long)crash_mark_end);
         write_ring(f);
         fclose(f);
@@ -1339,7 +1338,7 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx)
     char what[256];
     snprintf(what, sizeof what, "%s at %016llx, address %016llx", kind, (unsigned long long)ctx->pc.x, (unsigned long long)ctx->far.x);
     if (f) {
-        fprintf(f, "Pokemon Colosseum (Switch) crashed: %s\n", what);
+        fprintf(f, "%s (Switch) crashed: %s\n", GAME_NAME, what);
         fprintf(f, "window %016llx, game image %016llx-%016llx\n\n", (unsigned long long)colo_base, (unsigned long long)colo_game_lo, (unsigned long long)colo_game_hi);
         fprintf(f, "pc "); describe(f, ctx->pc.x);
         fprintf(f, "lr "); describe(f, ctx->lr.x);

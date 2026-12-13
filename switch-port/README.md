@@ -32,7 +32,7 @@ Not there on the Switch: windowed and fullscreen modes, 120 fps, Discord presenc
    - Pokémon XD: Gale of Darkness (GXXE01, revision 0) → `sdmc:/switch/orre-launcher/pokemon-xd/`
 4. Start the Orre Launcher from the Homebrew Menu in **title mode**: hold R while starting a game from the HOME menu. Album (applet) mode does not have enough memory.
 
-The Orre Launcher holds both games: pick one with its tabs (or Y), set it up, press Play. The first start of each game compiles every shader behind a loading screen (a few minutes); later starts load from the cache in seconds.
+The Orre Launcher holds both games: pick one with its tabs (or Y), set it up, press Play. The first start of each game compiles the known shaders behind a loading screen (a few minutes); later starts load from the cache in seconds.
 
 ## What this folder is
 
@@ -56,7 +56,7 @@ The Switch launcher is made from the PC launcher's own settings (`launcher/gen.j
 
 - **Frame rate:** the Switch shows 60 frames a second at most (no 120 fps); vsync is always on. Fast-forward (hold L+R) and the faster battle speed run the game's clock faster, in longer steps per frame.
 - **Resolution and graphics:** each mode has its own defaults (above) instead of the PC's graphics presets. The renderer is OpenGL (Mesa) only. Anisotropic filtering is 4x, MSAA off.
-- **Shaders:** the first start compiles every shader behind a loading screen (a few minutes); later starts load from the cache in seconds.
+- **Shaders:** the first start compiles the known shaders behind a loading screen (a few minutes); later starts load from the cache in seconds. Most shaders are known in advance, but not all: the first time you enter a new area or see a new effect, the picture can glitch or stutter briefly while a missing shader compiles. It is kept in the cache, so it does not happen there again.
 - **HD models in Pokémon XD** (detailed people in the field) cost frames on the console and are off until you turn them on (Settings → Graphics → HD models).
 - **Files the PC launcher makes from your disc** (later generations, language packs, randomizer Pokémon packs) are made on a PC and copied over (see below).
 - **Jukebox:** the Switch has the PC-style animated, song-coloured disc, tabs, track list and bottom player, with previous/next, favorites and looping. Its visualizer uses lightweight native audio-reactive bars; the PC's full real-time Three.js Purification Chamber is not ported. Search, sorting and alternate list views are not available here.

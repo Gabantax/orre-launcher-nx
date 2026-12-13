@@ -1,0 +1,68 @@
+# Each frame make_row looked up every pack species's cry by searching all cries (~480 x ~450 compares): ~9 % of the game thread on the console, and the party menu's frames ran over 16.7 ms (50-67 ms frames). On the Switch an index by species, made once. Same answers. Switch only.
+diff --git a/host/packcries.c b/host/packcries.c
+--- a/host/packcries.c
++++ b/host/packcries.c
+@@ -75,11 +75,30 @@ void colo_pack_cries_load(const u8* d, u32 n)
+ /* What ARAM needs past the game's 16 MiB: the cries' places, when there are any */
+ u32 colo_pack_cries_aram(void) { return ncries ? SLOTS * SLOT_BYTES : 0; }
+ 
++#ifdef __SWITCH__
++/* Switch: an index by species, made once (searching every cry for each species each frame, from make_row, was ~9 % of
++ * the game thread on the console: the party menu's frames ran over 16.7 ms) */
++static int cry_of(u32 species)
++{
++    enum { INDEXED = 0x1000 };
++    static s16 at[INDEXED];
++    static u32 made;   /* ncries + 1 once made */
++    if (made != ncries + 1) {
++        for (u32 i = 0; i < INDEXED; i++) at[i] = -1;
++        for (u32 i = ncries; i--;) if (cries[i].species < INDEXED) at[cries[i].species] = (s16)i;   /* (the first one wins, as the search had it) */
++        made = ncries + 1;
++    }
++    if (species < INDEXED) return at[species];
++    for (u32 i = 0; i < ncries; i++) if (cries[i].species == species) return (int)i;
++    return -1;
++}
++#else
+ static int cry_of(u32 species)
+ {
+     for (u32 i = 0; i < ncries; i++) if (cries[i].species == species) return (int)i;
+     return -1;
+ }
++#endif
+ 
+ /* The species' voice, a sound id of our rows, or 0 when it has no cry of its own (or the table isn't ours yet).
+  * base_voice is its row's voice as the launcher wrote it: its base's. */
+diff --git a/host/xd/cries.c b/host/xd/cries.c
+--- a/host/xd/cries.c
++++ b/host/xd/cries.c
+@@ -261,11 +261,29 @@ u32 colo_pack_cries_aram(void) { return 0; }
+ 
+ /* ---- the tables ---- */
+ 
++#ifdef __SWITCH__
++/* Switch: an index by species, made once (the rows are made each frame, each looking up its cry: host/packcries.c) */
++static int cry_of(u32 species)
++{
++    enum { INDEXED = 0x1000 };
++    static s16 at[INDEXED];
++    static u32 made;   /* ncries + 1 once made */
++    if (made != ncries + 1) {
++        for (u32 i = 0; i < INDEXED; i++) at[i] = -1;
++        for (u32 i = ncries; i--;) if (cries[i].species < INDEXED) at[cries[i].species] = (s16)i;   /* (the first one wins, as the search had it) */
++        made = ncries + 1;
++    }
++    if (species < INDEXED) return at[species];
++    for (u32 i = 0; i < ncries; i++) if (cries[i].species == species) return (int)i;
++    return -1;
++}
++#else
+ static int cry_of(u32 species)
+ {
+     for (u32 i = 0; i < ncries; i++) if (cries[i].species == species) return (int)i;
+     return -1;
+ }
++#endif
+ 
+ /* A species' voice: our row of the sound table, or 0 */
+ u16 colo_xd_cry_voice(u32 species)

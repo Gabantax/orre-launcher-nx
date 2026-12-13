@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <vector>
 
 namespace gx {
@@ -19,10 +20,17 @@ int overlayTextWidth(const char* text);
 static Framebuffer fb;
 static int fb_open;
 static u64 shown_at;
+static int boosted;
+extern "C" void port_boost(int on);   /* (horizon.c: the shader screen's clocks, COLO_CLOCK_LOAD, boost by default) */
 
 extern "C" void colo_preload_progress(const char* title, const char* note, unsigned long long done, unsigned long long total)
 {
+    /* reading and unpacking the models is CPU and memory work: the shader screen's clocks for it too (the screen or not) */
+    if (!boosted) { boosted = 1; port_boost(1); }
     /* (a tenth of a second between pictures, and always the last) */
+    static int off = -1;   /* COLO_PRELOAD_SCREEN=0: no screen (test aid: is a hang the screen's?) */
+    if (off < 0) { const char* e = getenv("COLO_PRELOAD_SCREEN"); off = e && !strcmp(e, "0"); }
+    if (off) return;
     const u64 now = armGetSystemTick();
     if (fb_open && done < total && armTicksToNs(now - shown_at) < 100000000ull) return;
     shown_at = now;
@@ -62,6 +70,7 @@ extern "C" void colo_preload_progress(const char* title, const char* note, unsig
 
 extern "C" void colo_preload_done(void)
 {
+    if (boosted) { boosted = 0; port_boost(0); }
     if (!fb_open) return;
     framebufferClose(&fb);
     fb_open = 0;

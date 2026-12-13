@@ -14,6 +14,36 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+
+/* the species to show: the game's own (below 0x19C) and, with a packs file (COLO_POKEMON_PACKS), its Pokemon past them */
+extern int colo_pokemon_packs_species(u32 id);
+static u32 species_end(void)
+{
+    u32 n = 0x19C;
+    for (u32 i = n; i < 0x10000; i++) if (colo_pokemon_packs_species(i)) n = i + 1;
+    return n;
+}
+static int species_shown(u32 s) { return s < 0x19C || colo_pokemon_packs_species(s); }
+/* past the species, a step for each form's model the packs file has (Megas, Alola, ...: model id FORM_ALIAS + its
+ * look's index, host/pokemonpacks.c), then one for the Mega Evolution effect's sets (COLO_MEGA_EFFECT, played on
+ * the model shown last) */
+extern int colo_pack_looks_count(void);
+extern u16 colo_pack_looks_form_handle(u32 k, int shiny, int* own_shiny);
+extern gptr colo_gen6_ui_file(void);
+extern void colo_megafx_start(void* model, void* camera, u32 set);
+enum { FORM_ALIAS = 0x4000 };
+static u32 form_model(u32 k) { int own; return colo_pack_looks_form_handle(k, 0, &own) ? FORM_ALIAS + k : 0; }
+static void wait_frames(int n);
+static void show_mega_effects(gptr model, gptr camera)
+{
+    const gptr fx = colo_gen6_ui_file();
+    const u32 sets = fx && model ? rd32(fx + 0x18) : 0;
+    colo_log("showcase: Mega Evolution effects: %u\n", sets);
+    for (u32 set = 0; set < sets; set++) {
+        colo_megafx_start(G(model), camera ? G(camera) : 0, set);
+        wait_frames(300);
+    }
+}
 #if !COLO_XD
 
 /* COLO_SHOWCASE=auto: where the last run got to, written after each step and read at the start, so
@@ -117,9 +147,8 @@ static void play_move(u32 move, gptr user, gptr target)
     if (target && target != user) fightOutPokemonFreeWazaEffect(target, move, 2);
 }
 
-static void show_species(gptr attacker, u32 species, u32 rare)
+static void show_species(gptr attacker, u32 pkx, u32 rare)
 {
-    const u32 pkx = pokemonGetStatus(0, species, 0x66, 0);
     if (!pkx) return;
     const gptr old_seq = pokemonGetStatus(attacker, 0, 0xEE, 0);
     u32 before[MAX_HANDLES];
@@ -136,9 +165,11 @@ static void show_species(gptr attacker, u32 species, u32 rare)
     pokemonSetStatus(attacker, 0, 0xEE, 0, seq);
     wazaSequenceOwnerFree(old_seq);
     /* a new model is shown by a sequence of its own (as the Pokemon a trainer sends out): here the one
-     * Transform ends with (fightWazaWzxTypeFuncHensin: its role 3 played on the new model) */
+     * Transform ends with (fightWazaWzxTypeFuncHensin: its role 3 played on the new model); each time: without it
+     * the model isn't shown (a run with it once: new programs at 2 of 800 species, with it at 33 of 85) */
     fightOutPokemonLoadWazaEffect(attacker, 144, 3, 1);
-    fightOutPokemonWazaEffect(attacker, 144, 3, 1, -1);
+    fightOutPokemonWazaEffect(attacker, 144, 3, 0, -1);   /* (started, not waited out: the model shows at once) */
+    wait_frames(20);
     fightOutPokemonFreeWazaEffect(attacker, 144, 3);
 }
 
@@ -200,21 +231,26 @@ void __wrap_fightWazaDoEffectFunc(u32 move, gptr attacker, gptr target, u32 p4)
         u32 moves = 1;
         const gptr first = wazaDataBiosGetPtr(0);
         while (moves < 0x400 && wazaDataBiosGetPtr(moves) != first) moves++;
-        const u32 species_n = 0x19C;
+        const u32 species_n = species_end(), forms_end = species_n + (u32)colo_pack_looks_count(), steps_end = forms_end + 1;
         base_n = slots_loaded(base_h, MAX_HANDLES);
         extern unsigned int GXPC_FrameCount(void);
         colo_log("showcase: frame %u, user %08x (model %08x), target %08x (model %08x), at move %u\n", GXPC_FrameCount(), attacker,
                  pokemonGetStatus(attacker, 0, 0xEE, 0), target, target ? pokemonGetStatus(target, 0, 0xEE, 0) : 0, move);
         colo_log("showcase: %u moves, species up to %u, from move %u and species %u\n", moves, species_n, m0, s0);
         u32 m = m0, s = s0, last_pkx = ~0u;
-        for (u32 step = 0; step < count && (m < moves || s < species_n); step++) {
-            if (s < species_n) {
-                const u32 pkx = pokemonGetStatus(0, s, 0x66, 0);
-                if (pkx && pkx != last_pkx) {
+        for (u32 step = 0; step < count && (m < moves || s < steps_end); step++) {
+            if (s < steps_end) {
+                const u32 pkx = s >= species_n ? (s < forms_end ? form_model(s - species_n) : 0)
+                              : species_shown(s) ? pokemonGetStatus(0, s, 0x66, 0) & 0xFFFF : 0;
+                if (s == forms_end) {
+                    extern gptr wazaSequenceOwnerGetModel(gptr owner);
+                    const gptr owner = pokemonGetStatus(attacker, 0, 0xEE, 0);
+                    show_mega_effects(owner ? wazaSequenceOwnerGetModel(owner) : 0, 0);
+                } else if (pkx && pkx != last_pkx) {
                     colo_log("showcase: species %u (model %u)\n", s, pkx);
-                    show_species(attacker, s, (s & 1) != 0);   /* every other one shiny: its colours */
+                    show_species(attacker, pkx, (s & 1) != 0);   /* every other one shiny: its colours */
                     last_pkx = pkx;
-                    if (m >= moves) wait_frames(20);
+                    if (m >= moves) wait_frames(6);   /* (drawn a few frames: its keys seen) */
                 }
                 s++;
             }
@@ -348,11 +384,11 @@ static void show_model(gptr user, u32 pkx, u32 rare)
     fightOutPokemon_SetSequencePtr(user, seq);
     Sequence_Free(old_seq);
     if (getenv("COLO_SHOWCASE_ANIMS")) play_anims(seq);
-    /* the model's own entrance: what Transform plays on its new model (role 3), once: its shaders are the same each time */
-    static int entered;
-    if (entered++) return;
+    /* the model's own entrance: what Transform plays on its new model (role 3), each time (Colosseum's showed no
+     * model without it), started, not waited out */
     fightOutPokemonLoadWazaEffect(user, 144, 3, 1);
-    fightOutPokemonWazaEffect(user, 144, 3, 1, -1);
+    fightOutPokemonWazaEffect(user, 144, 3, 0, -1);
+    wait_frames(20);
     fightOutPokemonFreeWazaEffect(user, 144, 3);
 }
 
@@ -414,14 +450,18 @@ u32 __wrap_fightWazaDoEffectFunc(u32 move, gptr user, gptr target, u32 c)
             colo_log("showcase: done\n");
             return __real_fightWazaDoEffectFunc(move, user, target, c);
         }
-        const u32 moves = 375, species_n = 0x19C;
+        const u32 moves = 375, species_n = species_end(), forms_end = species_n + (u32)colo_pack_looks_count(), steps_end = forms_end + 1;
         colo_log("showcase: user %08x, target %08x, at move %u; %u moves, species up to %u, from move %u and species %u\n",
                  user, target, move, moves, species_n, m, s);
         u32 last_pkx = ~0u;
-        for (u32 step = 0; step < count && (m < moves || s < species_n); step++) {
-            if (s < species_n) {
-                const u32 pkx = pokemonDB_GetPkxDataId(s);
-                if (pkx && pkx != last_pkx) {
+        for (u32 step = 0; step < count && (m < moves || s < steps_end); step++) {
+            if (s < steps_end) {
+                const u32 pkx = s >= species_n ? (s < forms_end ? form_model(s - species_n) : 0)
+                              : species_shown(s) ? pokemonDB_GetPkxDataId(s) : 0;
+                if (s == forms_end) {
+                    const gptr seq = fightOutPokemon_GetSequencePtr(user);
+                    show_mega_effects(seq && rd32(seq + 8) == 1 ? rd32(seq + 0x94) : 0, seq ? rd32(seq + 0x34) : 0);   /* (a ModelSequence's model, camera) */
+                } else if (pkx && pkx != last_pkx) {
                     colo_log("showcase: species %u (model %u)\n", s, pkx);
                     show_model(user, pkx, s & 1);   /* every other one shiny: its colours */
                     last_pkx = pkx;

@@ -93,7 +93,7 @@ index 70f1723..3146d9a 100644
 +// game had already reused ("unknown FIFO opcode", a flickering picture). SMS_GX_DL_SNAP (default on): the call
 +// records a copy of the list in a ring of its own and writes a handle (0xE0000000 | offset) instead of the address;
 +// the GX thread plays the copy, and the display-list cache keys it by the list's own address. The game may then reuse
-+// the list at once (host/horizon.c colo_xd_shadow_wait: the model waits are left out by default with this on).
++// the list at once (host/horizon.c colo_xd_shadow_wait: the shadow token waits are left out by default with this on).
 +namespace {
 +enum : uint32_t { kSnapHandle = 0xE0000000u, kSnapRing = 32u << 20 };
 +struct SnapHead {

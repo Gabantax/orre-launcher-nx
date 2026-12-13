@@ -1,0 +1,122 @@
+# Performance (Switch): the books of the display-list copies (patches 74/79) without an allocation per call: the copies still to be made are their ring heads (clock 0, the list's address in the head, checked against the ring's own record), found by the calls' bytes as each stretch runs, as patch 79 already did for stretches put together. A map node per call and per place cost XD's game thread ~13 % of a 740-draw field frame in malloc, free and their locks (COLO_PROFILE on the console, 2026-12-13); a sorted vector of the places instead grew with calls never run (49 -> 38 fps). Switch only (inside patch 74's __SWITCH__ section).
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1078,9 +1078,12 @@ void parseSource(const char* src) { s_src = src; s_srcList = 0; }
+ namespace {
+ enum : uint32_t { kSnapHandle = 0xE0000000u, kSnapRing = 32u << 20 };
+ struct SnapHead {
+-    uint32_t phys, size, seq, clock, pad[4];  // 32 bytes: the data after it stays 32-byte aligned
++    uint32_t phys, size, seq, clock;  // 32 bytes: the data after it stays 32-byte aligned
+     // clock: the write clock as the list was copied (patch 79; 0: not copied, the GX thread reads the list itself)
++    const void* list;                 // (game thread) the list, while its copy is still to be made (clock 0)
++    uint32_t pad[4 - sizeof(void*) / 4];
+ };
++static_assert(sizeof(SnapHead) == 32, "SnapHead");
+ struct SnapLive {
+     uint32_t seq, at, end;
+ };
+@@ -1092,12 +1095,10 @@ std::atomic<uint32_t> s_snapDone{0};  // the last copy the GX thread has played
+ // (game thread) copies recorded and not yet run: XD records a call before it has finished the list (the console's GPU
+ // reads it when the FIFO runs), so the copy is made again as the FIFO stretch that holds the call is run
+ uint64_t g_dlSnapBytes = 0, g_dlSnapCalls = 0;   // (SMS_GX_STATS: what the copies cost the game thread)
+-struct SnapPending {
+-    const void* list;
+-    uint32_t size, seq;
+-};
+-std::unordered_map<uint32_t, SnapPending> s_snapPending;  // by the copy's offset
+-std::map<uintptr_t, uint32_t> s_snapByPos;  // the recorded call's place in the FIFO -> the copy's offset
++// The copies still to be made are their ring heads with clock 0, found by the calls' bytes as a stretch runs. No
++// books per call (Switch: a map node per call and per place cost the game thread ~13 % of a 740-draw field frame in
++// malloc, free and their locks; a sorted vector of the places instead grew with calls never run, 49 -> 38 fps over two
++// minutes, 2026-12-13)
+ }  // namespace
+ 
+ bool dlSnapOn() {
+@@ -1142,18 +1143,11 @@ extern "C" uint32_t GXPC_DlSnapRecord(const void* list, uint32_t phys, uint32_t
+     h.phys = phys;
+     h.size = size;
+     h.seq = ++s_snapSeq;
++    h.list = list;
+     memcpy(s_snap + at, &h, sizeof h);
+     // (the list itself only as its stretch runs, GXPC_DlSnapRefresh: XD records calls before their lists are done)
+     s_snapLive.push_back(SnapLive{h.seq, at, end});
+-    s_snapPending[at] = SnapPending{list, size, h.seq};
+-    if (pos) s_snapByPos[reinterpret_cast<uintptr_t>(pos)] = at;
+-    if (s_snapPending.size() > 65536) {   // calls recorded and never run: dropped once played past
+-        const uint32_t done = s_snapDone.load(std::memory_order_acquire);
+-        for (auto it = s_snapPending.begin(); it != s_snapPending.end();)
+-            it = int32_t(done - it->second.seq) >= 0 ? s_snapPending.erase(it) : std::next(it);
+-        for (auto it = s_snapByPos.begin(); it != s_snapByPos.end();)
+-            it = s_snapPending.count(it->second) ? std::next(it) : s_snapByPos.erase(it);
+-    }
++    (void)pos;
+     s_snapAt = end;
+     return kSnapHandle | at;
+ }
+@@ -1172,13 +1166,24 @@ void dlSnapStats(uint32_t frames) {
+ // calls, made again now: the lists as the console's GPU would find them as it ran the stretch. The stretch is not
+ // parsed here (that needs the GX thread's vertex formats): a call is 0x40, a handle and the list's size, and a handle
+ // counts only if a copy of that size was recorded at that offset and is not yet run.
+-static void snapCopyNow(std::unordered_map<uint32_t, SnapPending>::iterator it) {
+-    const uint32_t clock = writeClock();   // (before the copy: a write during it is newer than the copy's clock)
+-    memcpy(s_snap + it->first + sizeof(SnapHead), it->second.list, it->second.size);
+-    memcpy(s_snap + it->first + offsetof(SnapHead, clock), &clock, 4);
+-    g_dlSnapBytes += it->second.size;
++// the head at a handle's offset, if its copy is still to be made and it is the one recorded (seq, or size: 0 any)
++static SnapHead* snapPendingAt(uint32_t at, uint32_t seq, uint32_t size) {
++    if ((at & 31) || at + sizeof(SnapHead) > kSnapRing || s_snapLive.empty()) return nullptr;
++    SnapHead* h = reinterpret_cast<SnapHead*>(s_snap + at);
++    if (h->clock || !h->list || (seq && h->seq != seq) || (size && h->size != size)) return nullptr;
++    // a head the ring really holds there (a stretch's bytes can look like a call: s_snapLive's seqs run one by one)
++    const uint32_t i = h->seq - s_snapLive.front().seq;
++    if (i >= s_snapLive.size() || s_snapLive[i].at != at) return nullptr;
++    return h;
++}
++static void snapCopyNow(SnapHead* h) {
++    uint32_t clock = writeClock();   // (before the copy: a write during it is newer than the copy's clock)
++    memcpy(h + 1, h->list, h->size);
++    h->list = nullptr;
++    std::atomic_thread_fence(std::memory_order_release);
++    h->clock = clock ? clock : 1;
++    g_dlSnapBytes += h->size;
+     g_dlSnapCalls++;
+-    s_snapPending.erase(it);
+ }
+ static bool snapCallAt(const uint8_t* p, uint32_t* handle, uint32_t* n) {
+     if (p[0] != 0x40 || (p[1] & 0xF0) != 0xE0) return false;
+@@ -1187,29 +1192,16 @@ static bool snapCallAt(const uint8_t* p, uint32_t* handle, uint32_t* n) {
+     return true;
+ }
+ extern "C" void GXPC_DlSnapRefresh(const void* data, uint32_t size) {
+-    if (s_snapPending.empty() || !data || size < 9) return;
++    if (!s_snap || !data || size < 9) return;
+     const uint8_t* p = static_cast<const uint8_t*>(data);
+-    const uintptr_t lo = reinterpret_cast<uintptr_t>(p), hi = lo + size;
+-    if (lo >= reinterpret_cast<uintptr_t>(s_memBase) && hi <= reinterpret_cast<uintptr_t>(s_memBase) + s_memSize) {
+-        // the stretch where it was recorded: the calls by their places
+-        for (auto it = s_snapByPos.lower_bound(lo); it != s_snapByPos.end() && it->first + 9 <= hi;) {
+-            uint32_t handle, n;
+-            auto pi = s_snapPending.find(it->second);
+-            if (pi != s_snapPending.end() && snapCallAt(reinterpret_cast<const uint8_t*>(it->first), &handle, &n) &&
+-                (handle & ~kSnapHandle) == it->second && n == pi->second.size)
+-                snapCopyNow(pi);
+-            it = s_snapByPos.erase(it);
+-        }
+-        return;
+-    }
+-    // a stretch put together (the ring's end and start, host/xd/gxfifo.c): the calls by their bytes
++    // the calls by their bytes (a head counts only if the ring holds it there: snapPendingAt)
+     for (const uint8_t* q = p; q + 9 <= p + size;) {
+         q = static_cast<const uint8_t*>(memchr(q, 0x40, size_t(p + size - q) - 8));
+         if (!q) break;
+         uint32_t handle, n;
+-        auto pi = snapCallAt(q, &handle, &n) ? s_snapPending.find(handle & ~kSnapHandle) : s_snapPending.end();
+-        if (pi != s_snapPending.end() && pi->second.size == n) {
+-            snapCopyNow(pi);
++        SnapHead* h = snapCallAt(q, &handle, &n) && n ? snapPendingAt(handle & ~kSnapHandle, 0, n) : nullptr;
++        if (h) {
++            snapCopyNow(h);
+             q += 9;
+         } else {
+             q++;
