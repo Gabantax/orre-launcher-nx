@@ -24,7 +24,7 @@ function host(platform) { return { linux: 'linux', macos: 'darwin', windows: 'wi
 
 async function renderer(data = state(), copyError = null, notes = { releases: [], unseen: [], current: '0.1.39' }, extra = {}) {
   const changelogSeen = [], calls = [], elements = new Map(), listeners = {}, gamepad = {}, featured = [];
-  let logCallback, resetCallback, activityCallback, settingsCallback, appUpdateCallback, reportOfferCallback, openglOfferCallback;
+  let logCallback, resetCallback, activityCallback, settingsCallback, appUpdateCallback, reportOfferCallback, openglOfferCallback, closeGameOfferCallback, discNoticeCallback;
   const text = node => typeof node === 'string' ? node : node.textContent + node.children.map(text).join(' ');
   function element(classes = '') {
     const names = new Set(classes.split(' ')), listeners = new Map();
@@ -64,6 +64,10 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     onLogReset(callback) { resetCallback = callback; },
     onReportOffer(callback) { reportOfferCallback = callback; },
     onOpenglOffer(callback) { openglOfferCallback = callback; },
+    onCloseGameOffer(callback) { closeGameOfferCallback = callback; },
+    onDiscNotice(callback) { discNoticeCallback = callback; },
+    discNoticeSeen: async key => { calls.push(['discNoticeSeen', key]); data.discNotice = null; return true; },
+    closeOldGame: async id => { calls.push(['closeOldGame', id]); data.closeGameOffer = null; return data; },
     useOpengl: async id => { calls.push(['useOpengl', id]); data.openglOffer = null;
       data.config = { ...data.config, settings: { ...data.config.settings, renderer: 'opengl' } }; return data; },
     sendReport: async input => { calls.push(['sendReport', input]); return { id: input.id }; },
@@ -72,6 +76,7 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     saveActivityLog: async () => { calls.push('saveActivityLog'); },
     copyActivityLog: async () => { calls.push('copyActivityLog'); if (copyError) throw copyError; },
     saveSettings: async value => { calls.push(['saveSettings', value]); return { ...data, config: { ...data.config, settings: port.normalizeSettings(value, host(data.platform)) } }; },
+    markSettingSeen: async id => { calls.push(['markSettingSeen', id]); },
     changelog: async () => notes, markChangelogSeen: async () => { changelogSeen.push(true); },
     openDiscord: async () => { calls.push('openDiscord'); },
     play: async () => { calls.push('play'); }, launchGame: async () => { calls.push('launchGame'); },
@@ -113,6 +118,8 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     async emitAppUpdate(value) { appUpdateCallback(value); await new Promise(setImmediate); },
     async emitReportOffer(offer) { reportOfferCallback(offer); await new Promise(setImmediate); },
     async emitOpenglOffer(offer) { openglOfferCallback(offer); await new Promise(setImmediate); },
+    async emitCloseGameOffer(offer) { closeGameOfferCallback(offer); await new Promise(setImmediate); },
+    async emitDiscNotice(notice) { discNoticeCallback(notice); await new Promise(setImmediate); },
     async emitSettingsChanged() { settingsCallback(); await new Promise(setImmediate); await new Promise(setImmediate); },
     async refresh() { vm.runInContext('refresh(current)', context); },
     run: code => vm.runInContext(code, context),
@@ -986,7 +993,7 @@ test('Settings gives the Randomizer, Battles, later generations and co-op tabs o
   const pane = name => html.slice(html.indexOf(`<section id="pane-${name}"`), html.indexOf('</section>', html.indexOf(`<section id="pane-${name}"`)));
   const where = id => ['gameplay', 'battles', 'randomizer', 'generations', 'coop'].filter(name => pane(name).includes(`id="${id}"`));
   for (const [id, tab] of [['skipMovies', 'gameplay'], ['fastForward', 'gameplay'], ['chooseHero', 'gameplay'], ['shinyOdds', 'gameplay'], ['language', 'gameplay'],
-    ['open-setup-guide', 'gameplay'], ['battleSpeed', 'battles'], ['expAll', 'battles'], ['difficultyLevels', 'battles'], ['randomizer', 'randomizer'],
+    ['open-setup-guide', 'gameplay'], ['battleSpeed', 'battles'], ['expAll', 'battles'], ['difficultyLevels', 'battles'], ['smartTrainers', 'battles'], ['randomizer', 'randomizer'],
     ['randomizerSeed', 'randomizer'], ['randomizer-apply', 'randomizer'], ['battleRules', 'generations'], ['mechanics-panel', 'generations'], ['pbr-row', 'generations'],
     ['usum-row', 'generations'], ['coop', 'coop'], ['coopPads', 'coop']]) assert.deepEqual(where(id), [tab], id);
   const ui = await renderer(state());
@@ -1000,6 +1007,47 @@ test('Settings gives the Randomizer, Battles, later generations and co-op tabs o
   ui.window.coloOpenSplitSettings();
   assert.equal(elements.get('pane-coop').hidden, false);
   assert.equal(elements.get('pane-randomizer').hidden, true);
+});
+
+test('new settings clear individually on first view and only lose their highlight when scrolled away', async () => {
+  let intersect;
+  const observed = new Set();
+  class IntersectionObserver {
+    constructor(callback) { intersect = callback; }
+    observe(row) { observed.add(row); }
+    unobserve(row) { observed.delete(row); }
+  }
+  const ui = await renderer(state(), null, undefined, { IntersectionObserver });
+  const dot = id => ui.elements.get(id).classList.contains('has-new-settings');
+  const rowFor = id => {
+    const row = ui.run("document.createElement('label')");
+    row.parentElement = ui.elements.get('pane-battles');
+    row.closest = () => row.parentElement;
+    ui.elements.get(id).closest = () => row;
+    return row;
+  };
+  const smart = rowFor('smartTrainers'), exp = rowFor('expAll');
+  const view = (target, ratio) => intersect([{ target, intersectionRatio: ratio, isIntersecting: ratio > 0 }]);
+  assert.equal(dot('settings-cog'), false);
+  ui.run("watchNewSettings(['smartTrainers', 'expAll'])");
+  assert.ok(dot('settings-cog') && dot('tab-battles') && !dot('tab-gameplay'));
+  await ui.click('settings-cog');
+  await ui.click('tab-battles');
+  view(smart, 0.1);
+  ui.elements.get('mac-tools-help').showModal();
+  view(smart, 1);
+  assert.deepEqual(ui.calls, []);
+  ui.elements.get('mac-tools-help').close();
+  view(smart, 0.5);
+  assert.ok(dot('settings-cog') && dot('tab-battles'));
+  assert.ok(smart.classList.contains('new-setting'));
+  view(smart, 1);
+  view(smart, 0);
+  assert.ok(!observed.has(smart) && !smart.classList.contains('new-setting'));
+  view(exp, 1);
+  await ui.refresh();
+  assert.ok(!dot('settings-cog') && !dot('tab-battles'));
+  assert.deepEqual(ui.calls, [['markSettingSeen', 'smartTrainers'], ['markSettingSeen', 'expAll']]);
 });
 
 test('searching Settings leaves the tabs, and Escape brings back the tab it was on', async () => {
@@ -1975,6 +2023,50 @@ test('after Vulkan loses the graphics device, the error and Send logs offer Open
   assert.equal(button.hidden, false);
   await ui.emitOpenglOffer(null);
   assert.equal(button.hidden, true);
+});
+
+test('Play refused for a game still running from before offers to close it and play', async () => {
+  const message = 'XD is still running from before (it started 2 hours ago, and was open when the launcher closed). Close it first, then play. ' +
+    'Close the old game ends it for you, even when you can\'t see its window.';
+  const ui = await renderer();
+  const button = ui.elements.get('message-close-game');
+  assert.equal(button.hidden, true);
+  await ui.emitCloseGameOffer({ id: 'b1', message, again: 'play' });
+  ui.run(`showError(new Error(${JSON.stringify(`Error invoking remote method 'launch-game': Error: ${message}`)}))`);
+  assert.equal(button.hidden, false);
+  await ui.click('message-close-game');
+  await new Promise(setImmediate);
+  assert.deepEqual(ui.calls.find(call => call[0] === 'closeOldGame'), ['closeOldGame', 'b1']);
+  assert.equal(ui.calls.filter(call => call === 'play').length, 1);
+  assert.equal(button.hidden, true);
+  // another error has no such button
+  await ui.emitCloseGameOffer({ id: 'b2', message, again: null });
+  ui.run('showError(new Error("Something else."))');
+  assert.equal(button.hidden, true);
+  // an online battle's is only closed
+  ui.run(`showError(new Error(${JSON.stringify(message)}))`);
+  await ui.click('message-close-game');
+  await new Promise(setImmediate);
+  assert.equal(ui.calls.filter(call => call === 'play').length, 1);
+  assert.match(ui.elements.get('message-text').textContent, /game from before is closed/);
+});
+
+test('a modified disc is told once, without covering another message', async () => {
+  const message = 'This disc isn\'t the original Pokémon XD: Gale of Darkness (it looks modified, as a fan hack is). The port is made for the original disc.';
+  const ui = await renderer();
+  ui.run('showError(new Error("Something else."))');
+  await ui.emitDiscNotice({ key: 'k1', message });
+  assert.equal(ui.elements.get('message-text').textContent, 'Something else.');
+  assert.equal(ui.calls.filter(call => call[0] === 'discNoticeSeen').length, 0);
+  // shown once the message is gone, at the next refresh
+  await ui.click('message-close');
+  await ui.refresh();
+  assert.equal(ui.elements.get('message-text').textContent, message);
+  assert.equal(ui.elements.get('message').classList.contains('error'), false);
+  assert.deepEqual(ui.calls.filter(call => call[0] === 'discNoticeSeen'), [['discNoticeSeen', 'k1']]);
+  await ui.click('message-close');
+  await ui.refresh();
+  assert.equal(ui.elements.get('message').hidden, true);
 });
 
 test('a game from Steam that lost the graphics device opens the launcher with the OpenGL offer', async () => {

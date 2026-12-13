@@ -76,7 +76,21 @@ function normalize(input) {
     // the room's format (src/formats.js), its changes for each format the player has changed, and how many games
     format: formats.FORMAT_IDS.includes(input?.format) ? input.format : 'casual',
     custom: cleanCustom(input?.custom),
-    bestOf: formats.bestOf(input?.bestOf) };
+    bestOf: formats.bestOf(input?.bestOf),
+    // the song each game plays in this player's online battles, the ones they watch and their replays: a sound id
+    // from their own disc (the Jukebox's songs), by game; none for a game is the game's own music
+    music: cleanMusic(input?.music) };
+}
+
+// { colosseum: 23, xd: 1125 }: each a sound id of that game's (1 to 65535), and only the games chosen.
+const MUSIC_GAMES = ['colosseum', 'xd'];
+function cleanMusic(input) {
+  const out = {};
+  for (const game of MUSIC_GAMES) {
+    const sound = input && typeof input === 'object' ? input[game] : undefined;
+    if (Number.isInteger(sound) && sound > 0 && sound < 0x10000) out[game] = sound;
+  }
+  return out;
 }
 
 function casualTimers(input) {

@@ -30,7 +30,7 @@
       </div>
     </header>
 
-    <div id="message" class="message" role="status" hidden><span id="message-text"></span><button id="message-opengl" class="solid message-action" hidden>Use OpenGL and play again</button><button id="message-view-log" class="message-log-button" hidden>View activity</button><button id="message-close" class="message-close" aria-label="Dismiss message">×</button></div>
+    <div id="message" class="message" role="status" hidden><span id="message-text"></span><button id="message-opengl" class="solid message-action" hidden>Use OpenGL and play again</button><button id="message-close-game" class="solid message-action" hidden>Close the old game</button><button id="message-view-log" class="message-log-button" hidden>View activity</button><button id="message-close" class="message-close" aria-label="Dismiss message">×</button></div>
     <nav class="nav-bar" aria-label="Launcher">
       <button id="nav-play" class="nav-tab active" aria-current="page"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.5v11l9-5.5z"/></svg><span>Play</span></button>
       <button id="nav-saves" class="nav-tab" title="Saved games"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 3h10l3 3v11H4z"/><path d="M7 3v4h6V3M7 17v-5h7v5"/></svg><span>Saves</span></button>
@@ -154,6 +154,7 @@
             <div id="party-list" class="party-list" role="radiogroup" aria-label="Choose the party to battle with"></div>
             <p id="party-empty" class="helper" hidden>Build a party of six to battle with.</p>
             <label class="online-field"><span>Trainer name</span><input id="online-trainer" class="online-input" type="text" maxlength="10" spellcheck="false" autocomplete="off"></label>
+            <label class="online-field"><span>Battle music</span><select id="online-music" aria-describedby="online-music-note"><option value="0">The game's own</option></select><small id="online-music-note" class="online-music-note">Plays in your online battles, the ones you watch, and your replays. Only you hear it.</small></label>
           </div>
           <div class="online-column online-rooms">
             <div id="online-pick" class="online-pick" hidden>
@@ -176,6 +177,7 @@
               <label class="online-field online-casual"><span>Battle</span><select id="online-size"><option value="6">6 Pokémon each</option><option value="3">3 Pokémon each</option></select></label>
               <label class="online-field"><span>Turn timer</span><select id="online-turn-time" aria-label="Seconds for each choice"></select></label>
               <label class="online-field"><span>Battle timer</span><select id="online-battle-time" aria-label="Minutes for the whole battle"></select></label>
+              <label class="online-field"><span>Team preview timer</span><select id="online-choose-time" aria-label="Seconds to choose your Pokémon with team preview"></select></label>
               <div id="online-format-summary" class="online-format-summary" hidden>
                 <div><strong id="online-format-name"></strong><small id="online-format-rules"></small></div>
                 <button id="online-customise" class="text-button" type="button" aria-expanded="false" aria-controls="online-custom">Customise</button>
@@ -222,6 +224,10 @@
             <span class="online-replays-tools"><button id="replays-open" class="subtle" type="button" title="Add a replay someone sent you">Open replay…</button><button id="replays-folder" class="subtle" type="button" title="Show the folder your replays are saved in, to send one to someone">Show folder</button></span>
           </div>
           <div id="online-replays-panel" class="online-tab-panel">
+            <div class="replay-options">
+              <label class="online-check" title="For talking over a battle: the replay waits on the screen with both teams, on the choosing screen and before each turn, until you press Next (or Right in the game). The battle keeps moving while it waits."><input id="replays-step" type="checkbox"><span>Turn by turn: the next turn plays when you press Next</span></label>
+              <label class="online-check" title="Show turn numbers, timelines and results when available. New replay files omit winners and scores."><input id="replays-spoilers" type="checkbox"><span>Show results and turn counts</span></label>
+            </div>
             <div id="replays-list" class="online-room-list replay-list"></div>
             <p id="replays-empty" class="helper"></p>
           </div>

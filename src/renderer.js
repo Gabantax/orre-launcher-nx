@@ -7,6 +7,7 @@ let wizardStep = null;
 // The failure of a game `--play` started, shown once when the launcher opens instead.
 let directPlayShown = null;
 let openglOffer = null; // main.js offerOpengl
+let closeGameOffer = null; // main.js offerCloseGame
 let setupPending = false;
 // The setup guide's page, and what finishing it does next (openSetupGuide)
 let guidePage = 0, guideThen = null;
@@ -120,6 +121,69 @@ function settingsHidden(el, pane) {
   for (let node = el; node && node !== pane; node = node.parentElement) if (node.hidden || node.classList.contains('feature-off')) return true;
   return false;
 }
+
+// One notice per control, shared by both games. Ignore search filters when pointing
+// to a tab, but don't advertise options the selected game doesn't have.
+const settingNotices = new Map();
+function renderSettingDots() {
+  const tabs = new Set();
+  for (const [row, { pane, tab, seen }] of settingNotices) {
+    if (!seen && settingsTabShown(tab) && !settingsHidden(row, pane)) tabs.add(tab);
+  }
+  function dot(button, show) {
+    button.classList.toggle('has-new-settings', show);
+    if (show) button.setAttribute('aria-description', 'New settings available');
+    else button.removeAttribute('aria-description');
+  }
+  dot($('settings-cog'), tabs.size > 0);
+  for (const tab of settingsTabs) dot($(`tab-${tab}`), tabs.has(tab));
+}
+
+function watchNewSettings(ids) {
+  if (!ids?.length) return;
+  // The viewport also clips to the scrolling pane. A search result counts just like
+  // a row on its tab. Keep the highlight for this first look, until the row leaves.
+  const observer = new window.IntersectionObserver(entries => {
+    for (const { target: row, isIntersecting, intersectionRatio } of entries) {
+      const notice = settingNotices.get(row);
+      if (!notice) continue;
+      if (notice.seen && !isIntersecting) {
+        row.classList.remove('new-setting');
+        observer.unobserve(row);
+        settingNotices.delete(row);
+      } else if (!notice.seen && isIntersecting && intersectionRatio >= 0.5 && !document.hidden && !openDialog()) {
+        notice.seen = true;
+        renderSettingDots();
+        window.colo.markSettingSeen(notice.id).catch(error => setMessage(errorText(error), true));
+      }
+    }
+    if (!settingNotices.size) {
+      window.removeEventListener('visibilitychange', recheck);
+      window.removeEventListener('close', recheck, true);
+    }
+  }, { threshold: [0, 0.5] });
+  for (const id of ids) {
+    const row = $(id)?.closest('.switch, .field');
+    const pane = row?.closest('.settings-pane');
+    if (!pane) continue;
+    settingNotices.set(row, { id, pane, tab: pane.id.slice('pane-'.length), seen: false });
+    row.classList.add('new-setting');
+    observer.observe(row);
+  }
+  if (!settingNotices.size) return;
+  renderSettingDots();
+  // Uncovering a row needn't change its intersection with the pane.
+  function recheck() {
+    if (document.hidden || openDialog()) return;
+    for (const row of settingNotices.keys()) {
+      observer.unobserve(row);
+      observer.observe(row);
+    }
+  }
+  window.addEventListener('visibilitychange', recheck);
+  window.addEventListener('close', recheck, true);
+}
+
 function searchSettings() {
   const query = $('settings-search').value.trim().toLowerCase(), panes = $('settings-panes');
   if (!query) { showSettingsTab(settingsTab); return; }
@@ -722,6 +786,7 @@ function setMessage(text, error = false) {
   $('message-text').textContent = text || '';
   $('message-view-log').hidden = !error || !text;
   renderOpenglOffer();
+  renderCloseGameOffer();
   box.hidden = !text;
   box.classList.toggle('error', error);
   if (text && error) {
@@ -1342,6 +1407,8 @@ function refresh(data) {
   renderPreset();
   renderCrashReports(data.crashReports);
   if (data.openglOffer) { openglOffer = data.openglOffer; renderOpenglOffer(); }
+  if (data.closeGameOffer) { closeGameOffer = data.closeGameOffer; renderCloseGameOffer(); }
+  if (data.discNotice) showDiscNotice(data.discNotice);
   if (data.reportOffer) showReportOffer(data.reportOffer);
   if (data.directPlayFailure && data.directPlayFailure !== directPlayShown) setMessage(directPlayShown = data.directPlayFailure, true);
   renderTheme();
@@ -1371,6 +1438,7 @@ function refresh(data) {
   renderUsum(data);
   renderModelSources(data);
   renderDependents(Boolean(data.active));
+  if (settingNotices.size) renderSettingDots();
   $('open-setup-guide').disabled = Boolean(data.active);
   // the disc and ROM's checks, and the game set up, as the open guide says them
   if ($('setup-guide').open) renderGuide();
@@ -2479,6 +2547,40 @@ window.colo.onOpenglOffer(offer => {
   openglOffer = offer;
   if (current) current.openglOffer = offer;
   renderOpenglOffer();
+});
+
+// Close the old game, after Play found the game still running from before (main.js offerCloseGame): a button beside
+// that error, which ends the old game and plays.
+function renderCloseGameOffer() {
+  $('message-close-game').hidden = !(closeGameOffer && $('message-text').textContent === closeGameOffer.message);
+}
+$('message-close-game').addEventListener('click', async () => {
+  const offer = closeGameOffer;
+  if (!offer) return;
+  closeGameOffer = current.closeGameOffer = null;
+  setMessage('');
+  try { refresh(await window.colo.closeOldGame(offer.id)); }
+  catch (error) { showError(error); return; }
+  if (offer.again) await action(offer.again);
+  else setMessage('The game from before is closed.');
+});
+window.colo.onCloseGameOffer(offer => {
+  closeGameOffer = offer;
+  if (current) current.closeGameOffer = offer;
+  renderCloseGameOffer();
+});
+
+// A modified disc (main.js checkDisc): said once, in the message box when nothing else is in it (else at the next
+// refresh), and not again for that disc.
+function showDiscNotice(notice) {
+  if (!notice || !$('message').hidden) return;
+  setMessage(notice.message);
+  if (current?.discNotice?.key === notice.key) current.discNotice = null;
+  window.colo.discNoticeSeen(notice.key).catch(() => {});
+}
+window.colo.onDiscNotice(notice => {
+  if (current) current.discNotice = notice;
+  showDiscNotice(notice);
 });
 
 $('send-logs').addEventListener('click', () => window.colo.manualReportOffer().then(showReportOffer).catch(showError));
@@ -3605,4 +3707,8 @@ window.coloGamepadNav.start({
 });
 window.colo.windowState().then(renderWindowState).catch(showError);
 setInterval(() => { if (current?.active) renderActivity(current.active); }, 1000);
-sync().then(() => { for (const line of current.logs) appendLog(line); if (!showPathProblem()) return showWhatsNew(); }).catch(showError);
+sync().then(() => {
+  watchNewSettings(current.newSettings);
+  for (const line of current.logs) appendLog(line);
+  if (!showPathProblem()) return showWhatsNew();
+}).catch(showError);

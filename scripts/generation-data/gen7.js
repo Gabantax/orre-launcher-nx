@@ -26,6 +26,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Dex } = require('@pkmn/dex');
+const { inheritsBase } = require('./form-learnsets');
 
 const OUT = path.join(__dirname, '..', '..', 'src', 'generations');
 const POKEAPI = process.argv[2] || path.join(__dirname, '..', '..', '..', 'ref', 'pokeapi');
@@ -232,9 +233,8 @@ async function main() {
     const s = dex.species.get(name), base = species[s.num], old = gen6.species[number];
     if (!s.exists || !base) throw new Error(`no form ${name}`);
     const own = await learnsetOf(s), baseOwn = learnsets[s.num] || { levelUp: [] };
-    // (an Alola form learns its own moves only: Alolan Vulpix has no Fire moves; another form its own and its base's)
-    const alola = s.forme === 'Alola';
-    const merged = kind => [...new Set([...(alola ? [] : baseOwn[kind] || []), ...(own.kinds[kind] || [])])].sort((a, b) => a - b);
+    const inherit = inheritsBase(s, 7);
+    const merged = kind => [...new Set([...(inherit ? baseOwn[kind] || [] : []), ...(own.kinds[kind] || [])])].sort((a, b) => a - b);
     const levelUp = own.levelUp.length ? own.levelUp : old?.levelUp?.length ? old.levelUp : baseOwn.levelUp;
     const kinds = Object.fromEntries(['tm', 'tutor', 'egg', 'event'].map(kind => [kind, merged(kind)]).filter(([, list]) => list.length));
     const folder = old ? old.folder : GEN7_FORMS.find(([each]) => each === name)[1];

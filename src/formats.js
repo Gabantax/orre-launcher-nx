@@ -15,7 +15,9 @@
 // The competitive formats take only legal Pokémon ("Only legal Pokémon", which a host can turn off): each move one
 // the Pokémon could know in the third generation (src/gen3-learnsets.js, from Pokémon Showdown's data), or under
 // Pokémon Platinum's battle rules in the fourth (src/gen4-learnsets.js, which has the third's too, as Pal Park
-// brought them over), its held item one a Pokémon can hold, and its EVs, IVs, PP Ups, friendship and ball in range.
+// brought them over), its moves ones it could have all together, as Pokémon Showdown's team validator decides (no
+// moves from two events, no event move with an egg move, egg moves a father could pass on together, and so on:
+// moveSourceProblems), its held item one a Pokémon can hold, and its EVs, IVs, PP Ups, friendship and ball in range.
 // A party of species alone battles with the moves they learn by level, which are legal already.
 //
 // The fourth generation's Pokémon and moves play only under Platinum's rules, in any format but Gen 3 OU.
@@ -51,7 +53,11 @@
   // whole battle (its Battle Time); 0 for none. A room may have any whole number up to the game's 99 of either.
   const TURN_TIMES = [0, 15, 30, 45, 60, 75, 90, 99];
   const BATTLE_TIMES = [0, 5, 10, 15, 20, 30, 45, 60];
-  const TIMER_RANGE = { turnTime: [10, 99], battleTime: [1, 99] };
+  // and seconds to choose with team preview (the game's choosing screen, or the launcher's): 90 unless the host
+  // changes it, 0 for no limit
+  const PICK_TIMES = [0, 30, 45, 60, 90, 120, 180, 300];
+  const TIMER_RANGE = { turnTime: [10, 99], battleTime: [1, 99], pickTime: [10, 600] };
+  const PICK_SECONDS = 90;
   const TIMERS = Object.keys(TIMER_RANGE);
   // Whose battle rules both games play by, whatever the format: Colosseum's own (3), Pokémon Platinum's (4), or X and
   // Y's (6; the launcher's src/generations.js). Not a change to a format: any format plays by any of them.
@@ -143,7 +149,8 @@
     371: [43], 372: [43] };
 
   const OFF = { preview: false, pool: 'any', soulDew: true, speciesClause: false, itemClause: false, sleep: 'off', freeze: false,
-    selfKO: false, lastMon: false, hideHp: false, ohko: false, evasion: false, smogonBans: false, legal: false, turnTime: 0, battleTime: 0 };
+    selfKO: false, lastMon: false, hideHp: false, ohko: false, evasion: false, smogonBans: false, legal: false, turnTime: 0, battleTime: 0,
+    pickTime: PICK_SECONDS };
   // Each format's settings. Casual is the rooms from before formats: the host picks its level and how many each, and
   // has no timers unless it sets them. The competitive formats have a minute for each choice, and a battle timer of
   // 20 minutes (30 for six on six).
@@ -158,7 +165,7 @@
   };
   const FORMAT_IDS = Object.keys(FORMATS);
   const SETTINGS = ['level', 'battle', 'size', 'preview', 'pool', 'soulDew', 'speciesClause', 'itemClause', 'sleep', 'freeze',
-    'selfKO', 'lastMon', 'hideHp', 'ohko', 'evasion', 'smogonBans', 'legal', 'turnTime', 'battleTime'];
+    'selfKO', 'lastMon', 'hideHp', 'ohko', 'evasion', 'smogonBans', 'legal', 'turnTime', 'battleTime', 'pickTime'];
   // Changes with names of their own, as players have called them for years.
   const VARIANTS = [
     { name: 'Orre Unlimited', format: 'orre', changes: { pool: 'any', soulDew: true } },
@@ -191,7 +198,8 @@
     smogonBans: value => on(value, 'Smogon\'s OU bans', 'none of Smogon\'s OU bans'),
     legal: value => on(value, 'only legal Pokémon', 'moves and items a Pokémon couldn\'t have allowed'),
     turnTime: value => value ? `${value}-second turn timer` : 'no turn timer',
-    battleTime: value => value ? `${value}-minute battle timer` : 'no battle timer'
+    battleTime: value => value ? `${value}-minute battle timer` : 'no battle timer',
+    pickTime: value => value ? `${value} seconds to choose` : 'no time limit to choose'
   };
 
   const has = (list, value) => list.includes(value);
@@ -233,9 +241,13 @@
 
   // The rules with no timers: for a game from before them, which would play without them.
   const withoutTimers = input => normalize({ ...normalize(input), turnTime: 0, battleTime: 0 });
+  // The rules with the usual time to choose: for a game from before the room could change it, which gives 90 seconds.
+  const usualPickTime = input => normalize({ ...normalize(input), pickTime: PICK_SECONDS });
 
   // The timers as the room list says them: [text], none for no timers.
-  const timersText = rules => TIMERS.filter(key => rules[key]).map(key => DESCRIBE[key](rules[key]));
+  // (the time to choose only with team preview, and only when it isn't the usual 90 seconds)
+  const timersText = rules => TIMERS.filter(key => key === 'pickTime' ? rules.preview && rules.pickTime !== PICK_SECONDS : rules[key])
+    .map(key => DESCRIBE[key](rules[key]));
 
   const bestOf = value => has(BEST_OF, value) ? value : 1;
 
@@ -299,7 +311,9 @@
     const rules = normalize(input);
     const values = { double: rules.battle === 'double' ? 1 : 0, sleep: SLEEP.indexOf(rules.sleep), freeze: +rules.freeze,
       selfko: +rules.selfKO, lastmon: +rules.lastMon, hp: +rules.hideHp, turn: rules.turnTime, battle: rules.battleTime };
-    if (!Object.values(values).some(Boolean)) return null;
+    if (!rules.preview && !Object.values(values).some(Boolean)) return null;
+    // with team preview, the seconds to choose (0: no limit; a game from before it gives 90)
+    if (rules.preview) values.picktime = rules.pickTime;
     return `rules ${Object.entries(values).map(([key, value]) => `${key}=${value}`).join(' ')}`;
   }
 
@@ -388,6 +402,10 @@
           out.push(fairyMove(move) ? `${name} can't learn ${moveName(move)} in generation 6.` : `${name} can't learn ${moveName(move)} in the ${GENERATION_WORDS[generation]} generation.`);
         seen.add(move);
       }
+      // the moves together, as Showdown's validator has them (a Fairy-type move under earlier rules is generation 6's)
+      if (moves.every(move => known(move) && learnset.learns(each.species, move)) && new Set(moves).size === moves.length)
+        out.push(...moveSourceProblems(each, moves.filter(move => !(fairy && fairyMove(move) && generation < 6)), generation, name, moveName, species,
+          gen => learnsets[gen]));
       if (each.item && !holdable(each.item)) out.push(`${name} holds ${itemName(each.item)}, which a Pokémon can't hold.`);
       const evs = wire.slice(21, 27), ivs = wire.slice(15, 21), evMost = generation >= 6 ? EV_MOST_GEN6 : EV_MOST;
       if (evs.some(ev => !(ev >= 0 && ev <= evMost)) || evs.reduce((sum, ev) => sum + ev, 0) > EV_TOTAL)
@@ -398,6 +416,302 @@
       if (!(wire[3] >= 1 && wire[3] <= BALLS)) out.push(`${name} is in a ball the game doesn't have.`);
     }
     return out;
+  }
+
+  // ---- Moves together: Pokémon Showdown's team validator ----
+  // Whether one Pokémon could have all its moves at once, as Showdown's validator (sim/team-validator.ts, MIT) decides,
+  // step by step: each move it can't simply learn in the rules' own generation (by level, TM or tutor) narrows down
+  // where the Pokémon could have come from (an egg of some generation, one event, the Dream World, a Virtual Console
+  // transfer, or any Pokémon of a generation or before), and the moves clash when nothing is left: moves from two
+  // events, an event move with an egg move, a move only an earlier generation taught with an egg move only a later one
+  // has, an HM move from the third generation in the fourth, and so on. Then the egg moves must be ones a father could
+  // pass on together (worked out by Showdown's own father search: the learnset files' egg sets), and an event move's
+  // event must fit (its generation, and its Pokémon's hidden ability). The data is each learnset file's `sources`
+  // (scripts/generation-data/move-sources.js). Checked as at level 100, as Showdown's level 50 formats check (a room
+  // sets every Pokémon to its level), and without the event's nature, IVs, shininess, ability or gender.
+  const HM_GEN3 = [15, 19, 57, 70, 148, 249, 127, 291];   // Cut, Fly, Surf, Strength, Flash, Rock Smash, Waterfall, Dive
+  const HM_GEN4 = [15, 19, 57, 70, 249, 127, 434];        // ... and Rock Climb (not Flash or Dive)
+  const DEFOG = 435, WHIRLPOOL = 250;
+  const GEN_BITS = [3, 4, 5, 6, 7];
+  const sourceGen = source => Number(source[0]);
+  const newSources = (before = 0) => ({ sources: [], before, limited: undefined, possiblyLimited: null, domain: null, restricted: 0,
+    carry: 0, dream: 0, isHidden: false, babyOnly: 0, hm: 0, restrictive: [] });
+  const sourcesSize = s => (s.before ? Infinity : s.sources.length);
+  function addSource(s, source, limitedMove) {
+    if (s.sources[s.sources.length - 1] !== source) s.sources.push(source);
+    if (limitedMove && s.limited !== null) s.limited = [limitedMove];
+    else if (limitedMove === null) s.limited = null;
+  }
+  function addGen(s, gen) { s.before = Math.max(s.before, gen); s.limited = null; }
+  function maxSourceGen(s) { return s.sources.reduce((max, source) => Math.max(max, sourceGen(source)), s.before); }
+  // Showdown's PokemonSources.intersectWith (what one move allows, on what the moves before it allowed)
+  function intersectSources(a, b) {
+    if (b.before || a.before) {
+      if (b.before > a.before) { for (const source of a.sources) if (sourceGen(source) <= b.before) b.sources.push(source); }
+      else if (a.before > b.before) { for (const source of b.sources) if (sourceGen(source) <= a.before) a.sources.push(source); }
+      a.before = Math.min(b.before, a.before);
+    }
+    if (a.sources.length) a.sources = b.sources.length ? a.sources.filter(source => b.sources.includes(source)) : [];
+    if (b.restricted && b.restricted !== a.restricted) {
+      if (a.restricted) { a.sources = []; a.before = 0; } else a.restricted = b.restricted;
+    }
+    if (b.limited) a.limited = a.limited ? [...a.limited, ...b.limited] : [...b.limited];
+    if (b.possiblyLimited) a.possiblyLimited = a.possiblyLimited ? [...a.possiblyLimited, ...b.possiblyLimited] : [...b.possiblyLimited];
+    if (b.domain && !a.domain) a.domain = b.domain;
+    if (a.possiblyLimited && !a.before) {
+      const eggs = a.sources.filter(source => source[1] === 'E');
+      const minEggGen = eggs.length ? Math.min(...eggs.map(sourceGen)) : 0;
+      if (minEggGen) for (const [gen, move] of a.possiblyLimited) {
+        if (!a.limited) a.limited = [];
+        if (gen < minEggGen && !a.limited.includes(move)) a.limited.push(move);
+      }
+    }
+    a.carry += b.carry;
+    a.dream += b.dream;
+  }
+
+  // Showdown's checkCanLearn for one move: null when the Pokémon can have it with the moves before it (narrowing `set`
+  // down), else { kind, ... } for the message.
+  function checkMoveSource(move, data, record, set, generation) {
+    const chain = record.chain.map(id => data.sources(id));
+    if (!chain[0] || chain.some(member => !member)) return null;
+    // a move it learns by level, TM or tutor in the rules' generation goes with anything; one Showdown has no way to
+    // at all is the learnsets' to refuse
+    if ((chain[0].moves.get(move)?.L || 0) & (1 << (generation - 3))) return null;
+    if (!chain.some(member => member.moves.has(move))) return null;
+    const moveSources = newSources(), canLearn = [];
+    let reason = null, babyOnly = 0, minLearnGen = generation, blockedHM = false;
+    for (const member of chain) {
+      const prevo = member.base !== record.base;
+      if (prevo && !sourcesSize(moveSources) && (!set.babyOnly || !member.prevo)) babyOnly = member.id;
+      const ways = member.moves.get(move);
+      for (const [gen, kind, place] of ways ? waysOf(ways) : []) {
+        if (set.domain && !set.domain.includes(`${gen}:${member.base}`)) { reason ||= { kind: 'domain' }; continue; }
+        if (gen < 7 && set.isHidden && !(record.hidden && gen >= record.hidden)) { reason = { kind: 'hidden' }; continue; }
+        if (generation >= 4 && gen <= 3 && HM_GEN3.includes(move)) { reason = { kind: 'hm', gen: 3 }; continue; }
+        if (generation >= 5 && gen <= 4 && HM_GEN4.includes(move)) { reason = { kind: 'hm', gen: 4 }; continue; }
+        if (generation >= 5 && (move === DEFOG || move === WHIRLPOOL) && gen <= 4) blockedHM = true;
+        if (kind === 'L' || kind === 'R') {
+          if (gen === generation && kind === 'L' && !moveSources.carry && !babyOnly) return null;
+          if (kind === 'R') moveSources.restricted = move;
+          addGen(moveSources, gen);
+        } else if (kind === 'E' || kind === 'F') {
+          addSource(moveSources, `${gen}E${member.prevo ? member.id : ''}`, gen < 6 || kind === 'F' ? move : undefined);
+        } else if (kind === 'S') {
+          addSource(moveSources, `${gen}S${place} ${member.id}`);
+        } else if (kind === 'D') {
+          addSource(moveSources, `5D${member.id}`);
+          if (!moveSources.before) moveSources.dream++;
+        } else if (kind === 'V') addSource(moveSources, '7V');
+        if (!canLearn.includes(member.base)) canLearn.push(member.base);
+        minLearnGen = Math.min(minLearnGen, gen);
+      }
+      // a Pokémon that evolves by knowing a move (Mamoswine) keeps only three others from what it evolved from
+      if (!sourcesSize(moveSources) && member.evoMoves && !member.evoMoves.has(move)) moveSources.carry = 1;
+    }
+    if (blockedHM) {
+      if (set.hm) return { kind: 'defogWhirlpool' };
+      set.hm = move;
+    }
+    if (!set.restrictive.includes(move)) set.restrictive.push(move);
+    // the generations of its line the move allows its other moves from (Showdown's learnsetDomain)
+    const domain = record.domain ? record.domain.map(id => data.sources(id)).filter(Boolean) : (chain[0].id === record.id ? chain : [record, ...chain]);
+    let count = 0;
+    for (const each of domain) {
+      for (let gen = each.gen; gen <= generation; gen++) {
+        if (canLearn.includes(each.base) || (count > 0 && count < canLearn.length) || (count === 0 && gen >= minLearnGen)
+          || (count === canLearn.length && gen <= moveSources.before)) (moveSources.domain ||= []).push(`${gen}:${each.base}`);
+      }
+      if (canLearn.includes(each.id)) count++;
+    }
+    if (!sourcesSize(moveSources)) return reason || { kind: 'cant' };
+    if (moveSources.sources.some(source => source[1] === 'E') && moveSources.limited === null && moveSources.before) moveSources.possiblyLimited = [[moveSources.before, move]];
+    set.how.set(move, { sources: [...moveSources.sources], before: moveSources.before });
+    const backup = [set.sources, set.before];
+    intersectSources(set, moveSources);
+    if (!sourcesSize(set)) {
+      [set.sources, set.before] = backup;
+      return { kind: 'clash', restricted: moveSources.restricted && set.restricted !== moveSources.restricted };
+    }
+    if (babyOnly) set.babyOnly = babyOnly;
+    return null;
+  }
+  // A move's ways, as Showdown's learnsets list them: [generation, kind, event place], latest generation first
+  function waysOf(ways) {
+    const out = [];
+    for (const gen of [...GEN_BITS].reverse()) {
+      const bit = 1 << (gen - 3);
+      for (const kind of ['L', 'R', 'E', 'F']) if (ways[kind] & bit) out.push([gen, kind]);
+      for (const [eventGen, place] of ways.S) if (eventGen === gen) out.push([gen, 'S', place]);
+      if (gen === 5 && ways.D) out.push([5, 'D']);
+      if (gen === 7 && ways.V) out.push([7, 'V']);
+    }
+    return out;
+  }
+
+  // Showdown's validateEvent, on what the rooms check: the event's generation, its Pokémon's hidden ability, and the
+  // generations the Pokémon's other moves need. null when it fits, else why not.
+  function eventProblem(event, record, set, generation) {
+    if (event.gen > generation) return { kind: 'eventLater', gen: event.gen };
+    if (record.hidden && generation >= 6) {
+      if (!set.isHidden && event.hidden) return { kind: 'eventHidden' };
+      if (set.isHidden && !event.hidden) return { kind: 'eventNotHidden' };
+    }
+    const most = maxSourceGen(set);
+    if (most && event.gen > most) return { kind: 'eventGen', gen: event.gen, most };
+    if (event.dream && set.dream > 1) return { kind: 'dream' };
+    return null;
+  }
+  // Whether a father could pass the egg moves on together in a generation `eggGen` egg (Showdown's findEggMoveFathers,
+  // worked out ahead: the learnset files' egg sets)
+  function eggFather(eggGen, record, set, data, learnsetsOf) {
+    if (eggGen >= 6 && !record.mother) return true;
+    const moves = set.limited;
+    if (!moves || moves.length <= 1) return true;
+    let owner = record;
+    while (owner?.sameEggs) owner = data.sources(owner.chain[1]);
+    let table = owner?.eggs.get(eggGen);
+    for (let hops = 0; typeof table === 'number' && hops < 3; hops++) {
+      let earlier = learnsetsOf(table)?.sources(record.id);
+      while (earlier?.sameEggs) earlier = learnsetsOf(table).sources(earlier.chain[1]);
+      table = earlier?.eggs.get(eggGen);
+    }
+    if (!table || typeof table === 'number') return true;
+    const has = new Set(moves);
+    if (!table.fail.some(part => part.every(move => has.has(move)))) return true;
+    return table.pass.has([...has].sort((a, b) => a - b).join('.'));
+  }
+  // Showdown's validateSource: whether the Pokémon could have come from `source`
+  function sourceProblem(source, record, set, data, generation, learnsetsOf) {
+    const kind = source[1];
+    if (kind === 'E') return eggFather(sourceGen(source), record, set, data, learnsetsOf) ? null : { kind: 'egg' };
+    if (kind === 'S') {
+      const [, place, member] = source.match(/^\dS(\d+) (\d+)$/);
+      const event = data.sources(Number(member))?.events[Number(place)];
+      return event ? eventProblem(event, record, set, generation) : null;
+    }
+    if (kind === 'D') return eventProblem({ gen: 5, hidden: record.hidden > 0 && record.hidden <= 5, dream: true }, record, set, generation);
+    if (kind === 'V') return eventProblem({ gen: 2, hidden: record.vc }, record, set, generation);
+    return null;
+  }
+
+  // Why `each` can't have its moves together under these rules' generation (Showdown's validateMoves and the move part of
+  // its validateSet), as plain sentences; empty when it can. Only for a Pokémon each of whose moves is one it can learn.
+  function moveSourceProblems(each, moves, generation, name, moveName, speciesName, learnsetsOf) {
+    const data = learnsetsOf(generation);
+    const record = data?.sources?.(each.species);
+    if (!record) return [];
+    const set = newSources(generation);
+    set.isHidden = generation >= 6 && each.wire?.[4] === 2 && record.hidden > 0;
+    set.how = new Map();
+    const list = names => names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
+    const how = move => describeSources(set.how.get(move), generation);
+    for (const move of moves) {
+      const problem = checkMoveSource(move, data, record, set, generation);
+      if (!problem) continue;
+      if (problem.kind === 'clash') {
+        const others = set.restrictive.filter(other => other !== move);
+        if (problem.restricted) return [`${name} can have only one of ${list([...others, move].map(moveName))}: each is one of a kind.`];
+        const clashing = [...others, move], described = clashing.filter(other => how(other));
+        const why = described.length > 1 && described.every(other => set.how.get(other).sources.every(source => source[1] === 'S') && !set.how.get(other).before)
+          ? 'they come only from different events' : described.map(other => `${moveName(other)} comes only from ${how(other)}`).join('; ');
+        return [`${name} can't have ${list(clashing.map(moveName))} together: ${why}.`];
+      }
+      if (problem.kind === 'hm') return [`${name} can't bring ${moveName(move)} over from Generation ${problem.gen}: it's an HM move there.`];
+      if (problem.kind === 'hidden') return [`${name} has its hidden ability, and could learn ${moveName(move)} only before Pokémon had hidden abilities.`];
+      if (problem.kind === 'defogWhirlpool') return [`${name} can't bring both Defog and Whirlpool over from Generation 4.`];
+      if (problem.kind === 'domain') return [`${name} can't have ${moveName(move)} with ${list(set.restrictive.filter(other => other !== move).map(moveName))}: they come from different generations of its line.`];
+      return [`${name} can't learn ${moveName(move)} under these rules.`];
+    }
+    if (sourcesSize(set) && set.carry > 3) {
+      if (set.before < 6) set.before = 0;
+      set.sources = set.sources.filter(source => source[1] === 'E' && sourceGen(source) >= 6);
+      if (!sourcesSize(set)) {
+        const evolver = record.chain.map(id => data.sources(id)).find(member => member?.evoMoves);
+        const needs = evolver?.evoMoves?.size === 1 ? moveName([...evolver.evoMoves][0]) : 'a Fairy-type move';
+        return [`${name} needs to know ${needs} to evolve, so it can know only 3 other moves from what it evolved from.`];
+      }
+    }
+    const beforeHidden = `${name} has its hidden ability, so it can't have moves only learned before Generation 5.`;
+    if (set.isHidden) {
+      set.sources = set.sources.filter(source => sourceGen(source) >= 5);
+      if (set.before < 5) set.before = 0;
+      if (!sourcesSize(set)) return [beforeHidden];
+    }
+    if (set.babyOnly && set.sources.length) {
+      const baby = data.sources(set.babyOnly);
+      set.sources = set.sources.filter(source => {
+        if (source[1] === 'S') return source.split(' ')[1] === String(baby.id);
+        if (source[1] === 'E' || source[1] === 'D') return !(baby.evo && source.slice(2) === String(baby.evo));
+        return true;
+      });
+      if (!sourcesSize(set)) return [`${name}'s event or egg moves come from what it evolved into, which can't have its moves from ${speciesName(baby.id)}.`];
+    }
+    if (set.babyOnly && sourcesSize(set)) {
+      const baby = data.sources(set.babyOnly);
+      set.sources = set.sources.filter(source => !(baby.gen > sourceGen(source)) && !(baby.gen > 2 && source === '7V'));
+      if (set.before < baby.gen) set.before = 0;
+      if (!sourcesSize(set)) return [`${name} has moves from before Generation ${baby.gen}, which ${speciesName(baby.id)} can't have.`];
+    }
+    // where it could have come from: some way must fit (a father for its egg moves, an event that fits)
+    if (!set.before && set.sources.length) {
+      const legal = set.sources.filter(source => !sourceProblem(source, record, set, data, generation, learnsetsOf));
+      if (!legal.length) {
+        const nonEgg = set.sources.find(source => source[1] !== 'E');
+        if (!nonEgg) {
+          const eggGens = [...new Set(set.sources.map(sourceGen))].sort();
+          return [`${name} can't have ${list((set.limited || []).map(moveName))} together: no father could pass them all on in ${eggGens.length === 1 ? `a Generation ${eggGens[0]}` : 'one'} egg.`];
+        }
+        const eventMoves = set.restrictive.filter(move => set.how.get(move)?.sources.includes(nonEgg));
+        return [eventText(sourceProblem(nonEgg, record, set, data, generation, learnsetsOf), name, eventMoves.length ? list(eventMoves.map(moveName)) : 'one of its moves', nonEgg)];
+      }
+      set.sources = legal;
+    } else if (record.eventOnly) {
+      const events = data.sources(record.eventOnly)?.events || [];
+      const problems = events.map(event => eventProblem(event, record, set, generation));
+      let fits = problems.some(problem => !problem);
+      if (!fits && record.gen <= 2 && generation >= 7 && !sourceProblem('7V', record, set, data, generation, learnsetsOf)) fits = true;
+      if (!fits && events.length) {
+        const why = problems.find(problem => problem.kind !== 'eventLater') || problems[0];
+        return [`${name} comes only from events, and none fits: ${eventWhy(why)}.`];
+      }
+    }
+    if (set.isHidden && maxSourceGen(set) < 5) return [beforeHidden];
+    return [];
+  }
+  // How a move's sources read: "an egg or an event", "Generation 3 or before"
+  function describeSources(how, generation) {
+    if (!how) return '';
+    const out = [];
+    const kinds = new Set(how.sources.map(source => source[1]));
+    if (kinds.has('E')) out.push('an egg');
+    if (kinds.has('S')) out.push('an event');
+    if (kinds.has('D')) out.push('the Dream World');
+    if (kinds.has('V')) out.push('a Virtual Console transfer');
+    if (how.before && how.before < generation) out.push(`Generation ${how.before}${how.before > 3 ? ' or before' : ''}`);
+    return out.join(' or ');
+  }
+  function eventWhy(problem) {
+    if (problem.kind === 'eventLater') return `its events are from Generation ${problem.gen} and later`;
+    if (problem.kind === 'eventHidden') return 'its Pokémon there has its hidden ability';
+    if (problem.kind === 'eventNotHidden') return 'its Pokémon there doesn\'t have its hidden ability';
+    if (problem.kind === 'eventGen') return `a Generation ${problem.gen} event's Pokémon can't have moves only learned in Generation ${problem.most} or before`;
+    if (problem.kind === 'dream') return 'it can have only one move from the Dream World';
+    return 'it doesn\'t fit';
+  }
+  function eventText(problem, name, moves, source) {
+    const where = source[1] === 'D' ? 'the Dream World' : source[1] === 'V' ? 'a Virtual Console transfer' : 'an event';
+    if (problem?.kind === 'dream') return `${name} can have only one move from the Dream World.`;
+    return `${name} can have ${moves} only from ${where}, which doesn't fit: ${eventWhy(problem || {})}.`;
+  }
+
+  // Why one member (species, its wire member) can't have its moves together under battle rules `battleRules`: as the
+  // rooms' "Only legal Pokémon" checks it (moveSourceProblems), for the team builder and tests. names as problems's.
+  function movesTogether(speciesId, wire, battleRules = 3, names = {}) {
+    const generation = battleRules >= 7 ? 7 : battleRules >= 6 ? 6 : battleRules >= 4 ? 4 : 3;
+    const each = member(speciesId, wire), moves = [wire?.[7], wire?.[9], wire?.[11], wire?.[13]].filter(move => move);
+    const species = id => names.species?.(id) || `Pokémon #${id}`;
+    return moveSourceProblems(each, moves, generation, species(speciesId), id => names.move?.(id) || `move #${id}`, species, gen => learnsets[gen]);
   }
 
   // The fourth generation's Pokémon, moves and held items where the rules can't have them: under Colosseum's battle
@@ -476,10 +790,10 @@
   // How many games win a best-of set.
   const toWin = games => Math.floor(bestOf(games) / 2) + 1;
 
-  const api = { LEVELS, BEST_OF, SIZES, POOLS, SLEEP, TURN_TIMES, BATTLE_TIMES, TIMER_RANGE, TIMERS, BATTLE_RULES, FORMATS, FORMAT_IDS, SETTINGS,
+  const api = { LEVELS, BEST_OF, SIZES, POOLS, SLEEP, TURN_TIMES, BATTLE_TIMES, PICK_TIMES, PICK_SECONDS, usualPickTime, TIMER_RANGE, TIMERS, BATTLE_RULES, FORMATS, FORMAT_IDS, SETTINGS,
     VARIANTS, RESTRICTED, MYTHICAL, LEGENDARY, UBERS, LATER_SPECIES, LATER_MOVES, LATER_ITEMS, laterSpecies, laterMove, laterItem, gen6Item, GEN6_ITEMS, MEGA_ITEMS, Z_ITEMS, megaItem, zItem, gen6ItemPlays,
     GEN6_SPECIES, GEN6_MOVES, gen6Species, gen6Move, GEN7_SPECIES, GEN7_MOVES, GEN7_ITEMS, GEN7_HELD_ITEMS, gen7Species, gen7Move, gen7Item, gen7ItemPlays, RULES_NAMES, chosenMechanics, normalize, withoutTimers, bestOf, changes, describe, rulesText, rulesLine, member,
-    problems, validPick, toWin };
+    problems, movesTogether, validPick, toWin };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.coloFormats = api;
 })(typeof self !== 'undefined' ? self : this);

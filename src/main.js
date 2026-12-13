@@ -43,6 +43,8 @@ const displayScale = require('./display-scale');
 const windowMode = require('./window-mode');
 const steam = require('./steam');
 const crashReports = require('./crash-reports');
+const heldGameCheck = require('./held-game');
+const discCheck = require('./disc-check');
 const logReport = require('./log-report');
 const telemetry = require('./telemetry');
 const online = require('./online');
@@ -310,6 +312,10 @@ function saveConfig() {
   fs.renameSync(temporary, file);
 }
 
+// Add a setting's control ID here when it ships. Existing installations discover it once,
+// even across skipped versions or Beta builds with the same version number.
+const SETTING_NOTICES = ['smartTrainers'];
+
 function loadConfig() {
   let saved = {};
   try { saved = portable.resolvedPaths(JSON.parse(fs.readFileSync(configFile(), 'utf8')), portableRoot); } catch (_) { /* first run */ }
@@ -332,6 +338,9 @@ function loadConfig() {
     // The newest setup guide (Choose how you play) the player has been through: SETUP_GUIDE_VERSION's is shown once to
     // everyone, new and existing players alike, so each reviews the choices it explains (and settings moved to new ones).
     setupGuideVersion: Number.isInteger(saved.setupGuideVersion) ? saved.setupGuideVersion : 0,
+    // A fresh install starts caught up. Older launchers already saved preferences but no notice history.
+    settingsSeen: Array.isArray(saved.settingsSeen) ? saved.settingsSeen.filter(id => typeof id === 'string')
+      : saved.installId || saved.settings ? [] : [...SETTING_NOTICES],
     // The newest launcher version whose changelog the player has been shown.
     changelogSeen: changelog.baseVersion(saved.changelogSeen),
     // Which wording of Beta's notes a Beta build last showed.
@@ -377,6 +386,7 @@ function selectGame(id) {
   saveConfig();
   log(`Chose ${gameName()}.`);
   broadcastOnline();
+  checkDisc();
   return state();
 }
 
@@ -415,6 +425,7 @@ async function exclusive(label, callback, newLog = false) {
     sessionLog.reset();
     clearReportOffer(); // the log it would send is gone
     offerOpengl(null);
+    offerCloseGame(null);
   }
   operation = { label, detail: 'Starting…', percent: null, startedAt: Date.now() };
   const startedAt = operation.startedAt;
@@ -429,14 +440,14 @@ async function exclusive(label, callback, newLog = false) {
   catch (caught) {
     // A full drive, or Windows' Mandatory ASLR breaking MSYS2's fork(), says
     // what to do about it instead of the raw ENOSPC or Git's fork error.
-    const hinted = hintedError(caught);
-    const error = hinted || caught;
+    const error = hintedError(caught) || caught;
     if (!error.activityLogged) {
       log(`✕ ${label}: ${error.message}`);
       error.activityLogged = true;
     }
-    // A full drive or Windows' ASLR setting already says what to do; Stop isn't a failure.
-    if (!hinted && !wasStopped(startedAt)) offerReport(label, error);
+    // A full drive or Windows' ASLR setting already says what to do (noReport, also when a step made the hint before
+    // it reached here); Stop isn't a failure.
+    if (!wasStopped(startedAt)) offerReport(label, error);
     throw error;
   }
   finally {
@@ -895,24 +906,75 @@ async function ensureBuildTools({ repair = false, compared = null } = {}) {
   shieldBuildTools();
 }
 
-// The build tools, set up again once a run of the launcher after their compiler crashed at the same places in two
-// builds (build-tools.js buildSteadily). Throws the error to show when it can't be done, or was before.
-let compilerRepaired = false;
-async function repairBuildTools(error) {
-  const problem = details => buildTools.compilerCrashError(error, { ...details, folder: buildToolsFolder() });
+// The build tools, set up again once a run of the launcher when they are damaged: their compiler crashed at the same
+// places in two builds (build-tools.js buildSteadily), or their Python is missing part of its own library
+// (ensureToolPython). `problem(details)` is the error to throw when it can't be done, or was before
+// (compilerCrashError, damagedPythonError); `again` says what runs next. Returns the files that had changed on the
+// disk (build-tools.js changedPrograms), or null where they can't be compared.
+let toolsRepaired = false;
+async function setUpToolsAgain(problem, again) {
   if (toolsStatus().mode === 'own') throw problem({ own: true });
-  if (compilerRepaired) throw problem({ repaired: true });
+  if (toolsRepaired) throw problem({ repaired: true });
   let changed = null;
   try { await ensureBuildTools({ repair: true, compared: files => { changed = files; } }); }
   catch (caught) { throw hintedError(caught) || problem({ failed: caught.message }); }
-  compilerRepaired = true;
+  toolsRepaired = true;
+  toolPythonChecked = '';
   if (changed?.length) log(`Damaged build tools replaced: ${changed.slice(0, 8).map(file => path.basename(file)).join(', ')}` +
-    `${changed.length > 8 ? ` and ${changed.length - 8} more` : ''}. Building again…`);
-  else log(changed ? 'None of the build tools\' programs had changed on the disk. Building again with the fresh ones…'
-    : 'The build tools are set up again. Building again…');
+    `${changed.length > 8 ? ` and ${changed.length - 8} more` : ''}. ${again}…`);
+  else log(changed ? `None of the build tools' files had changed on the disk. ${again} with the fresh ones…`
+    : `The build tools are set up again. ${again}…`);
+  return changed;
+}
+
+async function repairBuildTools(error) {
+  const changed = await setUpToolsAgain(details => buildTools.compilerCrashError(error, { ...details, folder: buildToolsFolder() }),
+    'Building again');
   if (changed && !changed.length) return;
   // what the damaged compiler did finish may be wrong too
   await compilerCache.clear(app.getPath('userData')).catch(caught => log(`Could not empty the compiler cache: ${caught.message}`));
+}
+
+// The Windows build tools' Python, before the launcher's Python scripts run with it: one that can't load the parts of its
+// own library they download and unpack with (build-tools.js toolPythonProblem), as when antivirus took a file out of it,
+// sets the build tools up again (setUpToolsAgain). Checked once a run for each toolset. (Player reports 4ff172cb and
+// a7e50d06, Dec 13: "LookupError: unknown encoding: idna" stopped Install HD textures and Make 3DS Pokémon assets.)
+let toolPythonChecked = '';
+async function ensureToolPython() {
+  if (process.platform !== 'win32') return;
+  const own = toolsStatus().mode === 'own';
+  const root = own ? process.env.COLO_MSYS2_ROOT : buildTools.rootFor(app.getPath('userData'));
+  if (toolPythonChecked === root) return;
+  const check = () => { const python = port.toolPython(process.platform, toolEnv()); return buildTools.toolPythonProblem(python.command, python.env); };
+  let said = await check();
+  if (said) {
+    log(`The build tools' Python can't load part of its own library (${said}), so some of its files are missing or damaged.` +
+      `${own ? '' : ' Setting the build tools up again…'}`);
+    await setUpToolsAgain(details => buildTools.damagedPythonError(said, { ...details, folder: buildToolsFolder() }), 'Checking them again');
+    said = await check();
+    if (said) throw buildTools.damagedPythonError(said, { repaired: true, folder: buildToolsFolder() });
+  }
+  toolPythonChecked = root;
+}
+
+// Runs one of the launcher's Python scripts: `command()` is its port.js command (cmd.command, args, cwd, env), made again
+// for each try. The build tools are set up first, their Python checked (ensureToolPython), and set up again once if the
+// script still stops because that Python's own library is missing a part (build-tools.js brokenPython).
+async function runToolScript(command, label) {
+  await ensureBuildTools();
+  await ensureToolPython();
+  for (let again = false; ; again = true) {
+    const cmd = command();
+    try { return await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, label); }
+    catch (error) {
+      const said = buildTools.brokenPython(error);
+      if (!said) throw error;
+      const damaged = details => buildTools.damagedPythonError(said, { ...details, folder: buildToolsFolder() });
+      if (again || process.platform !== 'win32' || toolsStatus().mode === 'own') throw damaged({ repaired: again, own: toolsStatus().mode === 'own' });
+      log(`${label} stopped because the build tools' Python is missing part of its own library (${said}). Setting the build tools up again…`);
+      await setUpToolsAgain(damaged, 'Trying again');
+    }
+  }
 }
 
 // Another program's same-named DLLs in System32 stand in for the build tools'
@@ -1065,8 +1127,7 @@ async function installTextures(root = requireRepo()) {
   if (!supports('hdTextures')) return { installed: true };
   await ensureBuildTools();
   if (config.settings.textures && !port.texturePackInstalled(root, config.game)) {
-    const cmd = port.textureCommand(root, process.platform, toolEnv(), config.game);
-    await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Install HD textures');
+    await runToolScript(() => port.textureCommand(root, process.platform, toolEnv(), config.game), 'Install HD textures');
     if (!port.texturePackInstalled(root, config.game)) throw new Error('Texture installer finished without a usable texture pack.');
   } else if (config.settings.textures) log('HD textures are already installed.');
   log('HD visuals are ready for the next game launch.');
@@ -1526,8 +1587,7 @@ async function makePbrModels() {
   await ensureBuildTools();
   let gamecube = null;   // the game's own disc, for the Pokémon's particles: without it they're made with none
   try { gamecube = port.validateRom(config.rom, config.game); } catch (_) { /* not chosen yet */ }
-  const cmd = port.pbrModelsCommand(root, config.pbrDisc, pbrWork(), wanted, process.platform, toolEnv(), gamecube);
-  await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Make Battle Revolution assets');
+  await runToolScript(() => port.pbrModelsCommand(root, config.pbrDisc, pbrWork(), wanted, process.platform, toolEnv(), gamecube), 'Make Battle Revolution assets');
   const { made } = pbrState();
   log(`Battle Revolution assets: ${made} of ${wanted.length} Pokémon made. They show in the Pokédex, and in your next game.`);
   ensureWalks();
@@ -1588,8 +1648,7 @@ async function makeUsumModels() {
   if (!wanted.length) throw new Error('Turn on Generation 5 and 6 Pokémon first: their models, icons and cries are what this makes.');
   if (!fs.existsSync(port.usumModelsScript())) throw new Error('The 3DS model converter scripts are missing from this launcher build.');
   await ensureBuildTools();
-  const cmd = port.usumModelsCommand(config.usumRom, usumWork(), wanted, process.platform, toolEnv());
-  await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Make 3DS Pokémon assets');
+  await runToolScript(() => port.usumModelsCommand(config.usumRom, usumWork(), wanted, process.platform, toolEnv()), 'Make 3DS Pokémon assets');
   const { made } = usumState();
   log(`3DS Pokémon assets: ${made} of ${wanted.length} Pokémon made. They show in the Pokédex, and in your next game.`);
   ensureWalks();
@@ -1609,8 +1668,7 @@ async function installUsumTextures() {
   if (!usumTexturesWanted()) return state();
   if (usumTexturesInstalled()) { log('3DS HD textures are already installed.'); return state(); }
   await ensureBuildTools();
-  const cmd = port.pbrTextureCommand(usumWork(), process.platform, toolEnv(), port.USUM_TEXTURE_PACK);
-  await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Install 3DS HD textures');
+  await runToolScript(() => port.pbrTextureCommand(usumWork(), process.platform, toolEnv(), port.USUM_TEXTURE_PACK), 'Install 3DS HD textures');
   if (!usumTexturesInstalled()) throw new Error('The texture installer finished without the 3DS HD textures.');
   log('3DS HD textures are ready: your Generation 5 and 6 Pokémon show them in the Pokédex and your next game.');
   return state();
@@ -1631,8 +1689,7 @@ async function installPbrTextures() {
   if (!pbrTexturesWanted()) return state();
   if (port.pbrTexturesInstalled(pbrWork())) { log('Battle Revolution HD textures are already installed.'); return state(); }
   await ensureBuildTools();
-  const cmd = port.pbrTextureCommand(pbrWork(), process.platform, toolEnv());
-  await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Install Battle Revolution HD textures');
+  await runToolScript(() => port.pbrTextureCommand(pbrWork(), process.platform, toolEnv()), 'Install Battle Revolution HD textures');
   if (!port.pbrTexturesInstalled(pbrWork())) throw new Error('The texture installer finished without the Battle Revolution HD textures.');
   log('Battle Revolution HD textures are ready: your Generation 4 Pokémon show them in the Pokédex and your next game.');
   return state();
@@ -1688,8 +1745,7 @@ async function ensureItemIcons() {
   itemIconsTried = rom;
   try {
     await ensureBuildTools();
-    const cmd = port.itemIconsCommand(rom, itemIconsFolder(), process.platform, toolEnv());
-    await launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, 'Make item pictures');
+    await runToolScript(() => port.itemIconsCommand(rom, itemIconsFolder(), process.platform, toolEnv()), 'Make item pictures');
     if (!port.itemIconsReady(itemIconsFolder())) throw new Error('the converter finished without them');
     log('Item pictures are ready from your 3DS Pokémon ROM: the bag and shops show them in your next game.');
   } catch (error) { log(`Item pictures couldn't be made from your 3DS Pokémon ROM (${error.message}); the bag shows none.`); }
@@ -2521,6 +2577,71 @@ function useOpengl(id) {
   return state();
 }
 
+// --- Close the old game, offered where Play's error shows for a game still running from before (heldGameError): it ends
+// that program, once it is still the game's, and plays. For the last such error only, until something else plays.
+let closeGameOffer = null;
+function offerCloseGame(error, held = null, again = null) {
+  if (!error && !closeGameOffer) return;
+  closeGameOffer = error && { id: logReport.newId(), message: String(error.message || error), game: held.game, pid: held.pid, again };
+  broadcast('close-game-offer', publicCloseGameOffer());
+}
+const publicCloseGameOffer = () => closeGameOffer && { id: closeGameOffer.id, message: closeGameOffer.message, again: closeGameOffer.again };
+const systemMonitor = () => ({ win32: 'Task Manager', darwin: 'Activity Monitor' })[process.platform] || 'your system monitor';
+async function closeOldGame(id) {
+  if (operation || active) throw new Error('Wait for the current task to finish, or stop it first.');
+  const offer = closeGameOffer;
+  if (!offer || offer.id !== id) throw new Error('Play again to check whether the game from before is still running.');
+  offerCloseGame(null);
+  const name = shortGameName(offer.game), running = runningNote();
+  // ended only while it is still the game's program: its pid may be another program's by now
+  if (running?.pid === offer.pid) {
+    const program = await heldGameCheck.programName(offer.pid);
+    if (program === null) throw new Error(`Couldn't tell whether ${name} from before is still running, so it was left as it is. ` +
+      `Close it in ${systemMonitor()}, then play.`);
+    if (program && heldGameCheck.sameProgram(program, running.exe || program)) {
+      log(`Closing ${name} (process ${offer.pid}), which was still running from before…`);
+      try { await heldGameCheck.endProgram(offer.pid); }
+      catch (error) { throw new Error(`Couldn't close ${name} from before: ${error.message} Close it in ${systemMonitor()}, then play.`); }
+      log(`Closed ${name}, which was still running from before.`);
+    }
+  }
+  // a game linked again (adopted) lets its link go as it closes
+  for (let waited = 0; adopted && waited < 2000; waited += 100) await new Promise(resolve => setTimeout(resolve, 100));
+  if (adopted) { closeAdoptLink(); openAdoptLink(); }
+  forgetGameRunning();
+  broadcast('pokemon-changed', offer.game);
+  return state();
+}
+
+// --- A modified disc (disc-check.js): the chosen disc's program and tables are compared with the retail disc's, in the
+// background, once for each disc file (path, size and time it changed), and a changed one, such as a fan hack with the
+// game's own ID, is told once in the message box and logged each run. Playing it isn't refused.
+const discCheckFile = () => path.join(app.getPath('userData'), 'disc-check.json');
+let discNotice = null, discChecked = '';
+function checkDisc() {
+  if (!config?.rom) return Promise.resolve(null);
+  const id = config.game, name = games.get(id).name;
+  let file;
+  try { file = port.validateRom(config.rom, id); } catch (_) { return Promise.resolve(null); }   // its own error says why
+  if (discChecked === `${id}|${file}`) return Promise.resolve(null);
+  discChecked = `${id}|${file}`;
+  return discCheck.check(file, id, discCheckFile()).then(result => {
+    if (!result.changed.length) return result;
+    log(`Your ${name} disc (${file}) isn't the original: its ${result.changed.join(', ').replace(/, ([^,]+)$/, ' and $1')} ${result.changed.length === 1 ? 'isn\'t' : 'aren\'t'} ` +
+      'the retail disc\'s. It looks modified, as a fan hack is.');
+    if (!result.noticed && config.rom === file && config.game === id) {
+      discNotice = { key: result.key, message: discCheck.notice(name) };
+      broadcast('disc-notice', discNotice);
+    }
+    return result;
+  }).catch(error => { log(`Couldn't check whether your ${name} disc is the original: ${error.message}`); return null; });
+}
+function discNoticeSeen(key) {
+  if (discNotice?.key === key) discNotice = null;
+  try { discCheck.markNoticed(discCheckFile(), String(key)); } catch (error) { log(`Couldn't note the disc notice as seen: ${error.message}`); }
+  return true;
+}
+
 // --- Send logs (log-report.js): a crashed game or a failed step offers to send the session's log, and the game's crash
 // report, to the developers. One offer at a time, the newest; the player can turn the offers off (offerLogReports).
 let reportOffer = null;
@@ -2608,6 +2729,15 @@ function jukeboxTracks() {
   }
   return jukeboxSongList.tracks;
 }
+
+// The songs the Online page offers for the player's online battles: the Jukebox's tunes of this game's disc, without its
+// jingles and sound effects. [{ sound, name }]
+function onlineMusicSongs() {
+  return jukeboxTracks().filter(track => track.kind !== 'sfx' && !track.short).map(({ sound, name }) => ({ sound, name }));
+}
+
+// The sound id a game's online battles play (the Online page's Battle music), or 0 for the game's own.
+function onlineMusic(id) { return Number(config.online?.music?.[id]) || 0; }
 
 // The player's playlists (jukebox-playlists.js), each game's own, in the data folder. A file that can't be read is a fresh start.
 function jukeboxPlaylistFile() { return path.join(app.getPath('userData'), 'jukebox-playlists.json'); }
@@ -3054,8 +3184,9 @@ async function playGame(installation = null, battle = null, { restarted = false 
   // The launcher link (src/game-link.js): the game shows its save to the Pokémon page over it and takes Shadowtrade's
   // commands (host/launcherlink.c, host/shadowtrade.c)
   if (!battle && trades().busy) throw new Error('Shadowtrade is changing your save. Play again in a moment.');
-  const before = adopted ? { game: storyGame } : heldGame();
-  if (before) throw new Error(`${shortGameName(before.game)} is still running from before (it was open when the launcher closed). Close it first, then play.`);
+  // (waits for a definite answer: Windows soon gives the old game's pid to another program)
+  const before = adopted ? { ...runningNote(), game: storyGame } : await heldGameForPlay();
+  if (before) throw heldGameError(before, battle || playingTogether ? null : installation && installation === config.previousInstall ? 'playPrevious' : 'play');
   if (!battle) closeAdoptLink();
   const storyLink = !battle ? await openStoryLink(chosen.id) : null;
   const playEnv = { ...port.buildEnvironment(settings, rom, root, { customTextures: customTextureDirectory(), pbrTextures: pbrTextureFolder(settings), usumTextures: usumTextureFolder(settings), laterGenerations: onlineFeatures(root).randomizerGenerations,
@@ -3085,6 +3216,8 @@ async function playGame(installation = null, battle = null, { restarted = false 
     COLO_SETTINGS_SAVE: gameSettingsFile,
     ...(storyLink ? { ...storyLink.environment(), COLO_LINK_FILE: gameLinkFile() } : {}),
     ...(battle ? { COLO_ONLINE: String(battle.port), COLO_SKIP_MOVIES: '1', COLO_NOCARD: '1' } : {}),
+    // the song the player chose for this game's online battles (Online page), in the ones they play, watch and replay
+    ...(battle && onlineMusic(chosen.id) ? { COLO_ONLINE_MUSIC: String(onlineMusic(chosen.id)) } : {}),
     // online co-op (src/together.js): hosting or joining the story, for this play only
     ...(!battle && playingTogether ? together.environment(playingTogether) : {}),
     ...(config.settings.discordPresence && supports('discordPresence') ? { COLO_PRESENCE: '1' } : {}),
@@ -3313,7 +3446,7 @@ const gameProcessNames = new Map();   // pid -> whether it is the game's program
 function gameProcessAlive(running) {
   try { process.kill(running.pid, 0); } catch (error) { if (error.code !== 'EPERM') return false; }
   if (process.platform === 'linux') {
-    try { return path.basename(fs.readlinkSync(`/proc/${running.pid}/exe`)) === running.exe; } catch (_) { return true; }
+    try { return heldGameCheck.sameProgram(path.basename(fs.readlinkSync(`/proc/${running.pid}/exe`)), running.exe, 'linux'); } catch (_) { return true; }
   }
   if (process.platform === 'win32' && running.exe) {
     // Windows soon gives a pid to another program: its image name says (until it answers, taken as the game)
@@ -3347,6 +3480,42 @@ function heldGame() {
   } catch (_) { /* no game noted */ }
   heldCache = { at: Date.now(), value };
   return value;
+}
+function runningNote() {
+  try { return JSON.parse(fs.readFileSync(gameRunningFile(), 'utf8')) || null; } catch (_) { return null; }
+}
+// Play's heldGame: it waits for the program's name, where heldGame takes the pid as the game's until Windows answers, so
+// Play isn't refused for a pid another program has since. A name that can't be read is taken as not the game's (and
+// logged), so Play isn't refused for it either. { game, pid, exe, at } or null.
+async function heldGameForPlay() {
+  if (adopted || (active?.child && isPlayLabel(active.label))) return null;
+  const running = runningNote();
+  if (!running) return null;
+  const gone = () => { forgetGameRunning(); broadcast('pokemon-changed', running.game); return null; };
+  if (!Number.isInteger(running.pid) || running.launcher === process.pid || !(Date.now() - running.at <= RUNNING_KEPT_MS)) return gone();
+  try { process.kill(running.pid, 0); } catch (error) { if (error.code !== 'EPERM') return gone(); }
+  const name = await heldGameCheck.programName(running.pid);
+  if (name === null) {
+    log(`Couldn't tell whether ${shortGameName(running.game)} from before is still running (process ${running.pid}): playing anyway.`);
+    return null;
+  }
+  const same = heldGameCheck.sameProgram(name, running.exe || name);
+  if (running.exe) gameProcessNames.set(`${running.pid}:${running.exe}`, same);
+  heldCache = null;
+  if (!same) return gone();
+  return { game: running.game, pid: running.pid, exe: running.exe, at: running.at };
+}
+// Play refused for a game still running from before: how long ago it started, and a button that ends it and plays
+// (offerCloseGame), as a game that hangs with no window can't be closed otherwise. `again` is what the button then plays,
+// as for Use OpenGL.
+function heldGameError(held, again) {
+  const ago = Number.isFinite(held.at) ? heldGameCheck.startedAgo(held.at) : null;
+  const closable = Number.isInteger(held.pid);
+  const error = Object.assign(new Error(`${shortGameName(held.game)} is still running from before (${ago ? `it started ${ago}, and ` : 'it '}` +
+    `was open when the launcher closed). Close it first, then play.${closable ? ' Close the old game ends it for you, even when you can\'t see its window.' : ''}`),
+  { noReport: true });
+  offerCloseGame(closable ? error : null, held, again);
+  return error;
 }
 const heldMessage = game => `${shortGameName(game)} is still running from before (it was open when the launcher closed). Your Pokémon wait until it links to the launcher or closes.`;
 
@@ -4302,6 +4471,7 @@ function onlineState() {
   return { setup: config.online, mine: myOnlineVersions(), ready: onlineReadiness(), build: binaryReady() ? gameBuild().build : null, result: battleResult,
     story: storyState(), rulesSupported: binaryReady() && onlineFeatures(config.repo).rules,
     timersSupported: binaryReady() && onlineFeatures(config.repo).timers,
+    pickTimeSupported: binaryReady() && Boolean(onlineFeatures(config.repo).pickTime),
     // rooms for both games, with this game's build for them; Platinum's rules; the game's short name
     crossBuild: binaryReady() && onlineFeatures(config.repo).crossplay ? gameBuild(true).build : null,
     platinumSupported: !binaryReady() || onlineFeatures(config.repo).platinum, game: games.get(config.game).shortName,
@@ -4314,6 +4484,8 @@ function onlineState() {
     spectateSupported: binaryReady() && onlineFeatures(config.repo).spectate,
     // replays of online battles (src/replays.js): the game plays a saved battle
     replaysSupported: binaryReady() && onlineFeatures(config.repo).replays,
+    // the song this game plays in the player's online battles (setup.music, by game: gameId)
+    musicSupported: binaryReady() && onlineFeatures(config.repo).music, gameId: games.normalizeId(config.game),
     battle: battle && { status: battle.status, code: online.formatRoomCode(battle.code), role: battle.role, rules: battle.rules,
       opponent: battle.opponent, peerLost: Boolean(battle.peerLost), bestOf: battle.bestOf || 1, game: battle.game || 0,
       wins: battle.wins || [0, 0], side: battle.side ?? null, preview: battle.preview || null,
@@ -4345,6 +4517,8 @@ function onlineFeatures(root, id = config.game) {
         // turn and battle timers, with the battle's clock shared between the games
         // (XD's own strings: an XD from before them logged Colosseum's without having either)
         timers: xd ? bytes.includes('online: XD turn timer') : bytes.includes('online: turn timer'),
+        // the room's time to choose with team preview (rules picktime=, both games), where it was always 90 seconds
+        pickTime: bytes.includes('online: time to choose'),
         // the screens around a battle, where the players pick their Pokémon with team preview
         picks: xd ? bytes.includes('online: XD picks, ') : bytes.includes('online: picks, '),
         // Pokémon Platinum's battle rules (src/generations.js), from the room's rules file: Colosseum's game has always
@@ -4361,6 +4535,9 @@ function onlineFeatures(root, id = config.game) {
         spectate: bytes.includes(xd ? 'online: XD spectating' : 'online: spectating'),
         // replays (host/replay.c, both games): a spectator's game plays a saved battle, and goes to a turn
         replays: bytes.includes('replay: a saved battle of'),
+        // and plays one a turn at a time (`step`, `next`), its bar without the turn count (`spoilers 0`)
+        replaySteps: bytes.includes('replay: a turn at a time'),
+        replayPrivacy: bytes.includes('replay: hidden turn numbers'),
         // each player's hero in their colours (look lines)
         looks: bytes.includes(xd ? 'online: XD side %d battles as hero' : 'battles as hero'),
         // the randomizer (host/randomizer.c), which XD's game has once it prints its run
@@ -4381,6 +4558,8 @@ function onlineFeatures(root, id = config.game) {
         // generation 6's mechanics, each its own choice (host/mechanics.h, host/species.c, both games): X and Y's rules,
         // and the mechanics a player or a room turns on or off
         mechanics: bytes.includes('Pokemon have later base stats, %u a hidden ability'),
+        // the player's own song in their online battles (host/onlinemusic.c, both games: COLO_ONLINE_MUSIC)
+        music: bytes.includes('online: battle music '),
         // which games this one battles alike (host/battleversion.h, both games): rooms pair games by it (online.buildId)
         battle: battleVersion(bytes),
         // the Story editor's trainers and shops (host/storyedits.c)
@@ -4394,7 +4573,7 @@ function onlineFeatures(root, id = config.game) {
   } catch (_) {
     return { online: false, story: false, members: false, rules: false, timers: false, picks: false, platinum: false, crossPlatinum: false, crossGen6: false, crossplay: false, spectate: false, replays: false,
       looks: false, storyEdits: false, storyLater: false, storyPrices: false, storyHidden: false, storyTeams: false, randomizer: false, randomizerGenerations: false, randomizerGen6: false, randomizerGen7: false, randomizerPacks: false, randomizerNoRepeats: false, randomizerBaseForms: false,
-      randomizerSpread: false, fairy: false, mechanics: false, battle: null };
+      randomizerSpread: false, fairy: false, mechanics: false, music: false, battle: null };
   }
 }
 
@@ -4767,7 +4946,7 @@ async function dressPlayers(start) {
 function sessionFeatures(cross) {
   const features = onlineFeatures(config.repo);
   // a room for both games is two games of one port commit, which have the same screens (host/xd/online.c and online.c)
-  return { rules: features.rules, picks: features.picks, crossplay: cross };
+  return { rules: features.rules, picks: features.picks, pickTime: features.pickTime, crossplay: cross };
 }
 
 function requireOnlineReady() {
@@ -4863,7 +5042,8 @@ function watchSession(session) {
     if (!battle) return;
     noteSet(message);
     battle.status = 'picking';
-    battle.preview = { players: message.players, size: message.rules.size, picked: null, deadline: Date.now() + PICK_SECONDS * 1000 };
+    const seconds = formats.normalize(message.rules).pickTime;
+    battle.preview = { players: message.players, size: message.rules.size, picked: null, deadline: seconds ? Date.now() + seconds * 1000 : null };
     battleResult = null;
     broadcastOnline();
     // the game that waited closes: the picks are here
@@ -4903,9 +5083,6 @@ function withProblems(error) {
   return error;
 }
 
-// How long each player has to pick, with team preview: then the first of their party go.
-const PICK_SECONDS = 90;
-
 function pickPokemon(order) {
   if (!battle?.preview || battle.preview.picked) return onlineState();
   const party = battle.preview.players[battle.side].party;
@@ -4924,7 +5101,8 @@ async function createRoom() {
   // a game from before timers would play without them: the room says so
   // (and without the Fairy type, unless the game has it)
   const asked = onlineFeatures(config.repo).fairy ? setup : { ...setup, fairy: false };
-  const rules = onlineFeatures(config.repo).timers ? parties.roomRules(asked) : formats.withoutTimers(parties.roomRules(asked));
+  const timed = onlineFeatures(config.repo).timers ? parties.roomRules(asked) : formats.withoutTimers(parties.roomRules(asked));
+  const rules = onlineFeatures(config.repo).pickTime ? timed : formats.usualPickTime(timed);
   const chosen = partyFor(rules, { cross });
   const session = new online.Session({ features: sessionFeatures(cross), dress: dressPlayers });
   battleResult = null;
@@ -5030,14 +5208,47 @@ function recordReplay(session, role, cross) {
     catch (error) { log(`The battle's replay wasn't saved: ${error.message}`); }
   };
   session.on('end', result => { recorder.end(session.game, result); keep(); });
-  session.on('set', set => { recorder.finishSet(set); keep(); });
   session.on('end-session', keep);
 }
 
 function replaysState() {
-  return { folder: replaysFolder(), keep: replays.KEEP, replays: replays.list(replaysFolder()),
+  const options = replayOptions();
+  const entries = replays.list(replaysFolder());
+  // Legacy files may still contain results. Keep them out of the page until requested.
+  if (!options.spoilers) for (const entry of entries) {
+    delete entry.set;
+    delete entry.result;
+    delete entry.games;
+    delete entry.turns;
+  }
+  return { folder: replaysFolder(), keep: replays.KEEP, replays: entries,
     build: binaryReady() ? gameBuild().build : null, crossBuild: binaryReady() && onlineFeatures(config.repo).crossplay ? gameBuild(true).build : null,
-    game: config.game };
+    game: config.game, options, privacy: binaryReady() && Boolean(onlineFeatures(config.repo).replayPrivacy),
+    steps: binaryReady() && Boolean(onlineFeatures(config.repo).replaySteps) };
+}
+
+// How replays play, the Replays tab's two switches: a turn at a time (for someone talking over a battle), and whether
+// the launcher and the game show how a battle ends (its result, how many turns and games it has). Off and off.
+function replayOptions() {
+  const saved = config.replays || {};
+  return { step: saved.step === true, spoilers: saved.spoilers === true };
+}
+
+function setReplayOptions(value) {
+  const options = { ...replayOptions() };
+  if (typeof value?.step === 'boolean') options.step = value.step;
+  if (typeof value?.spoilers === 'boolean') options.spoilers = value.spoilers;
+  if (battle?.role === 'replay' && !options.spoilers && !onlineFeatures(config.repo).replayPrivacy)
+    throw new Error('Update the game to hide turn numbers.');
+  config.replays = options;
+  saveConfig();
+  const session = battle?.role === 'replay' ? battle.session : null;
+  if (session && session.step !== options.step) session.setStep(options.step);
+  if (session && session.spoilers !== options.spoilers) {
+    if (!options.spoilers) battleResult = null;
+    session.setSpoilers(options.spoilers);
+  }
+  return replaysState();
 }
 
 // How a replay's game ended, as the page says it
@@ -5061,15 +5272,20 @@ async function watchReplay(file) {
     throw new Error(`That replay is of a battle in ${games.get(replay.game)?.shortName || 'another game'}. Choose that game on the Play page to watch it.`);
   if (replay.cross && !onlineFeatures(config.repo).crossplay) throw new Error('That replay is of a room for both games, which this version of the game can\'t play. Update it from the Play page.');
   const sameBuild = gameBuild(replay.cross).build === replay.build;
-  const session = new replays.ReplaySession(replay, { features: sessionFeatures(replay.cross), dress: dressPlayers });
+  const options = replayOptions();
+  const features = onlineFeatures(config.repo);
+  if (!features.replayPrivacy && !options.spoilers) throw new Error('Update the game to hide turn numbers or turn on Show results and turn counts.');
+  const session = new replays.ReplaySession(replay, { features: sessionFeatures(replay.cross), dress: dressPlayers,
+    ...options, step: options.step && features.replaySteps });
   battleResult = null;
   battle = { session, status: 'replay', role: 'replay', rules: replay.rules, bestOf: replay.games.length > 1 ? replay.bestOf : 1, code: null, opponent: null,
     players: replay.players, game: replay.games[0].game, wins: [0, 0],
-    replay: { file, name: path.basename(file), version: replay.version, sameBuild, set: replay.set } };
+    replay: { file, name: path.basename(file), version: replay.version, sameBuild } };
   session.on('progress', () => broadcastOnline());
   session.on('start', message => { if (battle?.session === session) { battle.game = message.game; battleResult = null; broadcastOnline(); showPresence(); } });
   session.on('end', result => {
-    const outcome = replayOutcome(result, replay, sameBuild);
+    const outcome = session.spoilers ? replayOutcome(result, replay, sameBuild)
+      : result.reason === 'desync' ? { message: 'The replay stopped because the game fell out of sync.' } : null;
     if (outcome) battleResult = { ...outcome, opponent: null };
     broadcastOnline();
   });
@@ -5079,13 +5295,14 @@ async function watchReplay(file) {
   return onlineState();
 }
 
-// The page's controls for the replay that plays: seek (a turn, and the game of a set), speed (tenths), pause
+// The page's controls for the replay that plays: seek (a turn, and the game of a set), speed (tenths), pause, next (a turn at a time)
 function replayControl(control) {
   const session = battle?.role === 'replay' ? battle.session : null;
   if (!session) return onlineState();
   if (control?.action === 'seek') session.seek(Number(control.turn) || 0, Number.isInteger(control.index) ? control.index : session.index);
   else if (control?.action === 'speed') session.setSpeed(Number(control.value));
   else if (control?.action === 'pause') session.setPaused(Boolean(control.value));
+  else if (control?.action === 'next') session.next();
   return onlineState();
 }
 
@@ -5156,6 +5373,7 @@ function state() {
   const rCanApply = Boolean(rSave.exists && (rPlanned ? rReady : true) && !randomizer.runsEqual(rSave.run, rPlanned));
   return {
     config, platform: info,
+    newSettings: SETTING_NOTICES.filter(id => !config.settingsSeen.includes(id)),
     // the setup guide is still to be shown (a new player's Begin setup, or anyone's next Play)
     setupGuideDue: setupGuideDue(),
     // the Substitute doll's pictures are still to be rendered, from the chosen game's disc (doll-icons.js)
@@ -5192,7 +5410,7 @@ function state() {
     active: activityState(), appUpdate, logs: activityLog.snapshot(), logResetSequence: activityLog.resetSequence(),
     saveDirectory: currentSaveDirectory(), backupDirectory: saves.backupRoot(), saveSlots: saveSlots(), saveSlotsSupported: playsSaveSlots(),
     backups: saves.listBackups().filter(item => item.source === currentSaveDirectory()),
-    crashReports: crashReports.summary(crashReports.directory()), directPlayFailure, reportOffer: publicOffer(), openglOffer,
+    crashReports: crashReports.summary(crashReports.directory()), directPlayFailure, reportOffer: publicOffer(), openglOffer, closeGameOffer: publicCloseGameOffer(), discNotice,
     // The run on the memory card, and whether the game on disk can play one.
     randomizerSave: rSave, randomizerReady: rReady,
     randomizerApply: rCanApply ? {
@@ -5569,6 +5787,7 @@ function registerHandlers() {
     saveConfig();
     return onlineState();
   });
+  ipcMain.handle('online-music-songs', () => onlineMusicSongs());
   ipcMain.handle('online-rooms', () => online.listRooms({ fetch: (...args) => net.fetch(...args) }));
   ipcMain.handle('usage-refresh', () => reporter?.refresh());
   ipcMain.handle('online-create', () => createRoom());
@@ -5579,6 +5798,7 @@ function registerHandlers() {
   ipcMain.handle('replays-list', () => replaysState());
   ipcMain.handle('replays-watch', (_event, file) => watchReplay(String(file)));
   ipcMain.handle('replays-control', (_event, control) => replayControl(control));
+  ipcMain.handle('replays-options', (_event, value) => setReplayOptions(value));
   ipcMain.handle('replays-keep', (_event, file, kept) => { replays.setKept(replaysFolder(), String(file), kept); return replaysState(); });
   ipcMain.handle('replays-delete', (_event, file) => { replays.remove(replaysFolder(), String(file)); return replaysState(); });
   ipcMain.handle('replays-import', (_event, paths) => importReplays(Array.isArray(paths) ? paths.map(String) : null));
@@ -5933,6 +6153,7 @@ function registerHandlers() {
     config.rom = file;
     saveConfig();
     broadcastOnline();
+    checkDisc();
     return state();
   });
   // The Battle Revolution disc and the 3DS ROM are read only when their assets are made (setupGame makes them after the
@@ -6280,6 +6501,11 @@ function registerHandlers() {
   ipcMain.handle('stop', () => stopActive());
   ipcMain.handle('changelog', () => changelogState());
   ipcMain.handle('changelog-seen', () => markChangelogSeen());
+  ipcMain.handle('setting-seen', (_event, id) => {
+    if (!SETTING_NOTICES.includes(id) || config.settingsSeen.includes(id)) return;
+    config.settingsSeen.push(id);
+    saveConfig();
+  });
   ipcMain.handle('open-changelog-page', () => shell.openExternal(changelog.PAGE_URL));
   // Only this fixed invite opens: the page never chooses a URL.
   ipcMain.handle('open-discord', () => shell.openExternal(DISCORD_INVITE));
@@ -6295,6 +6521,8 @@ function registerHandlers() {
   ipcMain.handle('report-offer-manual', () => manualReportOffer());
   ipcMain.handle('send-report', (_event, input) => sendReport(input));
   ipcMain.handle('use-opengl', (_event, id) => useOpengl(id));
+  ipcMain.handle('close-old-game', (_event, id) => closeOldGame(id));
+  ipcMain.handle('disc-notice-seen', (_event, key) => discNoticeSeen(key));
   ipcMain.handle('dismiss-report', (_event, input) => dismissReport(input));
   ipcMain.handle('open-crash-reports', () => {
     fs.mkdirSync(crashReports.directory(), { recursive: true });
@@ -6357,6 +6585,7 @@ if (ownsInstance) app.whenReady().then(async () => {
   startShadowtrade();
   openAdoptLink();
   removeOldVersionsInBackground();
+  checkDisc();
   // (after the window has come up)
   setTimeout(ensureWalks, 8000);
   // The bundled manifest is the update check. Source downloads and builds

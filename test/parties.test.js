@@ -7,7 +7,14 @@ const parties = require('../src/parties');
 test('a first run has no parties and the default rules', () => {
   assert.deepEqual(parties.normalize(undefined),
     { trainer: 'Trainer', parties: [], selected: null, level: 50, size: 6, turnTime: 0, battleTime: 0, listed: true, crossplay: true, crossplayChosen: false, battleRules: 3, fairy: false, mechanics: {}, format: 'casual',
-      custom: {}, bestOf: 1 });
+      custom: {}, bestOf: 1, music: {} });
+});
+
+test('each game keeps the song its online battles play, a sound id, or none for the game\'s own', () => {
+  assert.deepEqual(parties.normalize({ music: { colosseum: 23, xd: 1125 } }).music, { colosseum: 23, xd: 1125 });
+  assert.deepEqual(parties.normalize({ music: { colosseum: 0, xd: '7', other: 5 } }).music, {});
+  assert.deepEqual(parties.normalize({ music: { colosseum: 70000, xd: 2.5 } }).music, {});
+  assert.deepEqual(parties.normalize({ music: 'loud' }).music, {});
 });
 
 test('Casual keeps timers of its own, and each format its changes to its timers', () => {

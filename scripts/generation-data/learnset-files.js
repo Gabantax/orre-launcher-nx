@@ -12,6 +12,10 @@
 //     what each earlier form learned in either.
 // So a move the builder marks as learnable is one a room takes, and the other way round. Make learnsets.js's first.
 //
+// Each file also has how each Pokémon could have come by its moves under its rules (move-sources.json, made by
+// move-sources.js from Pokémon Showdown's data and team validator), which formats.js checks a party's moves together
+// against, as Showdown's validator does: `sources(species)`. Make move-sources.js's first.
+//
 // Levels aren't kept: a room sets every Pokémon to its level, as Showdown's level 50 formats do, so a move learned at
 // a higher level is still the Pokémon's own. Species and moves are the game's numbers (the Hoenn Pokémon at 277 to 411,
 // the fourth generation's 26 past their National Pokédex numbers and its moves 3 past theirs: src/generations.js),
@@ -22,6 +26,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { readBattleData } = require('../../src/battle-data');
+// How each Pokémon could have come by its moves, each generation's (move-sources.js's)
+const MOVE_SOURCES = require('./move-sources.json');
 
 // Each generation's last move by the game's number: Psycho Boost (the game's Shadow moves come after), and Shadow Force.
 const FILES = {
@@ -44,13 +50,15 @@ function file(generation, species) {
   // the Pokémon with a hidden ability the game plays (generation 6's; an online member's ability 2)
   const hidden = Object.entries(species).filter(([, entry]) => entry.hidden).map(([id]) => Number(id)).sort((a, b) => a - b);
   if (lines.length < least) throw new Error(`The disc gave ${lines.length} Pokémon with moves in generation ${generation}: it should be at least ${least}.`);
+  const sources = Object.entries(MOVE_SOURCES[generation]).map(([id, line]) => `    ${id}: '${line}',`);
   const from = generation === 3 ? 'the disc\'s\n// moves and generations/gen3-learnsets.json' : generation === 7 ? 'generations/gen7.json,\n// gen7-learnsets.json, gen6-learnsets.json, gen4-learnsets.json and gen3-learnsets.json' : generation === 6 ? 'generations/gen6.json,\n// gen6-learnsets.json, gen4-learnsets.json and gen3-learnsets.json'
     : 'generations/gen4.json,\n// gen4-learnsets.json and gen3-learnsets.json';
   return `'use strict';
 
 // Made by scripts/generation-data/learnset-files.js from what the team builder offers (src/battle-data.js: ${from}, Pokémon Showdown's data, @pkmn/dex, MIT): change those, and make this
 // again. The moves each Pokémon could know in the ${words} generation, by the game's species numbers: each move two
-// base-36 digits.
+// base-36 digits. Then how each could have come by them, from scripts/generation-data/move-sources.json (${MOVE_SOURCES.source}),
+// whose header says how it's written: what src/formats.js checks a party's moves together against.
 (function (root) {
   const LEARNSETS = {
 ${lines.join('\n')}
@@ -71,7 +79,69 @@ ${lines.join('\n')}
   function learns(species, move) {
     return Number.isInteger(move) && move >= 1 && move <= LAST_MOVE && movesOf(species).has(move);
   }
-  const api = { learns, has: species => Object.prototype.hasOwnProperty.call(LEARNSETS, species)${hidden.length ? ', hasHidden: species => HIDDEN.has(species)' : ''} };
+  // How each could have come by its moves under these rules: what it evolved from, facts about it, its events, how it
+  // could learn each move that doesn't go with anything, and the egg moves no father could pass on together
+  const SOURCES = {
+${sources.join('\n')}
+  };
+  const EVENT_PLACE = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const parsed = new Map();
+  // { id, chain: [species whose learnsets the check walks], gen, prevo, evo, evoMoves, hidden, vc, eventOnly, mother,
+  //   base, domain, events: [{ gen, hidden }], moves: Map(move -> { L, E, F, R, D, V, S: [[generation, place]] }),
+  //   eggs: Map(generation -> { fail: [[move...]], pass: Set('move.move...') } or a generation whose file has them),
+  //   sameEggs } or null for a species with none
+  function sources(species) {
+    if (!parsed.has(species)) parsed.set(species, Object.prototype.hasOwnProperty.call(SOURCES, species) ? parse(species, SOURCES[species]) : null);
+    return parsed.get(species);
+  }
+  const number = text => parseInt(text, 36);
+  function parse(id, line) {
+    const [chain = '', facts = '', events = '', moves = '', eggs = ''] = line.split(';');
+    const members = chain.replace(/^-/, '').split('.').filter(Boolean).map(number);
+    const out = { id, chain: chain.startsWith('-') ? members : [id, ...members], gen: 0, prevo: false, evo: 0, evoMoves: null, hidden: 0,
+      vc: false, eventOnly: 0, mother: false, base: id, domain: null, events: [], moves: new Map(), eggs: new Map(), sameEggs: eggs === '^' };
+    for (const fact of facts.split(',').filter(Boolean)) {
+      const value = fact.slice(1);
+      if (fact[0] === 'g') out.gen = Number(value);
+      else if (fact[0] === 'p') out.prevo = true;
+      else if (fact[0] === 'b') out.evo = number(value);
+      else if (fact[0] === 'x') out.evoMoves = new Set(value.match(/../g).map(number));
+      else if (fact[0] === 'h') out.hidden = Number(value);
+      else if (fact[0] === 'v') out.vc = true;
+      else if (fact[0] === 'e') out.eventOnly = number(value);
+      else if (fact[0] === 'm') out.mother = true;
+      else if (fact[0] === 'c') out.base = number(value);
+      else if (fact[0] === 'd') out.domain = value.split('.').map(number);
+    }
+    for (const [, gen, hidden] of events.matchAll(/(\\d)(h?)/g)) out.events.push({ gen: Number(gen), hidden: hidden === 'h' });
+    for (const entry of moves.split(' ').filter(Boolean)) {
+      const ways = { L: 0, E: 0, F: 0, R: 0, D: false, V: false, S: [] };
+      for (let i = 2; i < entry.length;) {
+        const kind = entry[i];
+        if (kind === 'D' || kind === 'V') { ways[kind] = true; i++; }
+        else if (kind === 'S') { const place = EVENT_PLACE.indexOf(entry[i + 1]); ways.S.push([out.events[place].gen, place]); i += 2; }
+        else if (kind === 'U') { ways.S.push([Number(entry[i + 1]), EVENT_PLACE.indexOf(entry[i + 2])]); i += 3; }
+        else { ways[kind] = number(entry[i + 1]); i += 2; }
+      }
+      out.moves.set(number(entry.slice(0, 2)), ways);
+    }
+    if (!out.sameEggs) for (const part of eggs.split('/').filter(Boolean)) {
+      const generation = Number(part[0]);
+      if (part[1] === '<') { out.eggs.set(generation, Number(part.slice(2))); continue; }
+      const fail = [], pass = new Set();
+      for (const group of part.slice(2).split(' ')) {
+        const [first, rests] = group.split(':');
+        for (const rest of rests.split(',')) {
+          const set = [first, ...rest.replace('!', '').match(/../g)].map(number);
+          if (rest.endsWith('!')) pass.add(set.sort((a, b) => a - b).join('.'));
+          else fail.push(set);
+        }
+      }
+      out.eggs.set(generation, { fail, pass });
+    }
+    return out;
+  }
+  const api = { learns, sources, has: species => Object.prototype.hasOwnProperty.call(LEARNSETS, species)${hidden.length ? ', hasHidden: species => HIDDEN.has(species)' : ''} };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.${global} = api;
 })(typeof self !== 'undefined' ? self : this);

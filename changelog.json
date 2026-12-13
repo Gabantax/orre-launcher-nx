@@ -1,17 +1,43 @@
 {
   "beta": {
     "launcher": [
+      "Fixed Install HD textures and Make 3DS Pokémon assets stopping with \"unknown encoding: idna\" on Windows: the launcher now checks the build tools' Python first and sets the build tools up again when antivirus has removed part of it.",
+      "After an update, gold dots on Settings and its tabs point to new options such as Smarter trainers under Battles, marked New until you see them.",
+      "In the team builder, choose a Hidden Power type and an IV spread for maximum stats, minimum Attack, minimum Speed or both.",
+      "Online rooms with Only legal Pokémon now explain which egg, event or transfer moves a Pokémon cannot have together and check each form’s own moves.",
       "First-time setup unpacks the build tools much faster on Mac and Linux.",
+      "On the Replays tab, turn on Turn by turn to wait at both teams, team selection and each turn until you press Next or Right while animations keep playing.",
+      "Replays hide results, set lengths and turn numbers by default, and newly saved replay files leave out winners and scores.",
       "In Difficulty, you can turn on Smarter trainers in Colosseum and XD with or without Competitive movesets.",
+      "Choose your own Battle music under Online → Battles for battles you play, watch or replay.",
       "Fixed a crash when loading a save with some custom characters imported through Customize.",
-      "Pokédex: Walking and Running, in the Motion list, show any Pokémon walking and running, whether its model is the GameCube's, Battle Revolution's or the 3DS games'. With your 3DS ROM chosen it moves as it does in the 3DS games."
+      "Under Online → Battles, set the team preview timer to 30 seconds through 5 minutes or turn it off, with 90 seconds as the default.",
+      "Pokédex: Walking and Running, in the Motion list, show any Pokémon walking and running, whether its model is the GameCube's, Battle Revolution's or the 3DS games'. With your 3DS ROM chosen it moves as it does in the 3DS games.",
+      "Fixed the launcher blaming antivirus or a long folder path when the build tools couldn't unpack because the drive was full: it now says which drive is full and to free up space on it.",
+      "Fixed Send logs being offered when your drive was full: the launcher already says what to free up, so it no longer asks to send logs for it.",
+      "Fixed Play saying the game was still running from before when nothing was left to close, as could happen on Windows right after the launcher opened. When the old game really is still running, the message says when it started, and Close the old game ends it and plays, even when you can't see its window.",
+      "The launcher now tells you once when your disc isn't the original game but a modified one, such as a fan hack: the port is made for the original disc, and later generations' Pokémon, moves and other features may crash with a modified one. You can still play it.",
+      "Fixed the message when 3DS Pokémon couldn't be made from a damaged ROM file: a long list of Pokémon numbers cut it off, and now it says the ROM is damaged and to decrypt it again."
     ],
     "game": [
+      "Fixed the game crashing at start on Windows with a large number of Pokémon packs.",
+      "Fixed XD's Shadow Monitor crashing when sorted by location with a Shadow Pokémon in PC box 9 or later.",
+      "Fixed a crash in the starter picker and other Pokémon menus on some modified discs: a Pokémon picture missing from the disc is now left blank.",
+      "The Mega Evolution effect's file is read the first time a Mega Evolution shows, not as the game starts, so it no longer takes memory in games without one.",
+      "Smarter trainers now wait until Last Resort is ready and can use Beat Up, Surf or Discharge to help a partner with the right ability.",
+      "Fixed Left moving the cursor right at the edge of online team preview in Colosseum and XD.",
+      "Fixed the game freezing as Not Responding after switching to another window and back with Vulkan on NVIDIA, and a freeze now always leaves a note for bug reports.",
       "Fixed Smarter trainers wasting Helping Hand on moves like Trick Room and sending attacks such as Scald into Water Absorb when they had another option.",
       "In both games, Smarter trainers coordinate knockouts, weather and Skill Swap, protect their partners, avoid repeating hazards, Fake Out or Protect, and check which team benefits from Trick Room.",
+      "In both games, replays can wait for Right before each turn and hide turn numbers during commentary.",
       "Fixed a crash when riding between towns in Colosseum with a large imported character.",
+      "Colosseum and XD play your chosen song during online battles without changing what the other player hears.",
       "In Colosseum and XD, choose MOVES in your party to compare level-up moves with your Pokémon’s stats and current moves, then teach one for free.",
+      "Online team preview shows the time left to choose in both games and turns red in the last ten seconds.",
       "At Mt. Battle’s Pokémon Center, the Move Relearner in Colosseum and the Move Teacher in XD can now teach Egg Moves for 100 Poké Coupons each.",
+      "Fixed the game stopping with \"low_alloc 100000 failed\" after a few hours, most often when left at the title screen: every movie, the title's demo included, took a little memory that was never given back.",
+      "Fixed the game closing at start on some Linux X11 desktops with the Vulkan renderer: it now switches to OpenGL there, and a computer with no working graphics driver gets a message saying so.",
+      "When Pokémon XD or Colosseum stops responding, it now always leaves a note saying where it stopped for the bug report, even when the game is stuck inside a write or a crash.",
       "Pokémon follow you: a Pokémon from your party walks behind you in Colosseum and XD, as in HeartGold and SoulSilver, and nothing bumps into it. It follows your first Pokémon by default, or you can pick any Pokémon in your party with FOLLOW in the Party menu. Every Pokémon has a walk and a run of its own, taken from the 3DS games when you've chosen your 3DS ROM. Optional: turn it on under Settings → Gameplay, or in the game's own Settings."
     ]
   },

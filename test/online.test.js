@@ -163,7 +163,7 @@ test('a game that knows rules gets them first, and a waiting one is told to clos
   await session.attachGame(make);
   const bridge = make({});
   session.prepareGame();
-  assert.deepEqual(bridge.lines, ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20', 'config 0 100 3 1 KQ7-M2D']);
+  assert.deepEqual(bridge.lines, ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 picktime=90', 'config 0 100 3 1 KQ7-M2D']);
   const previewed = new Promise(resolve => session.once('preview', resolve));
   ws.receive({ type: 'preview', key: 'k'.repeat(32), side: 0, rules: HOENN, bestOf: 3, game: 1, wins: [0, 0], players: START.players });
   await previewed;
@@ -174,7 +174,7 @@ test('a game that knows rules gets them first, and a waiting one is told to clos
   assert.deepEqual(ws.messages().at(-1), { type: 'pick', order: [5, 0, 2] });
   ws.receive({ ...START, rules: HOENN, bestOf: 3, game: 1, wins: [0, 0], players: [{ name: 'Ash', party: [6, 1, 3] }, { name: 'Misty', party: [7, 8, 9] }] });
   assert.equal(await again, true);
-  assert.deepEqual(bridge.lines.slice(-3), ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20', 'config 0 100 3 1', 'start 42 Ash Misty 6 1 3 0 0 0 7 8 9 0 0 0']);
+  assert.deepEqual(bridge.lines.slice(-3), ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 picktime=90', 'config 0 100 3 1', 'start 42 Ash Misty 6 1 3 0 0 0 7 8 9 0 0 0']);
   session.close();
 });
 
@@ -195,7 +195,7 @@ test('team preview on the game\'s screen: the room has no picks, the game gets b
   assert.equal(bridge.lines.at(-1), 'close');
   bridge.onClose();
   assert.equal(await session.again(), true);
-  assert.deepEqual(bridge.lines.slice(-3), ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 pick=1', 'config 0 100 3 1',
+  assert.deepEqual(bridge.lines.slice(-3), ['rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 picktime=90 pick=1', 'config 0 100 3 1',
     'start 42 Ash Misty 1 2 3 4 5 6 7 8 9 10 11 12']);
   bridge.onLine('pick 3 4 0 2');
   assert.deepEqual(ws.messages().at(-1), { type: 'game', game: 1, seq: 1, line: 'pick 3 4 0 2' });
@@ -622,4 +622,23 @@ test('looks that fail to be made leave the game its usual trainers', async () =>
   assert.deepEqual(bridge.lines.slice(-2), ['config 0 50 6 1', 'start 42 Ash Misty 1 2 3 4 5 6 7 8 9 10 11 12']);
   assert.deepEqual(session.looks, []);
   session.close();
+});
+
+test('custom singles still send the preview clock when every other game rule is off', async () => {
+  for (const pickTime of [0, 30, 90]) {
+    const session = new online.Session({ url: 'http://rooms.test', WebSocket: FakeSocket, features: { rules: true, picks: true, pickTime: true } });
+    const rules = formats.normalize({ format: 'hoenn', pickTime, turnTime: 0, battleTime: 0, sleep: 'off',
+      freeze: false, selfKO: false, lastMon: false, hideHp: false });
+    const joined = session.join({ ...details, code: 'KQ7M2D' });
+    await new Promise(resolve => setImmediate(resolve));
+    const ws = FakeSocket.last;
+    assert.equal(ws.messages()[0].pickTimer, true);
+    ws.receive({ ...START, rules, gamePicks: true, side: 1 });
+    await joined;
+    const make = fakeBridge();
+    await session.attachGame(make);
+    await session.again();
+    assert.ok(make({}).lines[0].endsWith(` picktime=${pickTime} pick=1`));
+    session.close();
+  }
 });

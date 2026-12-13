@@ -754,6 +754,13 @@ function launcherScript(name) {
   return __dirname.includes('app.asar') ? path.join(process.resourcesPath, 'scripts', name) : path.resolve(__dirname, '..', 'scripts', name);
 }
 
+// The Python the launcher's scripts run with: the build tools' (MSYS2's on Windows, with its environment), or python3.
+function toolPython(platform = process.platform, environment = process.env) {
+  if (platform !== 'win32') return { command: 'python3', env: environment };
+  const { msys } = msysBash(environment);
+  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), env: msysEnvironment(msys, environment) };
+}
+
 function msysBash(environment) {
   const msys = environment.MSYS2_ROOT || 'C:\\msys64';
   const bash = path.join(msys, 'usr', 'bin', 'bash.exe');
@@ -848,9 +855,7 @@ function packCommand(pack, directory, cwd, platform, environment) {
   const args = [launcherScript('install-textures.py'), directory, first.url, first.sha256,
     String(first.size), pack.folder, ...more.flatMap(part => [part.url, part.sha256, String(part.size)]),
     ...(pack.patch ? ['--patch', pack.patch.url, pack.patch.sha256, String(pack.patch.size)] : [])];
-  if (platform !== 'win32') return { command: 'python3', args, cwd, env: environment };
-  const { msys } = msysBash(environment);
-  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), args, cwd, env: msysEnvironment(msys, environment) };
+  return { ...toolPython(platform, environment), args, cwd };
 }
 
 // Battle Revolution models (the game's tools/pbr2pkx, src/pbr-models.js): its driver, run by the build tools' Python.
@@ -894,9 +899,7 @@ function pbrModelsCommand(root, disc, work, numbers, platform = process.platform
   const args = [pbrModelsScript(root), disc, work, ...numbers.map(String)];
   environment = withConverterJobs(environment, 'PBR2PKX_JOBS');
   if (gamecube) environment = { ...environment, PBR2PKX_GAMECUBE_DISC: gamecube };
-  if (platform !== 'win32') return { command: 'python3', args, cwd: path.dirname(args[0]), env: environment };
-  const { msys } = msysBash(environment);
-  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), args, cwd: path.dirname(args[0]), env: msysEnvironment(msys, environment) };
+  return { ...toolPython(platform, environment), args, cwd: path.dirname(args[0]) };
 }
 
 // Nintendo 3DS Pokémon models (scripts/3ds2pkx, for Generations 5 and 6): directly from a decrypted Ultra Sun / Ultra
@@ -929,9 +932,7 @@ function megaEffectFile(models) {
 function usumModelsCommand(rom, work, numbers, platform = process.platform, environment = process.env) {
   const args = [usumModelsScript(), rom, work, ...numbers.map(String)];
   environment = withConverterJobs(environment, 'USUM2PKX_JOBS');
-  if (platform !== 'win32') return { command: 'python3', args, cwd: path.dirname(args[0]), env: environment };
-  const { msys } = msysBash(environment);
-  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), args, cwd: path.dirname(args[0]), env: msysEnvironment(msys, environment) };
+  return { ...toolPython(platform, environment), args, cwd: path.dirname(args[0]) };
 }
 
 // The bag's and shops' item pictures (the port's host/itemsprites.c, COLO_ITEM_SPRITES), from the same 3DS ROM:
@@ -943,9 +944,7 @@ function walksScript() { return launcherScript(path.join('3ds2pkx', 'walks.py'))
 function walksCommand(rom, out, platform = process.platform, environment = process.env) {
   const args = [walksScript(), rom, out];
   environment = withConverterJobs(environment, 'WALKS_JOBS');
-  if (platform !== 'win32') return { command: 'python3', args, cwd: path.dirname(args[0]), env: environment };
-  const { msys } = msysBash(environment);
-  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), args, cwd: path.dirname(args[0]), env: msysEnvironment(msys, environment) };
+  return { ...toolPython(platform, environment), args, cwd: path.dirname(args[0]) };
 }
 
 function itemIconsScript() { return launcherScript(path.join('3ds2pkx', 'item_icons.py')); }
@@ -955,9 +954,7 @@ function itemIconsReady(out) {
 }
 function itemIconsCommand(rom, out, platform = process.platform, environment = process.env) {
   const args = [itemIconsScript(), rom, out];
-  if (platform !== 'win32') return { command: 'python3', args, cwd: path.dirname(args[0]), env: environment };
-  const { msys } = msysBash(environment);
-  return { command: path.join(msys, 'mingw64', 'bin', 'python.exe'), args, cwd: path.dirname(args[0]), env: msysEnvironment(msys, environment) };
+  return { ...toolPython(platform, environment), args, cwd: path.dirname(args[0]) };
 }
 
 // The system's libdrm_amdgpu, for the game to load before anything else on Linux. The game's graphics
@@ -1026,7 +1023,7 @@ function difficultyValue(settings = {}) {
   return `${settings.difficultyLevels || 0}:${settings.difficultyEvolve ? DIFFICULTY_EVOLVE_LEVEL : 0}:${settings.difficultyTeam || 0}:${settings.difficultyShadows || 0}:${settings.difficultyLevelsFrom === 'party' ? 1 : 0}:${settings.difficultySets ? 1 : 0}`;
 }
 
-module.exports = { difficultyValue, PORT_URL, TEXTURE_PACK, PBR_TEXTURE_PACK, USUM_TEXTURE_PACK, texturePack, gameArch, platformInfo, dependencyPaths, isPort, placeMainDol, validateRom, normalizeSettings, GUIDE_SETTINGS, withGuideSettings, moveToMetal, turnOnQuickBattles, turnOffShadowAura,
+module.exports = { difficultyValue, toolPython, PORT_URL, TEXTURE_PACK, PBR_TEXTURE_PACK, USUM_TEXTURE_PACK, texturePack, gameArch, platformInfo, dependencyPaths, isPort, placeMainDol, validateRom, normalizeSettings, GUIDE_SETTINGS, withGuideSettings, moveToMetal, turnOnQuickBattles, turnOffShadowAura,
   texturePackDirectory, texturePackInstalled, hdVisualsInstalled, dropLeftOutTextures, customTextureDirectory, customTexturesPresent, texturePackFolders,
   pbrTextureDirectory, pbrTexturesInstalled, pbrTextureFolder, dropLeftOutPbrTextures, pbrTextureCommand,
   buildEnvironment, binaryPath, longPathProblem, pathCharacterProblem, nonAsciiPathProblem, playableInstall, useLauncherScripts, launcherScript,

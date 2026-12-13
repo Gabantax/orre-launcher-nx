@@ -153,25 +153,43 @@
     });
   }
 
-  function hiddenPower(ivs) {
+  function hiddenPower(ivs, fixedPower = false) {
     let type = 0, power = 0;
     HIDDEN_POWER_ORDER.forEach((stat, bit) => {
       type += (ivs[stat] & 1) << bit;
       power += ((ivs[stat] >> 1) & 1) << bit;
     });
-    return { type: HIDDEN_POWER_TYPES[Math.floor(type * 15 / 63)], power: Math.floor(power * 40 / 63) + 30 };
+    return { type: HIDDEN_POWER_TYPES[Math.floor(type * 15 / 63)], power: fixedPower ? 60 : Math.floor(power * 40 / 63) + 30 };
   }
 
-  // IVs for a Hidden Power of `type` at its strongest, keeping as many 31s as can be.
-  function hiddenPowerIvs(type) {
-    let best = null;
+  // Each parity pattern gives one type. Start with its highest IVs, keeping the
+  // old preference for the most 31s when importing a team without explicit IVs.
+  function hiddenPowerPatterns(type) {
+    const patterns = [];
     for (let mask = 0; mask < 64; mask++) {
       const ivs = STATS.map((_, i) => (mask >> i) & 1 ? 30 : 31);
-      const power = hiddenPower(ivs), lowered = ivs.filter(iv => iv < 31).length;
-      if (power.type !== type) continue;
-      if (!best || power.power > best.power || (power.power === best.power && lowered < best.lowered)) best = { ivs, power: power.power, lowered };
+      if (hiddenPower(ivs).type === type) patterns.push(ivs);
     }
-    return best?.ivs || null;
+    const lowered = ivs => ivs.filter(iv => iv < 31).length;
+    return patterns.sort((a, b) => lowered(a) - lowered(b));
+  }
+
+  function hiddenPowerIvs(type) {
+    return hiddenPowerPatterns(type)[0] || null;
+  }
+
+  // With variable power the second bit must stay set for 70 power (2/3).
+  // Gen 6 move effects fix power at 60, so only parity matters (0/1).
+  function hiddenPowerSpreads(type, fixedPower = false) {
+    const patterns = hiddenPowerPatterns(type);
+    const minimize = (...stats) => patterns.map(ivs => ivs.map((iv, i) =>
+      stats.includes(i) ? (fixedPower ? 0 : 2) + (iv & 1) : iv));
+    return [
+      { label: 'Max all', spreads: patterns },
+      { label: 'Min Attack', spreads: minimize(1) },
+      { label: 'Min Speed', spreads: minimize(5) },
+      { label: 'Min Attack and Speed', spreads: minimize(1, 5) }
+    ];
   }
 
   // A small random stream from a seed, so a set gets the same personality each time it's sent.
@@ -335,7 +353,7 @@
 
   const api = { STATS, STAT_NAMES, EV_MAX, EV_TOTAL, IV_MAX, MOVE_LAST, GENERATIONS, LATER, HIDDEN_ABILITY, FAIRY_MOVES, generationOf, lastMove, speciesGeneration, moveGeneration, itemGeneration, NATURES, NICKNAME_LENGTH, HIDDEN_POWER, HIDDEN_POWER_TYPES, TRAINER, GENDER,
     PHYSICAL_TYPES, category, validSpecies, natureEffect, natureLabel, cleanNickname, cleanEvs, defaultSet, normalizeSet, genders, genderOf, stats, hiddenPower,
-    hiddenPowerIvs, personality, toWire, parseShowdown, formatShowdown, reorderMoves };
+    hiddenPowerIvs, hiddenPowerSpreads, personality, toWire, parseShowdown, formatShowdown, reorderMoves };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.coloTeamSets = api;
 })(typeof globalThis === 'object' ? globalThis : this);

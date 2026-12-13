@@ -146,7 +146,25 @@ function failureReason(lines) {
   const printed = after.length > 1 ? after.slice(1) : after.filter(explains);
   const reason = detail.join(' ') || printed.findLast(explains) || printed.at(-1) ||
     recent.findLast(line => !noise(line) && explains(line)) || recent.at(-1) || '';
-  return reason.slice(0, 400).replace(/[.\s]+$/, '');
+  return shortened(reason).replace(/[.\s]+$/, '');
+}
+
+// A reason short enough for the launcher's message, its explanation kept: a long list in brackets (a run's 98 Pokémon
+// numbers, player report a7ca1a3c, cut off the "your ROM file is damaged" after it) goes first, then whole sentences
+// from the end, and only then words.
+const MOST = 400;
+function shortened(reason) {
+  if (reason.length <= MOST) return reason;
+  const listless = reason.replace(/\(([^()]{80,})\)/g, (whole, list) => {
+    const items = list.split(/,\s*/);
+    return items.length > 4 ? `(${items[0]}, …)` : whole;
+  });
+  if (listless.length <= MOST) return listless;
+  const cut = listless.slice(0, MOST + 1);
+  const sentence = [...cut.matchAll(/[.!?](?=\s)/g)].at(-1)?.index ?? -1;
+  if (sentence >= MOST / 3) return cut.slice(0, sentence + 1);
+  const word = cut.lastIndexOf(' ');
+  return `${cut.slice(0, word > MOST / 2 ? word : MOST).replace(/[,;:\s]+$/, '')} …`;
 }
 
 module.exports = { activityFromLine, cleanOutputLine, crashReason, createActivityReader, createLineReader, failureReason };

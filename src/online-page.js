@@ -27,6 +27,32 @@
     window.colo.onlineSave(setup).then(next => { state = next; render(); }).catch(error => showResult(message(error)));
   }
 
+  // --- Battle music: the song this player's game plays in their online battles, each game's own choice from its disc's
+  // songs (the Jukebox's). The game's own music unless they choose one; the other player hears their own.
+  let songs = { game: null, list: [], loading: false };
+  function renderMusic() {
+    const select = $('online-music'), game = state.gameId;
+    if (songs.game !== game && !songs.loading) {
+      songs = { game, list: [], loading: true };
+      // no disc to read (yet): only the game's own, until the page shows another game
+      const done = list => { songs = { game, list: Array.isArray(list) ? list : [], loading: false }; if (state) renderMusic(); };
+      window.colo.onlineMusicSongs().then(done, () => done([]));
+    }
+    if (select.dataset.game !== game || select.dataset.count !== String(songs.list.length)) fillMusic();
+    const chosen = setup.music?.[game] || 0;
+    // a song the disc's list doesn't have (another disc's): kept, by its number
+    if (chosen && !select.querySelector(`option[value="${chosen}"]`)) select.append(new Option(`Sound ${chosen}`, String(chosen)));
+    select.value = String(chosen);
+    select.disabled = !state.musicSupported;
+    select.title = state.musicSupported ? '' : 'Update the game from the Play page to choose your battle music.';
+  }
+  function fillMusic() {
+    const select = $('online-music');
+    select.dataset.game = songs.game || '';
+    select.dataset.count = String(songs.list.length);
+    select.replaceChildren(new Option("The game's own", '0'), ...songs.list.map(song => new Option(song.name, String(song.sound))));
+  }
+
   // --- Parties
   // How many each the chosen party can take: a Story party can be short of six.
   function partyCount() {
@@ -159,6 +185,7 @@
   function openEditor(party, from = null, name = null, fromGeneration = 3) {
     const generation = party?.generation || (from ? fromGeneration : setup.battleRules >= 6 ? 6 : setup.battleRules >= 4 ? 4 : 3);
     builder().open(party, { name: name || `Party ${setup.parties.length + 1}`, level: setup.level, battleRules: setup.battleRules, generation, from, done: keepParty,
+      gen6Moves: F.chosenMechanics(currentRules()).includes('moves'),
       remove: () => { setup.parties = setup.parties.filter(item => item.id !== party.id); save(); } });
   }
 
@@ -232,7 +259,10 @@
   const chosenRules = () => setup.format === 'casual'
     ? F.normalize({ format: 'casual', level: setup.level, size: setup.size, turnTime: setup.turnTime, battleTime: setup.battleTime, battleRules: setup.battleRules, fairy: setup.fairy === true, mechanics: setup.mechanics })
     : F.normalize({ ...(setup.custom[setup.format] || {}), format: setup.format, battleRules: setup.battleRules, fairy: setup.fairy === true, mechanics: setup.mechanics });
-  const currentRules = () => state.timersSupported ? chosenRules() : F.withoutTimers(chosenRules());
+  const currentRules = () => {
+    const rules = state.timersSupported ? chosenRules() : F.withoutTimers(chosenRules());
+    return state.pickTimeSupported ? rules : F.usualPickTime(rules);
+  };
 
   // New battle rules: their own mechanics (none changed), and Gen 6 types as X and Y's have them (on with them, off
   // leaving them)
@@ -304,7 +334,7 @@
     ['ohko', 'No one-hit KO moves', 'Fissure, Guillotine, Horn Drill, Sheer Cold'],
     ['evasion', 'No evasion moves or items', 'Double Team, Minimize, BrightPowder, Lax Incense'],
     ['smogonBans', 'Smogon\'s other OU bans', 'Sand Veil, Soundproof, Quick Claw, Assist, Swagger, and Baton Pass and trapping rules'],
-    ['legal', 'Only legal Pokémon', 'Each move one the Pokémon could learn in the third generation, a held item a Pokémon can hold, and EVs and IVs in range']
+    ['legal', 'Only legal Pokémon', 'Each move one the Pokémon could learn, and its moves ones it could have together (as Pokémon Showdown checks them), a held item a Pokémon can hold, and EVs and IVs in range']
   ];
 
   function renderCustom(rules) {
@@ -334,7 +364,8 @@
 
   // The timers, for any format: Casual's are its own, as its level and size are; a format's are a change to it.
   const TIMER_FIELDS = [['online-turn-time', 'turnTime', F.TURN_TIMES, value => `${value} seconds`],
-    ['online-battle-time', 'battleTime', F.BATTLE_TIMES, value => `${value} minutes`]];
+    ['online-battle-time', 'battleTime', F.BATTLE_TIMES, value => `${value} minutes`],
+    ['online-choose-time', 'pickTime', F.PICK_TIMES, value => `${value} seconds`]];
   function renderTimers(rules) {
     for (const [id, key, values, text] of TIMER_FIELDS) {
       const select = $(id);
@@ -344,6 +375,13 @@
       select.value = String(rules[key]);
       select.disabled = !state.timersSupported;
       select.closest('.online-field').title = state.timersSupported ? '' : 'Update the game from the Play page for turn and battle timers.';
+      // the time to choose: only with team preview (each player then has that long to pick, or the first of their party go)
+      if (key === 'pickTime') {
+        select.closest('.online-field').hidden = !rules.preview;
+        select.closest('.online-field').title = state.pickTimeSupported ? 'How long each player has to choose their Pokémon with team preview. Off: no limit.'
+          : 'Update the game from the Play page to change the time to choose (it is 90 seconds).';
+        select.disabled = !state.pickTimeSupported;
+      }
     }
   }
   function changeTimer(key, value) {
@@ -574,6 +612,8 @@
     $('online-pick-go').disabled = Boolean(preview.picked) || picking.length !== preview.size;
     $('online-pick-clear').disabled = Boolean(preview.picked) || !picking.length;
     const tick = () => {
+      // (a room with no time limit to choose has no deadline)
+      if (!preview.deadline) { $('online-pick-time').textContent = ''; return; }
       const left = Math.max(0, Math.ceil((preview.deadline - Date.now()) / 1000));
       $('online-pick-time').textContent = preview.picked ? '' : `${left} s`;
       // out of time: the picks so far, then the party's first
@@ -608,6 +648,7 @@
     }
     const result = replay.result;
     if (!result) return 'Saved partway';
+    if (result.reason === 'over' && result.winner === undefined) return '';
     if (result.reason === 'over') return result.winner === null ? 'A draw' : `${replay.players[result.winner]} won`;
     if (result.reason === 'left') return 'A player left';
     return 'Saved partway';
@@ -615,6 +656,7 @@
   // the game this one is: a replay plays in the game that saved it, or in either for a room for both games
   function replayProblem(replay) {
     if (!state.replaysSupported) return 'Update the game from the Play page to watch replays.';
+    if (!replayList.privacy && !replayList.options?.spoilers) return 'Update the game to hide turn numbers or turn on Show results and turn counts.';
     if (!replay.cross && replay.game !== replayList.game) return `Saved in ${replay.game === 'xd' ? 'Pokémon XD' : 'Pokémon Colosseum'}: choose it on the Play page to watch.`;
     return null;
   }
@@ -656,6 +698,16 @@
     $('replays-empty').textContent = list.length ? `The last ${replayList.keep} are kept. Star one to keep it for good. To share one, send its file.`
       : `Each online battle you play or watch is saved here, the last ${replayList.keep} of them. Star one to keep it for good. To share a replay, send its file: Show folder finds it, and Open replay adds one someone sent you. You can drop a replay file on this page too.`;
     $('replays-empty').hidden = false;
+    const options = replayList.options || {};
+    if (state.replaysSupported && !replayList.privacy && !options.spoilers)
+      $('replays-empty').textContent += ' Update the game to hide turn numbers or turn on Show results and turn counts to watch with them visible.';
+    $('replays-step').checked = Boolean(options.step && replayList.steps);
+    $('replays-step').disabled = !replayList.steps;
+    const stepRow = $('replays-step').closest('label');
+    stepRow.dataset.title ??= stepRow.title;
+    stepRow.title = replayList.steps ? stepRow.dataset.title : 'Update the game from the Play page to play replays turn by turn.';
+    $('replays-spoilers').checked = Boolean(options.spoilers);
+    $('replays-spoilers').disabled = !replayList.privacy && state.battle?.role === 'replay';
     $('replays-list').replaceChildren(...list.map(replay => {
       const row = Object.assign(document.createElement('div'), { className: 'online-room replay-row' });
       if (replay.error) {
@@ -668,8 +720,11 @@
       }
       const title = Object.assign(document.createElement('span'), { className: 'replay-title', textContent: vsText(replay.players) });
       const sameBuild = replay.build === (replay.cross ? replayList.crossBuild : replayList.build);
-      const parts = [whenText(replay.savedAt), rulesText(replay.rules), replay.games.length > 1 ? `${replay.games.length} games` : `${replay.turns} turn${replay.turns === 1 ? '' : 's'}`,
-        resultText(replay), replay.role === 'watcher' ? 'watched' : '', replay.cross ? (replay.game === 'xd' ? 'from XD' : 'from Colosseum') : replay.game === 'xd' ? 'Pokémon XD' : ''].filter(Boolean);
+      // without spoilers, nothing that tells how it ended: who won, nor how many turns or games it took
+      const spoilers = replayList.options?.spoilers;
+      const parts = [whenText(replay.savedAt), rulesText(replay.rules), !spoilers ? (replay.bestOf > 1 ? `best of ${replay.bestOf}` : '')
+        : replay.games.length > 1 ? `${replay.games.length} games` : `${replay.turns} turn${replay.turns === 1 ? '' : 's'}`,
+        spoilers ? resultText(replay) : '', replay.role === 'watcher' ? 'watched' : '', replay.cross ? (replay.game === 'xd' ? 'from XD' : 'from Colosseum') : replay.game === 'xd' ? 'Pokémon XD' : ''].filter(Boolean);
       const detail = Object.assign(document.createElement('small'), { textContent: parts.join(' · ') });
       if (!sameBuild) {
         const warn = Object.assign(document.createElement('em'), { className: 'replay-version', textContent: ` · saved with ${replay.version ? `game ${replay.version}` : 'another version of the game'}` });
@@ -723,19 +778,14 @@
 
   function renderReplayBanner(battle) {
     const replay = battle.replay;
-    const game = replay.games.length > 1 ? ` · game ${replay.index + 1} of ${replay.games.length}` : '';
+    const game = replay.spoilers && replay.games.length > 1 ? ` · game ${replay.index + 1} of ${replay.games.length}` : '';
     $('online-banner-title').textContent = `Replay: ${vsText(battle.players)}${game}`;
     $('online-banner-detail').textContent = `${rulesText(battle.rules)}.${replay.restarting ? ' Starting the game again…' : ''}`;
     $('online-leave').textContent = 'Stop replay';
   }
 
-  // The player: where the replay is, with a mark for each turn and each faint, and its controls
-  function renderPlayer() {
-    const replay = state.battle?.role === 'replay' ? state.battle.replay : null;
-    $('replay-player').hidden = !replay;
-    if (!replay) return;
-    const game = replay.games[replay.index], turns = Math.max(1, game.turns);
-    const seeking = replay.seekTo > replay.turn;
+  function renderReplayTimeline(replay, game, seeking) {
+    const turns = Math.max(1, game.turns);
     const shown = replay.ended ? game.turns : replay.turn;
     $('replay-fill').style.width = `${(Math.min(shown, turns) / turns) * 100}%`;
     $('replay-seeking').style.width = `${(Math.min(seeking ? replay.seekTo : shown, turns) / turns) * 100}%`;
@@ -756,10 +806,33 @@
       }
       $('replay-marks').replaceChildren(...marks);
     }
-    $('replay-turn').textContent = replay.restarting ? `Going to turn ${replay.seekTo}…` : seeking ? `Going to turn ${replay.seekTo}…`
+  }
+
+  // The player: where the replay is, with a mark for each turn and each faint, and its controls
+  function renderPlayer() {
+    const replay = state.battle?.role === 'replay' ? state.battle.replay : null;
+    $('replay-player').hidden = !replay;
+    if (!replay) return;
+    const game = replay.games[replay.index];
+    const seeking = replay.seekTo > replay.turn;
+    const spoilers = replay.spoilers;
+    const timeline = $('replay-timeline');
+    timeline.hidden = !spoilers;
+    if (spoilers) renderReplayTimeline(replay, game, seeking);
+    else {
+      $('replay-hover').hidden = true;
+      $('replay-marks').replaceChildren();
+      delete $('replay-marks').dataset.key;
+      for (const key of ['aria-valuemax', 'aria-valuenow', 'aria-valuetext']) timeline.removeAttribute(key);
+    }
+    const paused = replay.paused ? ' · paused' : '';
+    const waiting = !replay.step || replay.waiting === null || replay.waiting === undefined ? null
+      : replay.waiting === 'teams' ? 'The teams' : replay.waiting === 'picks' ? 'Choosing' : spoilers ? `Turn ${replay.waiting} next` : 'Next turn';
+    $('replay-turn').textContent = replay.restarting || seeking ? (spoilers ? `Going to turn ${replay.seekTo}…` : 'Seeking…')
       : replay.ended && replay.next !== null ? `Game ${replay.index + 1} over · game ${replay.next + 1} next`
       : replay.ended ? (game.result?.reason === 'over' || !game.result ? 'The end' : 'Saved up to here')
-      : replay.turn ? `Turn ${replay.turn} of ${game.turns}${replay.paused ? ' · paused' : ''}` : `${game.turns} turns${replay.paused ? ' · paused' : ''}`;
+      : waiting ? `${waiting} · press Next${paused}`
+      : !spoilers ? paused.slice(3) : replay.turn ? `Turn ${replay.turn} of ${game.turns}${paused}` : `${game.turns} turns${paused}`;
     const toggle = $('replay-toggle'), action = replay.paused ? 'Play' : 'Pause';
     if (toggle.dataset.action !== action) {
       toggle.innerHTML = replay.paused ? PLAY_ICON : PAUSE_ICON;
@@ -770,17 +843,22 @@
     toggle.disabled = !replay.running || replay.ended || seeking || replay.restarting;
     $('replay-previous').disabled = replay.restarting;
     $('replay-restart').disabled = replay.restarting;
-    $('replay-next').disabled = replay.restarting || replay.ended || Math.max(replay.turn, replay.seekTo) >= game.turns;
+    // turn by turn, Next lets the game go on from where it waits (pressed early, past its next wait)
+    $('replay-next').disabled = replay.step || !spoilers ? replay.restarting || replay.ended || !replay.running
+      : replay.restarting || replay.ended || Math.max(replay.turn, replay.seekTo) >= game.turns;
+    $('replay-next').title = replay.step ? 'Next: play on from here' : 'Next turn';
     if (document.activeElement !== $('replay-speed')) $('replay-speed').value = String(replay.speed);
-    $('replay-games').hidden = replay.games.length < 2;
-    if (replay.games.length > 1) $('replay-games').replaceChildren(...replay.games.map((each, index) => {
+    // (without spoilers, only the games played so far: how many a set took tells who won it)
+    const games = replay.games;
+    $('replay-games').hidden = games.length < 2;
+    if (games.length > 1) $('replay-games').replaceChildren(...games.map((each, index) => {
       const button = Object.assign(document.createElement('button'), { type: 'button', className: 'subtle', textContent: `Game ${index + 1}` });
       button.setAttribute('aria-pressed', String(index === replay.index));
-      button.title = `${each.turns} turns`;
+      if (spoilers) button.title = `${each.turns} turns`;
       button.addEventListener('click', () => replayControl({ action: 'seek', turn: 0, index }));
       return button;
     }));
-    $('replay-note').textContent = `${replay.sameBuild ? '' : `Saved with another version of the game${replay.version ? ` (${replay.version})` : ''}: if this version plays the battle differently, the replay stops there. `}In the game: Start pauses, left and right go back or on a turn, and up and down change the speed.`;
+    $('replay-note').textContent = `${replay.sameBuild ? '' : `Saved with another version of the game${replay.version ? ` (${replay.version})` : ''}: if this version plays the battle differently, the replay stops there. `}${replay.step ? 'In the game: right plays on (as Next does), left goes back a turn, Start pauses, and up and down change the speed.' : 'In the game: Start pauses, left and right go back or on a turn, and up and down change the speed.'}`;
   }
 
   function replayControl(control) {
@@ -816,6 +894,7 @@
     setup = state.setup;
     renderVersions();
     if (document.activeElement !== $('online-trainer')) $('online-trainer').value = setup.trainer;
+    renderMusic();
     $('online-level').value = String(setup.level);
     $('online-size').value = String(setup.size);
     $('online-rules').value = String(setup.battleRules || 3);
@@ -840,6 +919,7 @@
     renderFormat();
     renderBanner();
     if (state.result) showResult(state.result.message);
+    else if (state.battle?.role === 'replay') showResult('');
     $('online-blocked').textContent = state.ready || '';
     $('online-blocked').hidden = !state.ready;
     const busy = Boolean(state.ready) || Boolean(state.battle);
@@ -873,6 +953,12 @@
   $('online-pick-clear').addEventListener('click', () => { picking = []; renderPick(); });
   $('online-pick-go').addEventListener('click', () => sendPick(picking));
   $('online-trainer').addEventListener('change', event => { setup.trainer = event.target.value; save(); });
+  $('online-music').addEventListener('change', event => {
+    const music = { ...(setup.music || {}) }, sound = Number(event.target.value);
+    if (sound > 0) music[state.gameId] = sound; else delete music[state.gameId];
+    setup.music = music;
+    save();
+  });
   $('online-create').addEventListener('click', createRoom);
 
   // Play the story together (src/together.js, src/coop-relay.js): hosting this player's save (a co-op code to send) or
@@ -1018,7 +1104,11 @@
   $('replays-folder').addEventListener('click', () => window.colo.replaysShow(null));
   $('replay-toggle').addEventListener('click', () => replayControl({ action: 'pause', value: !replayNow()?.paused }));
   $('replay-previous').addEventListener('click', () => stepTurn(-1));
-  $('replay-next').addEventListener('click', () => stepTurn(1));
+  $('replay-next').addEventListener('click', () => { if (replayNow()?.step) replayControl({ action: 'next' }); else stepTurn(1); });
+  // the Replays tab's switches: turn by turn, and results shown (for the list, the player and the game's bar)
+  const setReplayOptions = value => window.colo.replaysOptions(value).then(next => { replayList = next; renderReplays(); }).catch(error => showResult(message(error)));
+  $('replays-step').addEventListener('change', event => setReplayOptions({ step: event.target.checked }));
+  $('replays-spoilers').addEventListener('change', event => setReplayOptions({ spoilers: event.target.checked }));
   $('replay-restart').addEventListener('click', () => replayControl({ action: 'seek', turn: 0 }));
   $('replay-speed').addEventListener('change', event => replayControl({ action: 'speed', value: Number(event.target.value) }));
   $('replay-timeline').addEventListener('click', event => { if (replayNow()) replayControl({ action: 'seek', turn: timelineTurn(event) }); });

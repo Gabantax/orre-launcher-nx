@@ -83,6 +83,42 @@ const dex = {
   gender: id => ({ 376: 255, 135: 31, 29: 254 }[id] ?? 127)
 };
 
+test('Hidden Power offers every parity pattern with max stats, low Attack, low Speed or both', () => {
+  for (const fixed of [false, true]) {
+    const seen = new Set();
+    for (const type of T.HIDDEN_POWER_TYPES) {
+      const groups = T.hiddenPowerSpreads(type, fixed);
+      assert.deepEqual(groups.map(group => group.label), ['Max all', 'Min Attack', 'Min Speed', 'Min Attack and Speed']);
+      assert.deepEqual(groups[0].spreads[0], T.hiddenPowerIvs(type));
+      for (const [index, { spreads }] of groups.entries()) {
+        assert.equal(spreads.length, groups[0].spreads.length);
+        for (const ivs of spreads) {
+          assert.deepEqual(T.hiddenPower(ivs, fixed), { type, power: fixed ? 60 : 70 });
+          const low = fixed ? 0 : 2;
+          const [attack, speed] = [[30, 30], [low, 30], [30, low], [low, low]][index];
+          assert.deepEqual(ivs.map(iv => iv & ~1), [30, attack, 30, 30, 30, speed]);
+          seen.add(ivs.join('/'));
+        }
+      }
+    }
+    assert.equal(seen.size, 64 * 4);
+  }
+});
+
+test('Hidden Power Ice can keep Speed or Attack and custom spreads survive Showdown text', () => {
+  const [max] = T.hiddenPowerSpreads('Ice');
+  assert.ok(max.spreads.some(ivs => ivs.join('/') === '31/30/30/31/31/31'));
+  assert.ok(max.spreads.some(ivs => ivs.join('/') === '31/31/31/31/31/30'));
+  for (const ivs of [[31, 2, 30, 31, 31, 3], [31, 0, 30, 31, 31, 1], [29, 10, 16, 25, 27, 11]]) {
+    const set = { ...T.defaultSet(135), moves: [T.HIDDEN_POWER], ivs };
+    const text = T.formatShowdown([set], dex, 50);
+    assert.match(text, /Hidden Power \[Ice\]/);
+    const result = T.parseShowdown(text, dex);
+    assert.deepEqual(result.problems, []);
+    assert.deepEqual(result.sets[0].ivs, ivs);
+  }
+});
+
 test('Showdown\'s text comes in, with its names for this game\'s moves and items', () => {
   const text = `=== [gen3] Team ===
 

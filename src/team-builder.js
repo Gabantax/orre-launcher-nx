@@ -28,7 +28,10 @@
   // The party open in the editor, the slot shown, and what the editor's showing: a set or the Pokédex.
   let editing = null, current = 0, view = 'set', replacing = null, level = 50, onDone = null, dragFrom = null, moveFrom = null;
   // The battle rules the Online page has chosen: a later generation's make a move physical or special by itself.
-  let battleRules = 3;
+  let battleRules = 3, gen6Moves = false;
+  // A later party requires at least its own rules, even if the current room is older.
+  const fixedPower = () => gen6Moves || (generation >= 6 && battleRules < generation);
+  const hiddenPower = set => T.hiddenPower(set.ivs, fixedPower());
   // The open party's generation, and what it's offered: { species (to pick from), moves, moveById, info(id) }.
   let generation = 3;
   const later = () => generation >= 4 ? data?.generations?.[generation] : null;
@@ -330,7 +333,7 @@
       wrap.classList.toggle('filled', Boolean(move));
       wrap.classList.toggle('odd', Boolean(move) && !learned.has(move.id));
       if (!move) { facts.replaceChildren(); return; }
-      const hidden = move.id === T.HIDDEN_POWER ? T.hiddenPower(set.ivs) : null;
+      const hidden = move.id === T.HIDDEN_POWER ? hiddenPower(set) : null;
       const category = categoryOf(move, hidden);
       facts.replaceChildren(typeChip(hidden?.type || move.type), el('span', { className: `tb-category ${category.toLowerCase()}`, textContent: category }),
         el('span', { textContent: `${hidden ? hidden.power : move.power > 1 ? move.power : '—'} pow` }),
@@ -445,7 +448,10 @@
       };
       range.addEventListener('input', () => setEv(range.value));
       ev.addEventListener('change', () => setEv(ev.value));
-      iv.addEventListener('change', () => { set.ivs[i] = Math.max(0, Math.min(T.IV_MAX, Math.round(Number(iv.value)) || 0)); iv.value = set.ivs[i]; refresh(); });
+      iv.addEventListener('change', () => {
+        set.ivs[i] = Math.max(0, Math.min(T.IV_MAX, Math.round(Number(iv.value)) || 0));
+        updateIvs(set.ivs);
+      });
       const bar = el('i', { className: 'tb-bar' });
       bar.style.setProperty('--stat', `${Math.min(100, base / 2.55)}%`);
       bar.style.setProperty('--hue', String(Math.min(150, base * 0.9)));
@@ -457,21 +463,41 @@
 
     const remaining = el('output', { className: 'tb-remaining' });
     const hidden = el('select', { className: 'tb-hidden-power' });
-    hidden.append(el('option', { value: '', textContent: 'Set IVs for Hidden Power…' }));
-    for (const type of T.HIDDEN_POWER_TYPES) hidden.append(el('option', { value: type, textContent: `Hidden Power ${type}` }));
-    hidden.addEventListener('change', () => {
-      const ivs = T.hiddenPowerIvs(hidden.value);
-      hidden.value = '';
-      if (!ivs) return;
+    const spread = el('select', { className: 'tb-iv-spread' });
+    for (const type of T.HIDDEN_POWER_TYPES) hidden.append(el('option', { value: type, textContent: type }));
+
+    // Looking through types never overwrites hand-entered or imported IVs.
+    function showSpreads() {
+      const current = set.ivs.join('/');
+      spread.replaceChildren();
+      for (const { label, spreads } of T.hiddenPowerSpreads(hidden.value, fixedPower())) {
+        const group = el('optgroup', { label });
+        for (const ivs of spreads) group.append(el('option', { textContent: ivs.join('/') }));
+        spread.append(group);
+      }
+      spread.value = current;
+      if (spread.selectedIndex < 0) {
+        const same = hidden.value === hiddenPower(set).type;
+        spread.prepend(el('option', { value: '', disabled: true, selected: true,
+          textContent: same ? `Custom · ${current}` : 'Choose a spread to apply' }));
+      }
+    }
+    function updateIvs(ivs) {
       set.ivs = ivs;
       rows.forEach((row, i) => { row.iv.value = ivs[i]; });
+      hidden.value = hiddenPower(set).type;
+      showSpreads();
       refresh();
       for (const each of $('tb-set').querySelectorAll('.tb-move')) each.refresh?.();
-    });
+    }
+    hidden.value = hiddenPower(set).type;
+    showSpreads();
+    hidden.addEventListener('change', showSpreads);
+    spread.addEventListener('change', () => { if (spread.value) updateIvs(spread.value.split('/').map(Number)); });
     const reset = el('button', { type: 'button', className: 'text-button', textContent: 'Clear EVs' });
     reset.addEventListener('click', () => { set.evs = [0, 0, 0, 0, 0, 0]; rows.forEach(row => { row.ev.value = row.range.value = 0; }); refresh(); });
     const maxIvs = el('button', { type: 'button', className: 'text-button', textContent: 'All IVs 31' });
-    maxIvs.addEventListener('click', () => { set.ivs = [31, 31, 31, 31, 31, 31]; rows.forEach(row => { row.iv.value = 31; }); refresh(); for (const each of $('tb-set').querySelectorAll('.tb-move')) each.refresh?.(); });
+    maxIvs.addEventListener('click', () => updateIvs(T.STATS.map(() => T.IV_MAX)));
 
     statsPanel.rows = rows;
     statsPanel.remaining = remaining;
@@ -481,7 +507,8 @@
       el('div', { className: 'tb-stat-row tb-stat-labels' }, el('span'), el('span', { textContent: 'Base' }), el('span', { textContent: 'EVs' }), el('span', { textContent: 'IVs' }), el('span', { className: 'tb-level-label', textContent: `Lv ${level}` })),
       ...rows.map(row => row.row),
       el('div', { className: 'tb-stats-foot' }, remaining, el('span', { className: 'nav-spacer' }), reset, maxIvs),
-      hidden);
+      el('div', { className: 'tb-row tb-power-picker' }, field('Hidden Power', hidden),
+        field(`IV spread · ${T.STATS.join(' / ')}`, spread)));
   }
 
   // What follows from the set: its stats, EVs left, and notes on its moves.
@@ -502,10 +529,11 @@
     panel.remaining.classList.toggle('done', left < 4);
     const note = $('tb-set').querySelector('.tb-moves-note');
     if (note) {
+      const power = hiddenPower(set);
       const odd = unlearnable(set).map(id => moveById.get(id)?.name).filter(Boolean);
       note.textContent = !set.moves.length ? `With no moves chosen, ${displayName(set)} battles with the moves it learns by the room's level.`
         : odd.length ? `${speciesName(set.species)} can't learn ${odd.join(' or ')} in any Gen ${generation} game${generation >= 4 ? ', nor bring it from one of Gen 3' : ''}. It still battles with ${odd.length === 1 ? 'it' : 'them'}.`
-        : set.moves.includes(T.HIDDEN_POWER) ? `Hidden Power is ${T.hiddenPower(set.ivs).type}, ${T.hiddenPower(set.ivs).power} power, from its IVs.` : '';
+        : set.moves.includes(T.HIDDEN_POWER) ? `Hidden Power is ${power.type}, ${power.power} power, from its IVs.` : '';
       note.classList.toggle('warn', odd.length > 0);
     }
   }
@@ -614,7 +642,7 @@
 
   function openMoves(input, set, slot, show, text) {
     const query = key(text);
-    const learned = learnset(set.species), hidden = T.hiddenPower(set.ivs);
+    const learned = learnset(set.species), hidden = hiddenPower(set);
     const matches = move => !query || key(move.name).includes(query) || key(move.type) === query || key(categoryOf(move, move.id === T.HIDDEN_POWER ? hidden : null)) === query;
     const taken = new Set(set.moves.filter((_, i) => i !== slot));
     const own = [...learned].map(([id, how]) => [moveById.get(id), how]).filter(([move]) => move && matches(move) && !taken.has(move.id));
@@ -694,8 +722,10 @@
 
   // party: { id, name, generation, members, sets } or null for a new one, of `generation`. done(party) is called once it
   // closes with Pokémon in it.
-  async function open(party, { name, level: roomLevel = 50, battleRules: rules = 3, generation: wanted = 3, done, remove, from = null }) {
+  async function open(party, { name, level: roomLevel = 50, battleRules: rules = 3, gen6Moves: moves = rules >= 6,
+    generation: wanted = 3, done, remove, from = null }) {
     battleRules = Number(rules) || 3;
+    gen6Moves = moves;
     useGeneration(party?.generation || wanted);
     $('party-generation').value = String(generation);
     const sets = from || (party ? party.sets.map(set => JSON.parse(JSON.stringify(set))) : []);

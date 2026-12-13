@@ -263,6 +263,7 @@ class Session extends EventEmitter {
     this.rules = { ...rules, stage: Number.isInteger(rules.stage) ? rules.stage : Math.floor(Math.random() * STAGES) };
     await this.connect(`${socketUrl(this.url)}/v1/rooms/new`);
     this.ws.send(JSON.stringify({ type: 'hello', name, build, version, launcher, protocol: PROTOCOL,
+      ...(this.features.pickTime ? { pickTimer: true } : {}),
       rules: this.rules, bestOf: bestOf || 1, party, ...(members ? { members } : {}), ...(members && variants ? { variants } : {}), ...(look ? { look } : {}), public: listed !== false,
       ...(this.features.picks ? { gamePicks: true } : {}) }));
     return this.answer('room', () => this.code);
@@ -273,7 +274,8 @@ class Session extends EventEmitter {
     this.role = 'joiner';
     this.code = code;
     await this.connect(`${socketUrl(this.url)}/v1/rooms/${code}/join`);
-    this.ws.send(JSON.stringify({ type: 'hello', name, build, version, launcher, protocol: PROTOCOL, party, ...(members ? { members } : {}), ...(members && variants ? { variants } : {}), ...(look ? { look } : {}) }));
+    this.ws.send(JSON.stringify({ type: 'hello', name, build, version, launcher, protocol: PROTOCOL,
+      ...(this.features.pickTime ? { pickTimer: true } : {}), party, ...(members ? { members } : {}), ...(members && variants ? { variants } : {}), ...(look ? { look } : {}) }));
     return this.answer(['start', 'preview'], message => message);
   }
 

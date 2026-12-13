@@ -4,6 +4,7 @@
   "description": "Makes src/generations/ (a later generation's Pokémon, moves and rules, checked against Pokémon Battle Revolution's) and src/gen3-learnsets.js, from Pokémon Showdown's data (@pkmn/dex, MIT)",
   "license": "MIT",
   "dependencies": {
-    "@pkmn/dex": "0.10.15"
+    "@pkmn/dex": "0.10.15",
+    "@pkmn/sim": "0.10.15"
   }
 }

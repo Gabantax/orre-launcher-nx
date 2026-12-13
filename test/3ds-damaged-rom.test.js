@@ -69,7 +69,7 @@ print(made, lines[0])
 n, made, lines, damaged = make_pack.make_or_say(600)
 print(made, lines[0], damaged)
 print(make_pack.failure_summary([558], {558: [(0x68069000, 0x680ef000)]}))
-print(make_pack.failure_summary([558, 600], {558: [(0x68069000, 0x680ef000)], 600: []}).endswith('The rest failed for another reason: please report it.'))
+print(make_pack.failure_summary([558, 600], {558: [(0x68069000, 0x680ef000)], 600: []}))
 print(make_pack.failure_summary([600], {}))
 make_pack.make_one = lambda n: ['#557 Dwebble: base Wurmple']
 make_pack.here['rom'] = Rom({(557, 0): [(0x68000000, 0x6806a000)]})
@@ -79,9 +79,31 @@ print(make_pack.make_or_say(557)[2][-1])
   // a converter error that isn't the ROM's names where in these scripts it came from
   assert.match(out[1], /^False #600: couldn't be made: ValueError: not enough values to unpack \(expected 2, got 1\) \(rom3ds\.py line \d+\) \[\]$/);
   assert.equal(out[2], "1 Pokémon couldn't be made (#558): your 3DS ROM file is damaged where their models are, from 1.75 GB to 1.75 GB into " +
-    "the file. Its data there doesn't match the checksums the ROM itself holds, as when a ROM wasn't decrypted or copied completely. " +
-    "Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, and make them again.");
-  assert.equal(out[3], 'True');
+    "the file. Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, and make them again. " +
+    "Its data there doesn't match the checksums the ROM itself holds, as when a ROM wasn't decrypted or copied completely.");
+  assert.equal(out[3], "2 Pokémon couldn't be made (#558, #600): your 3DS ROM file is damaged where 1 of their models are, from 1.75 GB to " +
+    "1.75 GB into the file. Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, and make them " +
+    "again. The rest failed for another reason: please report it. Its data there doesn't match the checksums the ROM itself holds, as " +
+    'when a ROM wasn\'t decrypted or copied completely.');
   assert.equal(out[4], "1 Pokémon couldn't be made (#600); the others were. Please report it.");
   assert.match(out[5], /^ {2}but your 3DS ROM file is damaged where some of it is kept \(bytes 0x68000000 to 0x6806a000\), so it may look wrong/);
+});
+
+// Player report a7ca1a3c: 98 Pokémon from a damaged part of the file. Their numbers listed one by one filled the
+// launcher's message, so the player never read "decrypt your ROM again".
+test('3DS models: a run of many damaged Pokémon lists them as runs, and the launcher shows why and what to do', { skip: !python }, () => {
+  const { failureReason } = require('../src/progress');
+  const out = run(`${PACK}
+numbers = list(range(558, 656))
+print(make_pack.failure_summary(numbers, {n: [(0x68069000 + (n - 558) * 0x100000, 0x68169000 + (n - 558) * 0x100000)] for n in numbers}))
+print(make_pack.numbers_listed([600, 558, 559, 560, 602, 610, 611]))
+print(make_pack.numbers_listed([1, 3, 5, 7, 8, 9, 20]))
+print(make_pack.numbers_listed([700]))
+`).split('\n');
+  assert.equal(out[0], "98 Pokémon couldn't be made (#558 to #655): your 3DS ROM file is damaged where their models are, from 1.75 GB to " +
+    "1.85 GB into the file. Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, and make them " +
+    "again. Its data there doesn't match the checksums the ROM itself holds, as when a ROM wasn't decrypted or copied completely.");
+  assert.deepEqual(out.slice(1), ['#558 to #560, #600, #602, #610 to #611', '#1, #3, #5, and 4 more', '#700']);
+  // what the launcher says, from the run's last line: the whole of it, as it's short enough
+  assert.equal(failureReason([out[0]]), out[0].replace(/\.$/, ''));
 });

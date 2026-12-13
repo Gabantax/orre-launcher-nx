@@ -389,19 +389,36 @@ def damaged_parts(n):
     return rom3ds.merge_ranges(r for form, female in forms for r in rom.pokemon_damaged(n, form, female))
 
 
+def numbers_listed(numbers, most=4):
+    """The Pokémon numbers as runs, a few at most: "#558 to #600, #602, #610 to #655", or "..., and 3 more" (a run of
+    a hundred listed one by one pushed the reason out of the launcher's message, player report a7ca1a3c)."""
+    runs = []
+    for n in sorted(set(numbers)):
+        if runs and n == runs[-1][1] + 1:
+            runs[-1][1] = n
+        else:
+            runs.append([n, n])
+    said = ['#%d' % a if a == b else '#%d to #%d' % (a, b) for a, b in runs]
+    if len(said) > most:
+        rest = sum(b - a + 1 for a, b in runs[most - 1:])
+        said = said[:most - 1] + ['and %d more' % rest]
+    return ', '.join(said)
+
+
 def failure_summary(failed, damage):
-    """What the run ends with when Pokémon couldn't be made: a damaged ROM file says so, and what to do."""
-    listed = ', '.join('#%d' % n for n in failed)
+    """What the run ends with when Pokémon couldn't be made: a damaged ROM file says so, and what to do, first (the
+    launcher shows the start of this line; each Pokémon's own line is above it in the activity log)."""
+    listed = numbers_listed(failed)
     ranges = [r for n in failed for r in damage.get(n, [])]
     if not ranges:
         return '%d Pokémon couldn\'t be made (%s); the others were. Please report it.' % (len(failed), listed)
     hurt = [n for n in failed if damage.get(n)]
     where = 'from %s to %s into the file' % (gigabytes(min(r[0] for r in ranges)), gigabytes(max(r[1] for r in ranges)))
-    told = ('%d Pokémon couldn\'t be made (%s): your 3DS ROM file is damaged where %s models are, %s. Its data there '
-            'doesn\'t match the checksums the ROM itself holds, as when a ROM wasn\'t decrypted or copied completely. '
-            'Decrypt your cartridge\'s ROM again, choose the new file under Settings → Later generations, and make them again.'
-            % (len(failed), listed, 'their' if len(hurt) == len(failed) else '%d of their' % len(hurt), where))
-    return told if len(hurt) == len(failed) else told + ' The rest failed for another reason: please report it.'
+    rest = '' if len(hurt) == len(failed) else ' The rest failed for another reason: please report it.'
+    return ('%d Pokémon couldn\'t be made (%s): your 3DS ROM file is damaged where %s models are, %s. Decrypt your '
+            'cartridge\'s ROM again, choose the new file under Settings → Later generations, and make them again.%s '
+            'Its data there doesn\'t match the checksums the ROM itself holds, as when a ROM wasn\'t decrypted or '
+            'copied completely.' % (len(failed), listed, 'their' if not rest else '%d of their' % len(hurt), where, rest))
 
 
 def make_or_say(n):

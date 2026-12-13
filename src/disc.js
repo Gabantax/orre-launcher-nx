@@ -67,8 +67,13 @@ class Disc {
 
   // main.dol, the game's program: the header and every section after it, as a disc extractor writes it.
   dol() {
+    const { offset, size } = this.dolExtent();
+    return this.read(offset, size);
+  }
+  // Where main.dol is on the disc: { offset, size }.
+  dolExtent() {
     const offset = this.read(0, 0x440).readUInt32BE(0x420);
-    return this.read(offset, dolSize(this.read(offset, 0x100)));
+    return { offset, size: dolSize(this.read(offset, 0x100)) };
   }
 
   // How long the image file must be to hold the disc up to `end`. A CISO

@@ -105,6 +105,27 @@ test('failed tasks report the line that explains them', () => {
   assert.equal(failureReason([]), '');
 });
 
+test('a long reason keeps its explanation: a long list goes, then sentences from the end, then words', () => {
+  // Stable 0.7.1's 3DS run (player report a7ca1a3c): 98 numbers, then why, cut off at the numbers
+  const numbers = Array.from({ length: 98 }, (_, i) => `#${558 + i}`).join(', ');
+  assert.equal(failureReason([`98 Pokémon couldn't be made (${numbers}): your 3DS ROM file is damaged where their models are, ` +
+    "from 1.75 GB to 1.88 GB into the file. Its data there doesn't match the checksums the ROM itself holds, as when a ROM wasn't " +
+    "decrypted or copied completely. Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, " +
+    'and make them again.']),
+  "98 Pokémon couldn't be made (#558, …): your 3DS ROM file is damaged where their models are, from 1.75 GB to 1.88 GB into the " +
+    "file. Its data there doesn't match the checksums the ROM itself holds, as when a ROM wasn't decrypted or copied completely. " +
+    "Decrypt your cartridge's ROM again, choose the new file under Settings → Later generations, and make them again");
+  // whole sentences, where they fit
+  const sentence = 'The converter stopped because a file it needed was missing from the folder it was given. ';
+  assert.equal(failureReason([sentence.repeat(6)]), sentence.repeat(4).trim().replace(/\.$/, ''));
+  // one long sentence: whole words, and a mark that there's more
+  const words = `error: ${'word '.repeat(100)}`;
+  const reason = failureReason([words]);
+  assert.ok(reason.length <= 402 && reason.endsWith('word …'), reason);
+  // a short reason, and a short list in brackets, stay as they are
+  assert.equal(failureReason(['missing files (a, b, c)']), 'missing files (a, b, c)');
+});
+
 test('a crash is reported as a crash, not as the last warning the game printed', () => {
   // Windows: MSYS bash's report of a native crash, or the exception status itself.
   assert.equal(crashReason(2816, null, 'win32'), 'crashed with a memory access error');

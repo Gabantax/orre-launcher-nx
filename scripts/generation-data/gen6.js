@@ -24,6 +24,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Dex } = require('@pkmn/dex');
+const { inheritsBase } = require('./form-learnsets');
 
 const OUT = path.join(__dirname, '..', '..', 'src', 'generations');
 const POKEAPI = process.argv[2] || path.join(__dirname, '..', '..', '..', 'ref', 'pokeapi');
@@ -242,7 +243,7 @@ async function main() {
 
   // The forms with stats, types or abilities of their own, each a Pokémon of its own (the game's 748 on): numbered 10000
   // past their row in the game (10748 on), so no form's number is a National Pokédex number (src/generations.js FIRST_FORM): its form's data from Showdown, the rest (catch rate, experience, growth) its base's, its learnset its
-  // own and its base's, its in-game name its base's. A form changes as the player has the launcher change it (the
+  // own and any inherited moves, its in-game name its base's. A form changes as the player has the launcher change it (the
   // Pokémon page's Change form, for the Reveal Glass, DNA Splicers, Gracidea, Prison Bottle and Rotom's appliances);
   // Meowstic-F is a female Espurr's evolution. Battle forms (Aegislash, Darmanitan, Meloetta) stay the engine's.
   const FORMS = [['Deoxys-Attack', 'attack-forme'], ['Deoxys-Defense', 'defense-forme'], ['Deoxys-Speed', 'speed-forme'],
@@ -260,7 +261,7 @@ async function main() {
     if (!s.exists || !base) throw new Error(`no form ${formName}`);
     // (an Alola form learns what it learned in Sun, Moon, Ultra Sun and Ultra Moon, the moves the game has, and none
     // of its base's: Alolan Vulpix has no Fire moves)
-    const own = await learnsetOf(s, alola ? '7' : '6'), baseOwn = alola ? { levelUp: [] } : learnsets[s.num];
+    const own = await learnsetOf(s, alola ? '7' : '6'), baseOwn = !alola && inheritsBase(s, 6) ? learnsets[s.num] : { levelUp: [] };
     const merged = kind => [...new Set([...(baseOwn[kind] || []), ...(own.kinds[kind] || [])])].sort((a, b) => a - b);
     const levelMap = new Map(baseOwn.levelUp.map(([level, move]) => [move, level]));
     for (const [level, move] of own.levelUp) levelMap.set(move, Math.min(levelMap.get(move) ?? 100, level));

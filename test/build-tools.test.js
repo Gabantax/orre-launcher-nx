@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const tar = require('tar');
 const tools = require('../src/build-tools');
@@ -407,6 +408,8 @@ exit 1
   assert.match(await failure('Filename too long'), /Windows can't create a path of 260 characters or more, and C:\\Users\\me\\Downloads\\Colosseum-Launcher-Portable\\build-tools is too deep for the build tools: move the launcher to a short folder such as C:\\Games/);
   assert.match(await failure('No space left on device'), /The drive holding C:\\Users\\me\\Downloads\\Colosseum-Launcher-Portable\\build-tools is full/);
   assert.match(await failure('There is not enough space on the disk.'), /The drive holding C:\\Users\\me\\Downloads\\Colosseum-Launcher-Portable\\build-tools is full/);
+  // bsdtar's "Write failed" may be a full drive (hintedError checks) or antivirus.
+  assert.match(await failure('Write failed'), /The drive holding C:\\Users\\me\\Downloads\\Colosseum-Launcher-Portable\\build-tools may be full, or antivirus blocked writing them/);
 });
 
 test('Windows retries a rename that antivirus blocks for a moment', async () => {
@@ -663,6 +666,7 @@ test('a step that runs out of disk space says which drive is full instead of bla
     'Settings, Manage game, Free up space removes old game versions the launcher no longer uses.');
   assert.doesNotMatch(hint.message, /antivirus/i);
   assert.equal(hint.buildHint, 'disk-full');
+  assert.equal(hint.noReport, true);   // the player frees up space: no Send logs
   assert.match(tools.outOfSpaceError(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }), { dataFolder, platform: 'win32' }).message, /\(ENOSPC\)\./);
   // A game folder on another drive is named too.
   assert.match(tools.outOfSpaceError(node, { dataFolder, gameFolder: 'D:\\Games\\sms-pc-port', platform: 'win32' }).message,
@@ -685,6 +689,78 @@ test('a step that runs out of disk space says which drive is full instead of bla
   assert.equal(tools.outOfSpaceError(new Error('fatal: early EOF'), { dataFolder, platform: 'win32' }), null);
   assert.equal(tools.outOfSpaceError(hint, { dataFolder, platform: 'win32' }), null);
   assert.equal(tools.hintedError(new Error('Access is denied.'), { dataFolder, platform: 'win32' }), null);
+});
+
+test('tar writes that failed on a drive short of space say the drive is full, not antivirus', () => {
+  const dataFolder = 'C:\\Users\\me\\AppData\\Roaming\\colosseum-launcher';
+  // Report a620df08: Windows' tar on a full C: drive says only "Write failed", 55,620 times.
+  const unpack = new Error('Unpacking the build tools failed (tar exit code 1). 55,620 files failed, the first: ' +
+    'x msys64/usr/bin/testpkg.exe: Write failed | x msys64/usr/bin/tic.exe: Write failed | x msys64/usr/bin/time.exe: ' +
+    'Write failed. Antivirus scanning or a long folder path can cause this: try again, or allow ' +
+    `${dataFolder}\\build-tools in your antivirus, or move the launcher to a short folder such as C:\\Games.`);
+  const asked = [];
+  const nearlyFull = folder => { asked.push(folder); return 120 * 1024 ** 2; };
+  const hint = tools.hintedError(unpack, { dataFolder, platform: 'win32', free: nearlyFull });
+  assert.equal(hint.buildHint, 'disk-full');
+  assert.equal(hint.message, `Your C: drive (the launcher's data folder, ${dataFolder}) is full (only 120 MB free). ` +
+    'Free up space on it, then try again: the build tools take a few GB, and HD textures need about 4 GB more. ' +
+    'Settings, Manage game, Free up space removes old game versions the launcher no longer uses.');
+  assert.deepEqual(asked, [dataFolder]);
+  assert.equal(tools.outOfSpace(unpack, { folders: [dataFolder], free: nearlyFull }), true);
+  // With room on the drive, or when its free space can't be read, the error is left as it is.
+  const roomy = () => 50 * 1024 ** 3;
+  assert.equal(tools.hintedError(unpack, { dataFolder, platform: 'win32', free: roomy }), null);
+  assert.equal(tools.hintedError(unpack, { dataFolder, platform: 'win32', free: () => null }), null);
+  assert.equal(tools.outOfSpace(unpack, { folders: [dataFolder], free: roomy }), false);
+  assert.equal(tools.outOfSpace(unpack), false);
+  // The game folder's drive counts too, and the shortfall is measured against what the build tools need.
+  const game = 'D:\\Games\\sms-pc-port';
+  const onD = folder => folder === game ? 3 * 1024 ** 3 : 80 * 1024 ** 3;
+  assert.match(tools.hintedError(unpack, { dataFolder, gameFolder: game, platform: 'win32', free: onD, needed: 4 * 1024 ** 3 }).message,
+    /or your D: drive \(the game folder, D:\\Games\\sms-pc-port\) is full \(only 3\.0 GB free\)/);
+  assert.equal(tools.hintedError(unpack, { dataFolder, gameFolder: game, platform: 'win32', free: onD, needed: 2 * 1024 ** 3 }), null);
+  // Another step's write error, as Git says it, on a drive short of space.
+  const git = Object.assign(new Error('Download port source exited with code 128.'), { output: ['fatal: write error: Invalid argument'] });
+  assert.equal(tools.hintedError(git, { dataFolder, platform: 'win32', free: nearlyFull }).buildHint, 'disk-full');
+  // A failed unpack counts whatever tar said; other failures need a failed write.
+  const invalid = Object.assign(new Error("x msys64/a.exe: Can't create 'a.exe': Invalid argument"), { unpackFailed: true });
+  assert.equal(tools.hintedError(invalid, { dataFolder, platform: 'win32', free: nearlyFull }).buildHint, 'disk-full');
+  assert.equal(tools.hintedError(new Error("x msys64/a.exe: Can't create 'a.exe': Invalid argument"),
+    { dataFolder, platform: 'win32', free: nearlyFull }), null);
+  assert.equal(tools.hintedError(new Error('Access is denied.'), { dataFolder, platform: 'win32', free: nearlyFull }), null);
+});
+
+test('free space is read from the nearest folder that exists, and is unknown when it cannot be read', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-free-space-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const read = [];
+  const statfs = folder => { read.push(folder); return { bavail: 3, bsize: 4096 }; };
+  assert.equal(tools.freeSpace(path.join(dir, 'not', 'made', 'yet'), { statfs }), 3 * 4096);
+  assert.deepEqual(read, [path.resolve(dir)]);
+  assert.equal(tools.freeSpace(dir, { statfs: () => { throw new Error('ENOSYS'); } }), null);
+  assert.equal(tools.freeSpace(dir, { statfs: null }), null);
+  assert.equal(tools.freeSpace('', { statfs }), null);
+  if (typeof fs.statfsSync === 'function') assert.ok(tools.freeSpace(dir) > 0);
+  // What the build tools take: about eight times the archive, or 4 GiB when its size isn't known.
+  assert.ok(tools.toolsSpaceNeeded('win32') > 3 * 1024 ** 3);
+  assert.equal(tools.toolsSpaceNeeded('freebsd'), 4 * 1024 ** 3);
+});
+
+test('a build tool archive that fails to unpack is marked for the full-drive check', x64Tools, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-unpack-failed-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, 'source');
+  fs.mkdirSync(path.join(source, 'env'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'env', 'payload'), crypto.randomBytes(256 * 1024));
+  const whole = path.join(dir, 'whole.tar.gz'), archive = path.join(dir, 'tools.tar.gz');
+  await tar.c({ gzip: true, file: whole, cwd: source }, ['env']);
+  fs.writeFileSync(archive, fs.readFileSync(whole).subarray(0, 64 * 1024));
+  let failure;
+  await assert.rejects(tools.prepare(dir, { platform: 'linux', forcePrivate: true, archiveFile: archive,
+    source: { name: 'tools.tar.gz', sha256: await tools.hashFile(archive) }, run: async () => {} }), error => (failure = error, true));
+  assert.equal(failure.unpackFailed, true);
+  assert.equal(tools.hintedError(failure, { dataFolder: dir, platform: 'linux', free: () => 0 }).buildHint, 'disk-full');
+  assert.notEqual(tools.hintedError(failure, { dataFolder: dir, platform: 'linux', free: () => 1024 ** 4 })?.buildHint, 'disk-full');
 });
 
 test('a drive without hard links is found by trying one in the staging folder, which is left empty', t => {
@@ -906,4 +982,87 @@ test('system tar is chosen on Windows, macOS, and Linux, with system-appropriate
   await assert.rejects(tools.unpackNative(fake, [], () => {}, { folder: '/opt/orre/build-tools', platform: 'darwin' }),
     error => /The system blocked writing to \/opt\/orre\/build-tools: check that it is writable/.test(error.message) &&
       !/Windows|Antivirus|C:\\Games/.test(error.message));
+});
+
+// Player reports 4ff172cb and a7e50d06 (Dec 13): the end of what Install HD textures printed.
+const IDNA_TRACEBACK = [
+  'Traceback (most recent call last):',
+  '  File "C:\\Users\\x\\AppData\\Local\\Programs\\Colosseum Launcher\\resources\\scripts\\install-textures.py", line 37, in download',
+  '    with urllib.request.urlopen(request, timeout=60) as response:',
+  '  File "C:/Users/x/AppData/Roaming/colosseum-launcher/build-tools/windows-x64-a3a916d192b1/msys64/mingw64/lib/python3.14/socket.py", line 989, in getaddrinfo',
+  '    for res in _socket.getaddrinfo(host, port, family, type, proto, flags):',
+  '               ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^',
+  'LookupError: unknown encoding: idna'];
+
+test('a Python script stopped by its own library missing a part is told from the script\'s own errors', () => {
+  assert.equal(tools.brokenPython({ output: IDNA_TRACEBACK }), 'LookupError: unknown encoding: idna');
+  const fromLibrary = ['Traceback (most recent call last):',
+    '  File "C:/tools/msys64/mingw64/lib/python3.14/encodings/idna.py", line 3, in <module>',
+    "ModuleNotFoundError: No module named 'unicodedata'"];
+  assert.equal(tools.brokenPython({ output: fromLibrary }), "ModuleNotFoundError: No module named 'unicodedata'");
+  assert.equal(tools.brokenPython({ output: ['Traceback (most recent call last):',
+    '  File "C:/launcher/resources/scripts/3ds2pkx/make_models.py", line 9, in <module>',
+    "ModuleNotFoundError: No module named 'gfmodel'"] }), '');
+  assert.equal(tools.brokenPython({ output: ['Traceback (most recent call last):',
+    '  File "C:/launcher/resources/scripts/install-textures.py", line 50, in download',
+    'ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host'] }), '');
+  assert.equal(tools.brokenPython({ message: 'x' }), '');
+
+  const hinted = tools.hintedError({ message: 'Install HD textures exited with code 1: LookupError: unknown encoding: idna.', output: IDNA_TRACEBACK },
+    { dataFolder: 'C:\\Users\\x\\AppData\\Roaming\\colosseum-launcher', platform: 'win32' });
+  assert.equal(hinted.buildHint, 'damaged-python');
+  assert.match(hinted.message, /^The build tools' Python is missing part of its own library \(LookupError: unknown encoding: idna\)\. Antivirus/);
+  assert.match(hinted.message, /Protection history/);
+  assert.match(hinted.message, /colosseum-launcher.build-tools/);
+  assert.equal(tools.hintedError({ message: 'x', output: ['ValueError: bad'] }, { dataFolder: '/data', platform: 'win32' }), null);
+});
+
+test('the damaged-Python error says what to do after a repair, a failed one, and in a player\'s own MSYS2', () => {
+  const said = "ModuleNotFoundError: No module named 'unicodedata'";
+  const folder = 'C:\\data\\build-tools';
+  assert.match(tools.damagedPythonError(said, { repaired: true, folder, platform: 'win32' }).message,
+    /still missing part of its own library \(ModuleNotFoundError: No module named 'unicodedata'\) after the launcher set the build tools up again.+allow C:\\data\\build-tools in it/);
+  assert.match(tools.damagedPythonError(said, { failed: 'build tool download timed out.', folder, platform: 'win32' }).message,
+    /could not set the build tools up again: build tool download timed out\.$/);
+  assert.match(tools.damagedPythonError(said, { own: true }).message, /COLO_MSYS2_ROOT.+pacman -S mingw-w64-x86_64-python/);
+  assert.equal(tools.damagedPythonError(said).buildHint, 'damaged-python');
+});
+
+const python = ['python3', 'python'].find(name => spawnSync(name, ['--version']).status === 0);
+const noPython = { skip: !python && 'needs Python' };
+
+test('a Python without unicodedata fails every download with "unknown encoding: idna", and the check names the module', noPython, async () => {
+  // as the reports' Python did: no network is reached, the host name's encoding fails first
+  const blocked = "import sys\nsys.modules['unicodedata'] = None\n";
+  const run = spawnSync(python, ['-I', '-X', 'utf8', '-c', `${blocked}import urllib.request\nurllib.request.urlopen('http://orre.invalid:9/', timeout=5)\n`],
+    { encoding: 'utf8' });
+  assert.notEqual(run.status, 0);
+  assert.equal(tools.brokenPython({ output: run.stderr.split(/\r?\n/) }), 'LookupError: unknown encoding: idna');
+
+  assert.equal(await tools.toolPythonProblem(python), '');
+  assert.match(await tools.toolPythonProblem(python, process.env, { code: blocked + tools.PYTHON_CHECK }), /^ModuleNotFoundError: .*\bunicodedata\b/);
+  assert.match(await tools.toolPythonProblem(python, process.env, { code: "import sys\nsys.modules['stringprep'] = None\n" + tools.PYTHON_CHECK }),
+    /^ModuleNotFoundError: .*\bstringprep\b/);
+  // one that doesn't start, or fails without a traceback, isn't called damaged: running the script says why
+  assert.equal(await tools.toolPythonProblem(path.join(os.tmpdir(), 'no-such-python-here')), '');
+  assert.equal(await tools.toolPythonProblem(python, process.env, { code: 'raise SystemExit(3)' }), '');
+});
+
+test('setting Windows tools up again names the Python modules that had gone from the disk', x64Tools, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-damaged-python-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const installed = path.join(dir, 'installed'), fresh = path.join(dir, 'fresh');
+  const lib = path.join('msys64', 'mingw64', 'lib', 'python3.14');
+  const files = [[lib, 'stringprep.py'], [path.join(lib, 'encodings'), 'idna.py'], [path.join(lib, 'lib-dynload'), 'unicodedata.cp314-mingw_x86_64_msvcrt_gnu.pyd'],
+    [path.join(lib, 'lib-dynload'), '_ssl.cp314-mingw_x86_64_msvcrt_gnu.pyd'], [path.join(lib, '__pycache__'), 'socket.cpython-314.pyc']];
+  for (const root of [installed, fresh]) for (const [folder, name] of files) {
+    fs.mkdirSync(path.join(root, folder), { recursive: true });
+    fs.writeFileSync(path.join(root, folder, name), `good ${name}`);
+  }
+  assert.deepEqual(await tools.changedPrograms(installed, fresh, 'win32'), []);
+  fs.rmSync(path.join(installed, lib, 'lib-dynload', 'unicodedata.cp314-mingw_x86_64_msvcrt_gnu.pyd'));
+  fs.writeFileSync(path.join(installed, lib, 'encodings', 'idna.py'), '');
+  fs.writeFileSync(path.join(installed, lib, '__pycache__', 'socket.cpython-314.pyc'), 'remade by Python');
+  assert.deepEqual(await tools.changedPrograms(installed, fresh, 'win32'),
+    [path.join(lib, 'encodings', 'idna.py'), path.join(lib, 'lib-dynload', 'unicodedata.cp314-mingw_x86_64_msvcrt_gnu.pyd')]);
 });

@@ -15,9 +15,10 @@
 // A replay file is JSON, small enough to send to someone (a few dozen KB):
 //   { format: 1, kind: 'orre-replay', savedAt, kept, game ('colosseum' | 'xd', the game that recorded it), cross (a room
 //     for both games: either game plays it), build (the room's build: online.buildId), version, launcher, protocol,
-//     role ('host' | 'joiner' | 'watcher'), players: [name, name], rules, bestOf, set: { wins } | null,
+//     role ('host' | 'joiner' | 'watcher'), players: [name, name], rules, bestOf,
 //     games: [{ game, start: { seed, rules, bestOf, gamePicks, players: [{ name, party, members, look }] }, lines: [[side, line]],
-//               result: { reason, winner } | null }] }
+//               result: { reason } | null }] }
+// Older replays can also have a winner, a set score and running scores in each start.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -47,7 +48,6 @@ class Recorder {
   constructor({ game, cross, build, version, launcher, role }) {
     this.meta = { game, cross: Boolean(cross), build: String(build || ''), version: String(version || ''), launcher: String(launcher || ''), role };
     this.games = new Map();   // game number -> { game, start, lines, result }
-    this.set = null;
     this.savedAt = new Date().toISOString();
     this.file = null;
   }
@@ -62,7 +62,7 @@ class Recorder {
   start(msg) {
     const entry = this.entry(msg.game);
     if (entry.start) return;
-    const { type, key, side, ...start } = msg;
+    const { type, key, side, wins, ...start } = msg;
     entry.start = JSON.parse(JSON.stringify(start));
   }
 
@@ -75,10 +75,9 @@ class Recorder {
   end(game, result) {
     const entry = this.games.get(Number.isInteger(game) && game > 0 ? game : 1);
     if (!entry || entry.result || !result) return;
-    entry.result = { reason: String(result.reason || ''), winner: Number.isInteger(result.winner) ? result.winner : null };
+    // Only the stop condition is needed to play through the final turn.
+    entry.result = { reason: String(result.reason || '') };
   }
-
-  finishSet(set) { this.set = { wins: Array.isArray(set?.wins) ? set.wins.map(Number) : [0, 0] }; }
 
   // the replay, or null with nothing worth keeping (no game got as far as a turn)
   replay() {
@@ -86,7 +85,7 @@ class Recorder {
     if (!games.length) return null;
     const first = games[0].start;
     return { format: FORMAT, kind: KIND, savedAt: this.savedAt, kept: false, ...this.meta, protocol: online.PROTOCOL,
-      players: first.players.map(player => player.name), rules: first.rules, bestOf: first.bestOf || 1, set: this.set,
+      players: first.players.map(player => player.name), rules: first.rules, bestOf: first.bestOf || 1,
       games: games.map(({ game, start, lines, result }) => ({ game, start, lines, result })) };
   }
 }
@@ -147,7 +146,7 @@ function parse(text) {
       lines.push([each[0], each[1]]);
     }
     const result = game.result && typeof game.result === 'object'
-      ? { reason: String(game.result.reason || '').slice(0, 20), winner: game.result.winner === 0 || game.result.winner === 1 ? game.result.winner : null } : null;
+      ? { reason: String(game.result.reason || '').slice(0, 20), ...([0, 1, null].includes(game.result.winner) ? { winner: game.result.winner } : {}) } : null;
     games.push({ game: Number.isInteger(game.game) ? game.game : games.length + 1, start, lines, result, turns: turnsOf(lines), faints: faintsOf(lines) });
   }
   const players = games[0].start.players.map(player => player.name);
@@ -260,19 +259,30 @@ function remove(folder, file) {
   fs.unlinkSync(at);
 }
 
+// Strip legacy results from the imported copy only. A later game's starting score
+// gives away earlier games even if the final score itself is missing.
+function omitResults(value) {
+  delete value.set;
+  for (const game of value.games) {
+    delete game.start.wins;
+    if (game.result) delete game.result.winner;
+  }
+  return value;
+}
+
 // A replay from elsewhere (someone sent it), copied into the folder and kept: { file, added } (added false when the
 // folder had that battle already)
 function importFile(folder, source) {
   const replay = read(source);
   fs.mkdirSync(folder, { recursive: true });
   const text = fs.readFileSync(source, 'utf8');
-  const value = JSON.parse(text);
+  const value = omitResults(JSON.parse(text));
   value.kept = true;
   // already here: the same file
   for (const each of list(folder)) {
     if (each.error) continue;
     try {
-      const other = JSON.parse(fs.readFileSync(each.file, 'utf8'));
+      const other = omitResults(JSON.parse(fs.readFileSync(each.file, 'utf8')));
       if (JSON.stringify(other.games) === JSON.stringify(value.games)) {
         if (!other.kept) setKept(folder, each.file, true);
         return { file: each.file, added: false };
@@ -288,11 +298,17 @@ function importFile(folder, source) {
 // --- Playing a replay: a session as src/online.js's, for the launcher's playBattle, with a bridge to the game and no room
 
 // `dress(start)`, when given, makes the players' looks for a game's start, as a room's Session has it: { lines, folders }.
+// `step`: a turn at a time, for someone talking over the battle: the game waits on the screen with both teams, on the
+// choosing screen and before each turn until `next()` (or Right in the game), the battle going on as it is meanwhile.
+// `spoilers`: show turn numbers, totals and the progress bar. Both games say `waiting WHAT` where they wait (host/replay.c).
 const DRESS_WAIT = 20000;
 class ReplaySession extends EventEmitter {
-  constructor(replay, { features = {}, dress = null, setTimeout: later = global.setTimeout } = {}) {
+  constructor(replay, { features = {}, dress = null, step = false, spoilers = true, setTimeout: later = global.setTimeout } = {}) {
     super();
     this.replay = replay;
+    this.step = Boolean(step);
+    this.spoilers = Boolean(spoilers);
+    this.waiting = null;        // a turn at a time: where the game waits ('teams', 'picks', or the turn about to play)
     this.features = features;   // rules, picks, crossplay: as src/online.js's Session has them
     this.dress = dress;
     this.later = later;
@@ -330,9 +346,12 @@ class ReplaySession extends EventEmitter {
     this.seekTo = seek;
     this.ended = false;
     this.running = true;
+    this.waiting = null;
     const game = this.game, start = game.start;
     this.bridge.reset?.();
-    this.bridge.send(`replay ${game.turns}`);
+    // Set this on the first line so no frame can show the total before the next command.
+    this.bridge.send(`replay ${game.turns}${this.spoilers ? '' : ' spoilers=0'}`);
+    if (this.step) this.bridge.send('step 1');
     let line = this.features.rules ? formats.rulesLine(start.rules) : null;
     if (start.gamePicks && this.features.picks && start.rules.preview) line = `${line || 'rules'} pick=1`;
     if (this.features.crossplay) line = `${line || 'rules'} crossplay=1`;
@@ -384,6 +403,7 @@ class ReplaySession extends EventEmitter {
     const number = Number(value);
     if (word === 'turn' && Number.isInteger(number)) {
       this.turn = number;
+      this.waiting = null;
       if (this.seekTo <= number) this.seekTo = 0;
       // a battle saved before its end: the game ends it where its lines do, once it has played the last turn
       if (number >= this.game.turns && !this.finishedGame()) this.bridge?.send('left');
@@ -391,6 +411,7 @@ class ReplaySession extends EventEmitter {
     } else if (word === 'goto' && Number.isInteger(number)) this.seek(number);
     else if (word === 'speed' && Number.isInteger(number)) { this.speed = number; this.emit('progress'); }
     else if (word === 'paused') { this.paused = value === '1'; this.emit('progress'); }
+    else if (word === 'waiting' && value) { this.waiting = Number.isInteger(number) ? number : value; this.emit('progress'); }
     else if (word === 'desync') this.finish({ reason: 'desync', turn: this.turn });
     else if (word === 'end') {
       const winner = Number(value);
@@ -423,6 +444,9 @@ class ReplaySession extends EventEmitter {
   seek(turn, index = this.index) {
     if (this.closing || !this.replay.games[index]) return;
     const target = Math.max(0, Math.min(Math.trunc(turn) || 0, this.replay.games[index].turns));
+    // Keep Next enabled throughout a hidden timeline, including the last turn.
+    // A press past the end should not restart that turn or reveal a later game.
+    if (!this.spoilers && (index > this.index || turn > this.replay.games[index].turns)) return;
     if (index === this.index && this.running && !this.ended && target > this.turn) {
       this.seekTo = target;
       this.paused = false;
@@ -445,6 +469,28 @@ class ReplaySession extends EventEmitter {
     this.emit('progress');
   }
 
+  // a turn at a time, or turns as they come (turned off while the game waits, it goes on)
+  setStep(step) {
+    this.step = Boolean(step);
+    if (!this.step) this.waiting = null;
+    this.bridge?.send(`step ${this.step ? 1 : 0}`);
+    this.emit('progress');
+  }
+
+  setSpoilers(spoilers) {
+    this.spoilers = Boolean(spoilers);
+    this.bridge?.send(`spoilers ${this.spoilers ? 1 : 0}`);
+    this.emit('progress');
+  }
+
+  // a turn at a time: on from where the game waits (pressed before it waits, the next wait is passed)
+  next() {
+    if (!this.step || !this.running || this.ended) return;
+    this.waiting = null;
+    this.bridge?.send('next');
+    this.emit('progress');
+  }
+
   setPaused(paused) {
     this.paused = Boolean(paused) && this.running && !this.ended;
     this.bridge?.send(`pause ${this.paused ? 1 : 0}`);
@@ -453,9 +499,12 @@ class ReplaySession extends EventEmitter {
 
   // What the page shows of where the replay is
   progress() {
-    return { index: this.index, games: this.replay.games.map(game => ({ game: game.game, turns: game.turns, faints: game.faints, result: game.result })),
+    const games = this.spoilers ? this.replay.games.map(game => ({ game: game.game, turns: game.turns, faints: game.faints, result: game.result }))
+      : this.replay.games.slice(0, this.index + 1).map(game => ({ game: game.game }));
+    return { index: this.index, games,
       turn: this.turn, seekTo: this.seekTo, speed: this.speed, paused: this.paused, running: this.running, ended: this.ended,
-      restarting: Boolean(this.pending) && !this.pending.next && this.running, next: this.pending?.next ? this.pending.index : null };
+      step: this.step, spoilers: this.spoilers, waiting: this.waiting,
+      restarting: Boolean(this.pending) && !this.pending.next && this.running, next: this.spoilers && this.pending?.next ? this.pending.index : null };
   }
 
   close() {

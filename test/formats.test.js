@@ -30,17 +30,40 @@ test('Casual takes only its level and size', () => {
   assert.equal(rules.pool, 'any');
 });
 
+test('team preview has 90 seconds to choose unless the host changes it; 0 is no limit, and only preview rooms say it', () => {
+  const hoenn = formats.normalize({ format: 'hoenn' });
+  assert.equal(hoenn.pickTime, 90);
+  assert.deepEqual(formats.describe(hoenn), { name: 'Hoenn Stadium', custom: false, changes: [], summary: 'Hoenn Stadium' });
+  const quick = formats.normalize({ format: 'hoenn', pickTime: 30 });
+  assert.equal(quick.pickTime, 30);
+  assert.match(formats.rulesLine(quick), / picktime=30$/);
+  assert.deepEqual(formats.describe(quick).changes, ['30 seconds to choose']);
+  assert.ok(formats.rulesText(quick).includes('30 seconds to choose'));
+  const open = formats.normalize({ format: 'orre', pickTime: 0 });
+  assert.equal(open.pickTime, 0);
+  assert.match(formats.rulesLine(open), / picktime=0$/);
+  assert.ok(formats.rulesText(open).includes('no time limit to choose'));
+  // out of range: the format's own; a game from before it: the usual 90
+  assert.equal(formats.normalize({ format: 'orre', pickTime: 5 }).pickTime, 90);
+  assert.equal(formats.usualPickTime(open).pickTime, 90);
+  // no preview, no picking: no picktime= for the game and nothing said
+  const ou = formats.normalize({ format: 'gen3ou', pickTime: 30 });
+  assert.ok(!formats.rulesLine(ou).includes('picktime'));
+  assert.ok(!formats.rulesText(ou).some(text => text.includes('choose')));
+  assert.ok(!formats.rulesLine(formats.normalize({ format: 'casual', turnTime: 30 })).includes('picktime'));
+});
+
 test('the three formats as players set them up', () => {
   const orre = formats.normalize({ format: 'orre' });
   assert.equal(orre.battle, 'double');
   assert.equal(orre.size, 4);
   assert.equal(orre.level, 100);
   assert.equal(orre.preview, true);
-  assert.equal(formats.rulesLine(orre), 'rules double=1 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20');
+  assert.equal(formats.rulesLine(orre), 'rules double=1 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 picktime=90');
   const hoenn = formats.normalize({ format: 'hoenn' });
   assert.equal(hoenn.battle, 'single');
   assert.equal(hoenn.size, 3);
-  assert.equal(formats.rulesLine(hoenn), 'rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20');
+  assert.equal(formats.rulesLine(hoenn), 'rules double=0 sleep=1 freeze=1 selfko=1 lastmon=1 hp=0 turn=60 battle=20 picktime=90');
   const ou = formats.normalize({ format: 'gen3ou' });
   assert.equal(ou.size, 6);
   assert.equal(ou.preview, false);
