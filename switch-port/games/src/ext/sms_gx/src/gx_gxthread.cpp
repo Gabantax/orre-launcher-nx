@@ -388,7 +388,9 @@ void start() {
     pipeTakeOver();
     std::atomic<int> ready(0);
     gxt::s_thread = new std::thread(gxt::threadMain, &ready);
-    while (!ready.load(std::memory_order_acquire)) gxt::relax();
+    // a real sleep, not a spin: the new thread moves itself onto this thread's core (port_thread_started), and newer
+    // Atmosphere kernels move it at once, so a spin there (higher priority) starved it: black screen at start (user logs 2026-12-14)
+    while (!ready.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(100));
     gxt::g_running.store(true);
     atexit(gxt::stopAtExit);
     logmsg("GX thread running");

@@ -1,0 +1,86 @@
+# Pokemon XD (Switch, 2026-12-14, a player's console): from Gateon Port on the field lost its textures for good (lighting and shadows still there), with ~1000 'unknown FIFO opcode … in a FIFO's list copy' and FIFO stretches 'left out'. The likely cause: the parser skipped an unknown byte and read on, so a rewritten list's stray bytes ran as CP/XF/BP register writes, which stayed after it (XD sends a register again only when its own copy of it changes). In a whole display list or FIFO stretch (not the pipe) an unknown opcode now leaves out the rest of it, and the display-list cache keeps nothing of such a list (it records it again at the next call). Colosseum never logged an unknown opcode on the console. Switch only.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1249,6 +1249,18 @@ static const uint8_t* callableList(uint32_t phys, uint32_t size) {
+     return nullptr;
+ }
+ static bool s_dlRecFail = false;  // the list being recorded does more than draw
++#ifdef __SWITCH__
++// A whole display list or FIFO stretch is being parsed (not the pipe, whose bytes come in pieces): an unknown opcode
++// there means its bytes are not commands (a list XD had rewritten when it was copied), and the rest of it is left out
++// instead of read on byte by byte, which ran stray bytes as register writes (CP/XF/BP) that stuck after it
++static int s_whole = 0;
++static bool s_wholeBroken = false;   // the whole parse in hand met an unknown opcode (a list it called has its own)
++struct WholeScope {
++    bool outer;
++    WholeScope() : outer(s_wholeBroken) { s_whole++; s_wholeBroken = false; }
++    ~WholeScope() { s_whole--; s_wholeBroken = outer; }
++};
++#endif
+ 
+ // Executes complete commands from [p, p+n).  Returns bytes consumed; if the
+ // tail holds an incomplete command, *need receives its total length.
+@@ -1343,6 +1355,15 @@ static uint32_t parse(const uint8_t* p, uint32_t n, uint32_t* need) {
+             }
+         } else {
+ #ifdef __SWITCH__
++            if (s_whole) {
++                static uint32_t nBroken;
++                if (nBroken++ < 50 || (nBroken & 1023) == 0)
++                    logmsg("unknown FIFO opcode 0x%02X at %u of %u bytes: the rest left out (in %s, list %08x; %u so far)",
++                           op, uint32_t(p - start), n, s_src, s_srcList, nBroken);
++                s_wholeBroken = true;
++                p = end;
++                break;
++            }
+             logmsg("unknown FIFO opcode 0x%02X, skipping byte (in %s, list %08x)", op, s_src, s_srcList);
+ #else
+             logmsg("unknown FIFO opcode 0x%02X, skipping byte", op);
+@@ -1375,6 +1396,9 @@ static uint32_t parse(const uint8_t* p, uint32_t n, uint32_t* need) {
+ }
+ 
+ void runCommands(const uint8_t* data, uint32_t size) {
++#ifdef __SWITCH__
++    WholeScope whole;
++#endif
+     uint32_t need = 0;
+     uint32_t used = parse(data, size, &need);
+     if (used < size) logmsg("display list ends inside a command (%u of %u bytes used)", used, size);
+@@ -1385,6 +1409,9 @@ extern "C" unsigned GXPC_DebugVtxState(unsigned fmt, unsigned* vcdLo, unsigned*
+     return layoutFor(fmt & 7).size;
+ }
+ uint32_t runCommandsUsed(const uint8_t* data, uint32_t size) {
++#ifdef __SWITCH__
++    WholeScope whole;
++#endif
+     uint32_t need = 0;
+     return parse(data, size, &need);
+ }
+@@ -1715,9 +1742,26 @@ void callDisplayList(const uint8_t* data, uint32_t size) {
+     s_dlRec = &e;
+     s_dlRecFail = false;
+     uint32_t need = 0;
++#ifdef __SWITCH__
++    bool broken;
++    uint32_t used;
++    {
++        WholeScope whole;
++        used = parse(data, size, &need);
++        broken = s_wholeBroken;
++    }
++#else
+     uint32_t used = parse(data, size, &need);
++#endif
+     s_dlRec = nullptr;
+ #ifdef __SWITCH__
++    if (broken) {   // not commands (a rewritten list): nothing kept, the next call records it again
++        e.runs.clear();
++        e.valid = false;
++        e.size = 0;
++        e.skip = 0;
++        return;
++    }
+     if (used < size) logmsg("display list ends inside a command (%u of %u bytes used; in %s, list %08x)", used, size, s_src, s_srcList);
+ #else
+     if (used < size) logmsg("display list ends inside a command (%u of %u bytes used)", used, size);

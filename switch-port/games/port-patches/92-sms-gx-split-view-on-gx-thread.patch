@@ -2,7 +2,7 @@
 diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
 --- a/ext/sms_gx/src/gx_gxthread.cpp
 +++ b/ext/sms_gx/src/gx_gxthread.cpp
-@@ -1012,6 +1012,31 @@ GXT_ASYNC(GXPC_SetHud, (int on), (on))
+@@ -1014,6 +1014,31 @@ GXT_ASYNC(GXPC_SetHud, (int on), (on))
  GXT_ASYNC(GXPC_SetWidescreen, (float widthOver43), (widthOver43))
  GXT_ASYNC(GXPC_SetWidescreenAuto, (int on), (on))
  GXT_ASYNC(GXPC_SkipNextPresent, (int skip), (skip))
