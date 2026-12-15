@@ -1,0 +1,42 @@
+# Pokemon XD waits for its draw sync tokens (a model's display list is reused once its token has passed, GSgfxTokenCleared and the render waits): the game's thread slept 5-6 ms of a 23 ms frame at Gateon Port for the GX thread to get there (frame trace, 2026-12-15). The game's token reads now answer with the last token it put into a FIFO, so the waits end at once: 43 -> 55 fps there, no flicker in the field, battles and the lab (HW, handheld). The lists are safe because the FIFO's calls carry copies of them (patches 79, 97). COLO_XD_TOKEN_AHEAD=0 turns it off. Switch only.
+# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
+--- a/host/xd/gxfifo.c	2026-12-15 14:58:02.847709501 +0100
++++ b/host/xd/gxfifo.c	2026-12-15 15:12:16.429838415 +0100
+@@ -307,8 +307,20 @@
+ 
+ /* GXSetDrawSync, for the log (COLO_DEBUG_FIFO): which FIFO a token goes into, and where */
+ extern void GXSetDrawSync(u16 token);
++#ifdef __SWITCH__
++static u16 last_queued;        /* the last token the game put into a FIFO */
++static int token_ahead = -1;   /* the game's token reads answer with it (COLO_XD_TOKEN_AHEAD=0: off) */
++static int ahead(void)
++{
++    if (token_ahead < 0) { const char* e = getenv("COLO_XD_TOKEN_AHEAD"); token_ahead = !(e && *e == '0'); }
++    return token_ahead;
++}
++#endif
+ void colo_GXSetDrawSync(u16 token)
+ {
++#ifdef __SWITCH__
++    last_queued = token;
++#endif
+     if (dbg) { u8* p = GXPC_FifoRecordPtr(); colo_log("token %u into %s %08x at %08x\n", token, buffered() ? "FIFO" : "the GPU", cpu, p ? GA(p) : 0); }
+     GXSetDrawSync(token);
+ }
+@@ -354,6 +366,7 @@
+ u16 colo_GXReadDrawSync(void)
+ {
+ #ifdef __SWITCH__
++    if (ahead()) return last_queued;
+     struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+     u16 t = GXReadDrawSync();
+     clock_gettime(CLOCK_MONOTONIC, &t1);
+@@ -369,7 +382,7 @@
+ /* GSgfxTokenCleared and GSgfxTokenIfClearedReset (decomp-patches-xd 97): a poll, answered at once with the token the
+  * GX thread passed last; colo_GXReadDrawSync above sleeps for the next one, for the game's wait loops */
+ extern u16 GXPC_ReadDrawSyncNow(void);
+-u16 colo_GXReadDrawSyncPoll(void) { return GXPC_ReadDrawSyncNow(); }
++u16 colo_GXReadDrawSyncPoll(void) { return ahead() ? last_queued : GXPC_ReadDrawSyncNow(); }
+ #endif
+ 
+ /* The size of a layer's FIFO (layer.cpp CreateFifo and layerConfig.cpp Add, series-xd/200): Battle Revolution and 3DS

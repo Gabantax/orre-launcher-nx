@@ -1,0 +1,35 @@
+# why: a stream segment's fence is made when the ring moves on or wraps, not when the segment was written; its age (fenceAt) was taken at that
+# moment, so a segment written 50 frames ago looked fresh at the wrap, the "four presents old" shortcut failed and glClientWaitSync drained the whole
+# pipeline once a wrap (every ~55 frames: a 40 ms hitch on deko3d, ~10 ms elsewhere). The age is now the present count when it was written.
+# Applied by switch/prepare.py (patch -p1).
+--- a/ext/sms_gx/src/gx_render.cpp	2026-12-15 15:53:16.586683810 +0100
++++ b/ext/sms_gx/src/gx_render.cpp	2026-12-15 15:53:16.602463920 +0100
+@@ -212,7 +212,8 @@
+     size_t size = 0, pos = 0;
+     GLsync fence[kSegments] = {};
+ #ifdef __SWITCH__
+-    uint32_t fenceAt[kSegments] = {};  // presents queued when the segment's fence was made
++    uint32_t fenceAt[kSegments] = {};  // presents queued when the segment was last written (its fence may be made later)
++    uint32_t wroteAt[kSegments] = {};
+ #endif
+ 
+     // With ARB_buffer_storage (GL 4.4; not macOS) the buffer stays mapped:
+@@ -266,7 +267,7 @@
+             if (!fence[sg]) {
+                 fence[sg] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+ #ifdef __SWITCH__
+-                fenceAt[sg] = g_presentsQueued.load(std::memory_order_relaxed);
++                fenceAt[sg] = wroteAt[sg];
+ #endif
+             }
+     }
+@@ -318,6 +319,9 @@
+             unfenced = segOf(first);
+         }
+         for (size_t sg = segOf(first), last = segOf(end - 1); sg <= last; sg++) waitSegment(sg);
++#ifdef __SWITCH__
++        for (size_t sg = segOf(first), last = segOf(end - 1); sg <= last; sg++) wroteAt[sg] = g_presentsQueued.load(std::memory_order_relaxed);
++#endif
+         pos = end;
+         if (persistent) {
+             for (int i = 0; i < n; i++) memcpy(persistent + pc[i].at, pc[i].data, pc[i].bytes);

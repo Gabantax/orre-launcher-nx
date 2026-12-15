@@ -1,0 +1,662 @@
+// gldk: the deko3d device, command buffer segments, memory, descriptors and the window. See gldk.h.
+#include <set>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <switch.h>
+
+#include <algorithm>
+
+#include "gldk_impl.h"
+#include "gldk_gl.h"
+
+namespace gldk {
+
+Device D;
+Stats g_stats;
+bool g_rtDirty = true;
+const Program* g_boundProg = nullptr;
+bool g_imagesDirty = false;
+bool g_codeDirty = false, g_dead = false;
+Texture g_fb0, g_fb0z;
+
+void gpuDied(const char* where);
+
+namespace {
+
+int g_dkMsgs;
+std::string g_failure;
+Texture g_black;
+Mem g_qmem;
+std::vector<uint32_t> g_qfree;
+std::map<std::string, int> g_smpIds;
+constexpr uint32_t kHeapMiB = 384;
+constexpr uint32_t kQueries = 4096;
+constexpr uint32_t kSubmitDraws = 256;  // a segment is sent after this many draws or kMaxSplits full barriers (400 and 150 failed when uploads piled up gpfifo entries)
+
+void onDebug(void*, const char* ctx, DkResult r, const char* msg) {
+    if (msg && strstr(msg, "error state") && !g_dead) gpuDied("deko3d reports an error state");
+    if (g_dkMsgs++ < 40) {
+        logmsg("gldk: deko3d reports (%s, result %d): %s", ctx ? ctx : "", int(r), msg ? msg : "");
+    }
+}
+
+double nowSec() { return armTicksToNs(armGetSystemTick()) / 1e9; }
+
+void addCmdMem(void* user, DkCmdBuf cb, size_t need) {
+    Segment* s = static_cast<Segment*>(user);
+    // (8 MiB: a list that outgrows its first memory block and goes on in a second one is where the GPU failed, at about 160 draws)
+    Mem m = newMem(std::max<size_t>(need, 8u << 20), kCpuGpu);
+    if (!m.b) return;
+    s->cmdMem.push_back(m);
+    dkCmdBufAddMemory(cb, m.b, 0, m.size);
+}
+
+void waitFence(Segment& s) {
+    if (!s.submitted) return;
+    if (g_dead) {
+        s.submitted = false;
+        return;
+    }
+    const double t0 = nowSec();
+    if (dkFenceWait(&s.fence, -1) != DkResult_Success) gpuDied("a fence wait");
+    g_stats.waitSeconds += nowSec() - t0;
+    D.completed = std::max(D.completed, s.serial);
+    s.submitted = false;
+}
+
+void beginSegment(uint32_t i) {
+    Segment& s = D.seg[i];
+    waitFence(s);
+    dkCmdBufClear(s.cmd);
+    for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
+    s.uni.reset();
+    s.stage.reset();
+    s.draws = 0;
+    s.splits = 0;
+    collectGarbage();
+    startList();
+}
+
+}  // namespace
+
+// ------------------------------------------------------------------ memory
+
+Mem newMem(uint64_t size, uint32_t flags) {
+    Mem m;
+    if (size == 0 || size > 0xF0000000ull) return m;
+    DkMemBlockMaker mm;
+    dkMemBlockMakerDefaults(&mm, D.dev, alignUp(uint32_t(size), DK_MEMBLOCK_ALIGNMENT));
+    mm.flags = flags;
+    m.b = dkMemBlockCreate(&mm);
+    if (!m.b) {
+        logmsg("gldk: no memory block of %u KiB", mm.size >> 10);
+        return m;
+    }
+    m.cpu = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(m.b));
+    m.gpu = dkMemBlockGetGpuAddr(m.b);
+    m.size = mm.size;
+    return m;
+}
+
+void freeMem(Mem& m) {
+    if (m.b) dkMemBlockDestroy(m.b);
+    m = Mem{};
+}
+
+void deferMem(Mem m) {
+    if (m.b) deferDelete([m]() mutable { freeMem(m); });
+}
+
+DkGpuAddr Arena::take(uint32_t n, uint32_t align, uint8_t*& cpu) {
+    if (slab.b) {
+        const uint32_t at = alignUp(off, align);
+        if (uint64_t(at) + n <= slab.size) {
+            off = at + n;
+            cpu = slab.cpu + at;
+            return slab.gpu + at;
+        }
+    }
+    if (!chunks.empty()) {
+        Mem& c = chunks.back();
+        const uint32_t at = alignUp(chunkOff, align);
+        if (uint64_t(at) + n <= c.size) {
+            chunkOff = at + n;
+            cpu = c.cpu + at;
+            return c.gpu + at;
+        }
+    }
+    Mem c = newMem(std::max<uint64_t>(uint64_t(n) + align, 4u << 20), kCpuGpu);
+    if (!c.b) return 0;
+    chunks.push_back(c);
+    chunkOff = n;
+    cpu = c.cpu;
+    return c.gpu;
+}
+
+void Arena::reset() {
+    off = 0;
+    chunkOff = 0;
+    for (Mem& c : chunks) freeMem(c);
+    chunks.clear();
+}
+
+DkGpuAddr uniTake(uint32_t n, uint32_t align, uint8_t*& cpu) { return D.seg[D.cur].uni.take(n, align, cpu); }
+DkGpuAddr stageTake(uint32_t n, uint32_t align, uint8_t*& cpu) { return D.seg[D.cur].stage.take(n, align, cpu); }
+
+// ------------------------------------------------------------------ serials and segments
+
+void deferDelete(std::function<void()> fn) { D.garbage.push_back({D.serialNext, std::move(fn)}); }
+
+void collectGarbage() {
+    if (D.garbage.empty()) return;
+    std::vector<Garbage> keep, run;
+    for (Garbage& g : D.garbage) (g.serial <= D.completed ? run : keep).push_back(std::move(g));
+    D.garbage = std::move(keep);
+    for (Garbage& g : run) g.fn();
+}
+
+uint64_t currentSerial() { return D.serialNext; }
+
+bool serialDone(uint64_t serial) {
+    if (serial == 0 || serial <= D.completed || g_dead) return true;
+    if (serial >= D.serialNext) return false;
+    for (Segment& s : D.seg)
+        if (s.submitted && s.serial > D.completed && dkFenceWait(&s.fence, 0) == DkResult_Success) D.completed = std::max(D.completed, s.serial);
+    return serial <= D.completed;
+}
+
+void waitSerial(uint64_t serial) {
+    if (serial == 0 || serial <= D.completed) return;
+    if (serial >= D.serialNext) submit();
+    if (serial <= D.completed) return;
+    Segment* best = nullptr;
+    for (Segment& s : D.seg)
+        if (s.submitted && s.serial >= serial && (!best || s.serial < best->serial)) best = &s;
+    if (best) waitFence(*best);
+    collectGarbage();
+}
+
+void gpuDied(const char* where) {
+    if (g_dead) return;
+    g_dead = true;
+    logmsg("gldk: the GPU failed (%s) at draw %u, program %u, framebuffer %u: nothing is sent to it from here", where,
+           g_stats.draws, S.prog, S.drawFbo);
+}
+
+void submit() {
+    Segment& s = D.seg[D.cur];
+    // a list the GPU rejected or faulted on leaves the queue in an error state without a word (deko3d's warnings are off in the
+    // release library); the next flush then aborts the whole process: look first, and name the submit that did it
+    if (!g_dead && dkQueueIsInErrorState(D.queue))
+    {
+        char why[160];
+        snprintf(why, sizeof why, "the queue was in an error state at the submit after submit number %u", g_stats.submits);
+        gpuDied(why);
+    }
+    if (g_dead) {  // nothing runs any more: the recorded commands are dropped
+        dkCmdBufClear(s.cmd);
+        for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
+        s.uni.reset();
+        s.stage.reset();
+        D.completed = D.serialNext;  // so that no wait and no garbage waits for it
+        collectGarbage();
+        startList();
+        return;
+    }
+    dkCmdBufSignalFence(s.cmd, &s.fence, true);
+    const DkCmdList l = dkCmdBufFinishList(s.cmd);
+    dkQueueSubmitCommands(D.queue, l);
+    dkQueueFlush(D.queue);
+    s.serial = D.serialNext++;
+    s.submitted = true;
+    g_stats.submits++;
+    D.cur = (D.cur + 1) % kSegments;
+    beginSegment(D.cur);
+}
+
+void waitIdle() {
+    waitSerial(D.serialNext);  // submits the recorded segment and waits for the last one
+    D.completed = std::max(D.completed, D.serialNext - 1);
+    collectGarbage();
+}
+
+void noteDraw() {
+    g_stats.draws++;
+    if (++D.seg[D.cur].draws >= kSubmitDraws || D.seg[D.cur].splits >= kMaxSplits) submit();
+}
+
+void startList() {
+    dkCmdBufBindImageDescriptorSet(cmd(), D.desc.gpu, kImgDescs);
+    dkCmdBufBindSamplerDescriptorSet(cmd(), D.desc.gpu + kImgDescs * sizeof(DkImageDescriptor), kSmpDescs);
+    D.descDirty = true;
+    g_rtDirty = true;
+    g_boundProg = nullptr;
+}
+
+// ------------------------------------------------------------------ the image heap and descriptors
+
+bool heapAlloc(uint64_t size, uint32_t align, uint32_t& off) {
+    align = std::max<uint32_t>(align, 256);
+    size = alignUp64(size, 256);
+    for (auto it = D.heapFree.begin(); it != D.heapFree.end(); ++it) {
+        const uint64_t start = alignUp64(it->first, align), end = uint64_t(it->first) + it->second;
+        if (start + size > end) continue;
+        const uint32_t blockOff = it->first, blockSize = it->second;
+        D.heapFree.erase(it);
+        if (start > blockOff) D.heapFree[blockOff] = uint32_t(start - blockOff);
+        if (start + size < end) D.heapFree[uint32_t(start + size)] = uint32_t(end - (start + size));
+        (void)blockSize;
+        off = uint32_t(start);
+        D.heapUsed += uint32_t(size);
+        return true;
+    }
+    return false;
+}
+
+void heapFree(uint32_t off, uint64_t size) {
+    size = alignUp64(size, 256);
+    D.heapUsed -= uint32_t(size);
+    auto next = D.heapFree.lower_bound(off);
+    if (next != D.heapFree.end() && off + size == next->first) {
+        size += next->second;
+        next = D.heapFree.erase(next);
+    }
+    if (next != D.heapFree.begin()) {
+        auto prev = std::prev(next);
+        if (prev->first + prev->second == off) {
+            prev->second += uint32_t(size);
+            return;
+        }
+    }
+    D.heapFree[off] = uint32_t(size);
+}
+
+int allocImageDesc() {
+    if (!D.imgFree.empty()) {
+        const int i = D.imgFree.back();
+        D.imgFree.pop_back();
+        return i;
+    }
+    return D.imgNext < int(kImgDescs) ? D.imgNext++ : -1;
+}
+
+int allocSamplerDesc() {
+    if (!D.smpFree.empty()) {
+        const int i = D.smpFree.back();
+        D.smpFree.pop_back();
+        return i;
+    }
+    return D.smpNext < int(kSmpDescs) ? D.smpNext++ : -1;
+}
+
+void freeImageDesc(int i) {
+    deferDelete([i] { D.imgFree.push_back(i); });
+}
+
+bool makeImage(Texture& t, DkImageFormat fmt, uint32_t w, uint32_t h, uint32_t levels, uint32_t flags) {
+    DkImageLayoutMaker lm;
+    dkImageLayoutMakerDefaults(&lm, D.dev);
+    lm.flags = flags;
+    lm.format = fmt;
+    lm.dimensions[0] = w;
+    lm.dimensions[1] = h;
+    lm.mipLevels = levels;
+    // why: a block-compressed image that is 8 block rows high or less must be one GOB tall: with the default tile size the copy engine
+    // wrote the second GOB column 1024 bytes in while the image's size is 1024 (a 64x32 BC1 filled the next image's memory)
+    if ((fmt == DkImageFormat_RGB_BC1 || fmt == DkImageFormat_RGBA_BC1) && (h + 3) / 4 <= 8) {
+        lm.flags |= DkImageFlags_CustomTileSize;
+        lm.tileSize = DkTileSize_OneGob;
+    }
+    DkImageLayout layout;
+    dkImageLayoutInitialize(&layout, &lm);
+    const uint64_t size = dkImageLayoutGetSize(&layout);
+    const uint32_t align = dkImageLayoutGetAlignment(&layout);
+    uint32_t off;
+    if (!heapAlloc(size, align, off)) {
+        waitIdle();  // frees what the GPU was still using
+        if (!heapAlloc(size, align, off)) {
+            logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, kHeapMiB, w, h);
+            return false;
+        }
+    }
+    dkImageInitialize(&t.img, &layout, D.heap.b, off);
+    dkImageViewDefaults(&t.view, &t.img);
+    t.fmt = fmt;
+    t.w = w;
+    t.h = h;
+    t.levels = levels;
+    t.heapOff = off;
+    t.heapSize = size;
+    t.inHeap = true;
+    t.made = true;
+    return true;
+}
+
+void releaseImage(Texture& t) {
+    if (t.inHeap) {
+        const uint32_t off = t.heapOff;
+        const uint64_t size = t.heapSize;
+        deferDelete([off, size] { heapFree(off, size); });
+    }
+    for (auto& d : t.descs) freeImageDesc(d.second);
+    t.descs.clear();
+    t.inHeap = false;
+    t.made = false;
+}
+
+uint32_t imageDescriptor(Texture& t) {
+    const int base = std::clamp(t.baseLevel, 0, int(t.levels) - 1);
+    int count = std::max(1, std::min(int(t.levels) - base, t.maxLevel - base + 1));
+    const uint32_t key = uint32_t(base) << 16 | uint32_t(count);
+    auto it = t.descs.find(key);
+    if (it != t.descs.end()) return uint32_t(it->second);
+    const int i = allocImageDesc();
+    if (i < 0) {
+        logmsg("gldk: out of image descriptors");
+        return 0;
+    }
+    DkImageView v = t.view;
+    v.mipLevelOffset = uint8_t(base);
+    v.mipLevelCount = uint8_t(count);
+
+    dkImageDescriptorInitialize(&D.imgDesc[i], &v, false, false);
+    D.descDirty = true;
+    t.descs[key] = i;
+    return uint32_t(i);
+}
+
+static DkWrapMode wrapOf(GLenum w) {
+    switch (w) {
+        case GL_CLAMP_TO_EDGE: return DkWrapMode_ClampToEdge;
+        case GL_MIRRORED_REPEAT: return DkWrapMode_MirroredRepeat;
+        case GL_CLAMP_TO_BORDER: return DkWrapMode_ClampToBorder;
+        case 0x2900: return DkWrapMode_Clamp;  // GL_CLAMP
+        default: return DkWrapMode_Repeat;
+    }
+}
+
+// why: this ran for every texture of every draw and built a DkSampler, a string key and a map lookup each time (a third of the GL
+// thread's time while the game waits for it); the draws use a handful of samplers, so the last few are matched by their GL values
+static uint32_t samplerDescriptorSlow(const SamplerParams& p);
+static bool sameSampler(const SamplerParams& a, const SamplerParams& b) {
+    return a.minF == b.minF && a.magF == b.magF && a.wrapS == b.wrapS && a.wrapT == b.wrapT && a.minLod == b.minLod && a.maxLod == b.maxLod &&
+           a.bias == b.bias && a.aniso == b.aniso;
+}
+
+struct SmpHit {
+    SamplerParams p;
+    uint32_t id = 0;
+    bool used = false;
+};
+static SmpHit g_smpHits[16];  // (cleared with g_smpIds: the ids belong to one device)
+static uint32_t g_smpHitNext = 0;
+
+uint32_t samplerDescriptor(const SamplerParams& p) {
+    for (const SmpHit& h : g_smpHits)
+        if (h.used && sameSampler(h.p, p)) return h.id;
+    const uint32_t id = samplerDescriptorSlow(p);
+    g_smpHits[g_smpHitNext++ % 16] = SmpHit{p, id, true};
+    return id;
+}
+
+static uint32_t samplerDescriptorSlow(const SamplerParams& p) {
+    DkSampler s;
+    memset(&s, 0, sizeof s);  // the key below is the struct's bytes, padding included
+    dkSamplerDefaults(&s);
+    switch (p.minF) {
+        case GL_NEAREST: s.minFilter = DkFilter_Nearest; s.mipFilter = DkMipFilter_None; break;
+        case GL_LINEAR: s.minFilter = DkFilter_Linear; s.mipFilter = DkMipFilter_None; break;
+        case GL_NEAREST_MIPMAP_NEAREST: s.minFilter = DkFilter_Nearest; s.mipFilter = DkMipFilter_Nearest; break;
+        case GL_LINEAR_MIPMAP_NEAREST: s.minFilter = DkFilter_Linear; s.mipFilter = DkMipFilter_Nearest; break;
+        case GL_NEAREST_MIPMAP_LINEAR: s.minFilter = DkFilter_Nearest; s.mipFilter = DkMipFilter_Linear; break;
+        default: s.minFilter = DkFilter_Linear; s.mipFilter = DkMipFilter_Linear; break;
+    }
+    s.magFilter = p.magF == GL_NEAREST ? DkFilter_Nearest : DkFilter_Linear;
+    s.wrapMode[0] = wrapOf(p.wrapS);
+    s.wrapMode[1] = wrapOf(p.wrapT);
+    s.wrapMode[2] = DkWrapMode_Repeat;
+    s.lodClampMin = std::max(0.0f, p.minLod);
+    s.lodClampMax = std::max(s.lodClampMin, p.maxLod);
+    s.lodBias = p.bias;
+    s.maxAnisotropy = std::max(1.0f, p.aniso);
+    const std::string key(reinterpret_cast<const char*>(&s), sizeof s);
+    auto it = g_smpIds.find(key);
+    if (it != g_smpIds.end()) return uint32_t(it->second);
+    const int i = allocSamplerDesc();
+    if (i < 0) {
+        logmsg("gldk: out of sampler descriptors");
+        return 0;
+    }
+    dkSamplerDescriptorInitialize(&D.smpDesc[i], &s);
+    D.descDirty = true;
+    g_smpIds[key] = i;
+    return uint32_t(i);
+}
+
+// ------------------------------------------------------------------ query reports
+
+uint32_t queryAlloc() {
+    if (g_qfree.empty()) return ~0u;
+    const uint32_t s = g_qfree.back();
+    g_qfree.pop_back();
+    return s;
+}
+void queryFree(uint32_t slot) {
+    if (slot != ~0u) g_qfree.push_back(slot);
+}
+uint8_t* queryCpu(uint32_t slot) { return g_qmem.cpu + size_t(slot) * 16; }
+DkGpuAddr queryGpu(uint32_t slot) { return g_qmem.gpu + size_t(slot) * 16; }
+void queryInvalidate(uint32_t slot) { dkMemBlockFlushCpuCache(g_qmem.b, slot * 16, 16); }
+
+// ------------------------------------------------------------------ the window
+
+void recreateWindowTargets() {
+    releaseImage(g_fb0z);
+    g_fb0z = Texture{};
+    g_fb0z.depth = true;
+    g_fb0z.window = true;
+    g_fb0z.ifmt = GL_DEPTH_COMPONENT24;
+    makeImage(g_fb0z, DkImageFormat_Z24S8, D.winW, D.winH, 1, DkImageFlags_UsageRender);
+    if (D.headless) {
+        releaseImage(g_fb0);
+        g_fb0 = Texture{};
+        g_fb0.window = true;
+        g_fb0.ifmt = GL_RGBA8;
+        makeImage(g_fb0, DkImageFormat_RGBA8_Unorm, D.winW, D.winH, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine);
+    }
+    g_rtDirty = true;
+}
+
+static bool makeSwapchain() {
+    if (D.swapchain) {
+        waitIdle();
+        dkSwapchainDestroy(D.swapchain);
+        D.swapchain = nullptr;
+        freeMem(D.swapMem);
+    }
+    NWindow* win = nwindowGetDefault();
+    // what SDL (the launcher's window surface) or the shader screen left on the window: deko3d configures its own buffers
+    // and fails, by aborting, when the window still holds earlier ones
+    nwindowReleaseBuffers(win);
+    nwindowSetDimensions(win, D.winW, D.winH);
+    DkImageLayoutMaker lm;
+    dkImageLayoutMakerDefaults(&lm, D.dev);
+    lm.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
+    lm.format = DkImageFormat_RGBA8_Unorm;
+    lm.dimensions[0] = D.winW;
+    lm.dimensions[1] = D.winH;
+    DkImageLayout layout;
+    dkImageLayoutInitialize(&layout, &lm);
+    const uint32_t align = std::max<uint32_t>(dkImageLayoutGetAlignment(&layout), DK_MEMBLOCK_ALIGNMENT);
+    const uint32_t stride = alignUp(uint32_t(dkImageLayoutGetSize(&layout)), align);
+    D.swapMem = newMem(uint64_t(stride) * 3, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (!D.swapMem.b) return false;
+    const DkImage* ptrs[3];
+    for (int i = 0; i < 3; i++) {
+        dkImageInitialize(&D.swapImg[i], &layout, D.swapMem.b, uint32_t(i) * stride);
+        ptrs[i] = &D.swapImg[i];
+    }
+    DkSwapchainMaker sm;
+    dkSwapchainMakerDefaults(&sm, D.dev, win, ptrs, 3);
+    D.swapchain = dkSwapchainCreate(&sm);
+    if (!D.swapchain) return false;
+    dkSwapchainSetSwapInterval(D.swapchain, D.vsync ? 1 : 0);
+    D.swapW = D.winW;
+    D.swapH = D.winH;
+    D.swapFrameBegun = false;
+    return true;
+}
+
+bool acquireDefaultFramebuffer() {
+    if (D.headless || D.swapFrameBegun) return true;
+    if (!D.swapchain || D.swapW != D.winW || D.swapH != D.winH) {
+        if (!makeSwapchain()) {
+            logmsg("gldk: no swapchain for the window");
+            return false;
+        }
+    }
+    // what is recorded goes first: the acquire sits between it and what follows in the queue
+    submit();
+    D.swapSlot = dkQueueAcquireImage(D.queue, D.swapchain);
+    g_fb0.img = D.swapImg[D.swapSlot];
+    dkImageViewDefaults(&g_fb0.view, &g_fb0.img);
+    g_fb0.w = D.winW;
+    g_fb0.h = D.winH;
+    g_fb0.levels = 1;
+    g_fb0.made = true;
+    g_rtDirty = true;
+    D.swapFrameBegun = true;
+    return true;
+}
+
+
+void presentFrame() {
+    g_stats.frames++;
+    if (D.headless) {
+        submit();
+        return;
+    }
+    if (!D.swapFrameBegun) {
+        submit();  // a frame that drew nothing into the window shows nothing new
+        return;
+    }
+    submit();
+    dkQueuePresentImage(D.queue, D.swapchain, D.swapSlot);
+    D.swapFrameBegun = false;
+    D.swapSlot = -1;
+    g_rtDirty = true;
+}
+
+// ------------------------------------------------------------------ start and stop
+
+namespace {
+
+bool fail(const char* why) {
+    g_failure = why;
+    logmsg("gldk: %s", why);
+    return false;
+}
+
+}  // namespace
+
+bool deviceInit(const InitInfo& info) {
+    D = Device{};
+    g_dkMsgs = 0;
+    g_dead = false;
+    g_stats = Stats{};
+    g_smpIds.clear();
+    for (SmpHit& h : g_smpHits) h.used = false;
+    D.headless = info.headless;
+    D.vsync = info.vsync;
+    D.winW = std::max<uint32_t>(info.width, 16);
+    D.winH = std::max<uint32_t>(info.height, 16);
+    DkDeviceMaker dm;
+    dkDeviceMakerDefaults(&dm);
+    dm.cbDebug = onDebug;
+    dm.flags = DkDeviceFlags_OriginLowerLeft | DkDeviceFlags_DepthMinusOneToOne;
+    D.dev = dkDeviceCreate(&dm);
+    if (!D.dev) return fail("no deko3d device");
+    DkQueueMaker qm;
+    dkQueueMakerDefaults(&qm, D.dev);
+    qm.flags = DkQueueFlags_Graphics;
+    D.queue = dkQueueCreate(&qm);
+    if (!D.queue) return fail("no queue");
+    for (Segment& s : D.seg) {
+        DkCmdBufMaker cm;
+        dkCmdBufMakerDefaults(&cm, D.dev);
+        cm.userData = &s;
+        cm.cbAddMem = addCmdMem;
+        s.cmd = dkCmdBufCreate(&cm);
+        s.uni.slab = newMem(kUniSlab, kCpuGpu);
+        s.stage.slab = newMem(kStageSlab, kCpuGpu);
+        if (!s.cmd || !s.uni.slab.b || !s.stage.slab.b) return fail("no command buffer memory");
+    }
+    D.heap = newMem(uint64_t(kHeapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (!D.heap.b) return fail("no image memory");
+    D.heapFree[0] = D.heap.size;
+    D.desc = newMem(kImgDescs * sizeof(DkImageDescriptor) + kSmpDescs * sizeof(DkSamplerDescriptor), kCpuGpu);
+    g_qmem = newMem(kQueries * 16, kCpuRead);
+    if (!D.desc.b || !g_qmem.b) return fail("no descriptor memory");
+    D.imgDesc = reinterpret_cast<DkImageDescriptor*>(D.desc.cpu);
+    D.smpDesc = reinterpret_cast<DkSamplerDescriptor*>(D.desc.cpu + kImgDescs * sizeof(DkImageDescriptor));
+    for (uint32_t i = kQueries; i-- > 0;) g_qfree.push_back(i);
+    snprintf(D.name, sizeof D.name, "NVIDIA Tegra X1 (deko3d)");
+    D.cur = 0;
+    startList();
+    D.ready = true;
+    recreateWindowTargets();
+    // descriptor 0: a black texture for slots without one (GL samples (0,0,0,1) there); sampler 0: the defaults
+    g_black = Texture{};
+    if (!makeImage(g_black, DkImageFormat_RGBA8_Unorm, 1, 1, 1, DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine))
+        return fail("no black texture");
+    {
+        uint8_t* cpu;
+        const DkGpuAddr a = stageTake(4, 256, cpu);
+        const uint8_t px[4] = {0, 0, 0, 255};
+        memcpy(cpu, px, 4);
+        const DkImageRect r = {0, 0, 0, 1, 1, 1};
+        const DkCopyBuf src = {a, 0, 0};
+        dkCmdBufCopyBufferToImage(cmd(), &src, &g_black.view, &r, 0);
+        g_imagesDirty = true;
+    }
+    g_black.maxLevel = 0;
+    imageDescriptor(g_black);
+    samplerDescriptor(SamplerParams{});
+    submit();
+    waitIdle();
+    return true;
+}
+
+void deviceShutdown() {
+    if (!D.dev) return;
+    if (D.ready) waitIdle();
+    g_failure.clear();
+    for (Garbage& g : D.garbage) g.fn();  // memory the GPU was still to read: it is not any more
+    D.garbage.clear();
+    releaseImage(g_fb0);
+    releaseImage(g_fb0z);
+    if (D.swapchain) dkSwapchainDestroy(D.swapchain);
+    for (Segment& s : D.seg) {
+        if (s.cmd) dkCmdBufDestroy(s.cmd);
+        s.uni.reset();
+        s.stage.reset();
+        freeMem(s.uni.slab);
+        freeMem(s.stage.slab);
+        for (Mem& m : s.cmdMem) freeMem(m);
+    }
+    freeMem(D.swapMem);
+    freeMem(D.heap);
+    freeMem(D.desc);
+    freeMem(g_qmem);
+    if (D.queue) dkQueueDestroy(D.queue);
+    dkDeviceDestroy(D.dev);
+    D = Device{};
+}
+
+const char* failureText() { return g_failure.c_str(); }
+
+}  // namespace gldk
