@@ -126,6 +126,38 @@ switch/orre-launcher/colosseum/     story/ (the Story editor's data), languages/
 switch/orre-launcher/pokemon-xd/    story/, hero-field/, hero-vehicles/ (with --xd)
 ```
 
+### Using the extras pack
+
+After you copy the `switch` folder made above onto the SD card, the Orre Launcher finds everything by itself. What to do on the console:
+
+| You made | Where to use it |
+| --- | --- |
+| `generations/` | Settings → Later generations: Battle rules 4, 6 or 7 and the Pokémon rows (Generation 4, 6, 7). The launcher picks the file that fits the combination. If the file is missing, Play says so. |
+| `generations/` with `--models` | Same rows, Generation 7 with the 3DS models and Mega Evolution (above). |
+| `battle/` | Battles tab: the team builder's Pokémon, moves and items, Showdown import, and the online rooms. |
+| `colosseum/story/`, `pokemon-xd/story/` | Story editor tab. |
+| `colosseum/languages/` | Settings, the Language row (Colosseum only). |
+| `walks.bin` | Pokédex Motion row (Walking, Running). |
+
+Settings → Manage game (last category) shows the disc file, the SD space the game uses, and deletes logs, crash reports, the shader cache and launcher pictures.
+
+### Game Boy Advance link
+
+The game can link to a Game Boy Advance for trades, prizes and Colosseum Battle. The Switch has no link cable, so the launcher takes the files from the SD card instead. Copy your own files there (the launcher makes the folders at its first start and lists them again whenever Settings opens):
+
+| What | Folder on the SD card (`switch/orre-launcher/`) | Needed |
+| --- | --- | --- |
+| Your Ruby, Sapphire, Emerald, FireRed or LeafGreen save (`.sav`, `.srm`) | `gba/saves/` | Yes |
+| A dump of that game (`.gba`) | `gba/games/` | Only if linking from the save alone does not work |
+| A GBA BIOS (16 KB) | `gba/bios/` | No (mGBA has its own) |
+
+Then in the launcher: Settings → Game Boy Advance.
+
+1. **Your save**: choose the save. Until you do, the game sees no GBA, as with no cable. Linking from the save alone has been checked with Emerald.
+2. **If linking does not work with your game**: under "If linking doesn't work: run the GBA itself", choose the Game Pak dump (and the BIOS if you like). The GBA then runs inside the game (mGBA) and does the linking itself. This is also how to choose moves on a GBA's screen in Colosseum Battle and how to scan e-Reader cards.
+3. Sockets 3 and 4 take more saves for linking three GBAs at once.
+4. Press Play. Trades and prizes are written back into the save, with a backup first in `gba/backups/`.
+
 The Switch launcher offers those settings and finds the files at Play. The button prompts' pictures the Switch launcher draws itself (`prompts/`). None of these files may be shared: they are made from your disc.
 
 ### Generation 7 with the 3DS models and Mega Evolution
@@ -154,7 +186,7 @@ The whole file is read into memory at each start, so the game must start in titl
 
 The game's HD texture pack works on the Switch in principle: the PC launcher's unpacked pack (`mods/textures/colo-upscale-4x/` in its game folder) goes into `sdmc:/switch/orre-launcher/colosseum/mods/textures/colo-upscale-4x/`, and Settings → Graphics → Override Switch graphics settings → HD textures turns it on. In practice it is hard to get there: the pack is about 7,500 small files (1.9 GB), and copying that many files onto the SD card takes very long over FTP and often fails part way. They also cost frames on the console (Phenac, handheld: 34.6 ms a frame without, 38.2 with). So they are off by default and not part of the release.
 
-The Pokédex needs nothing from a PC: the Switch launcher reads every Pokémon, its sprite and its 3D model from the disc image in the game's folder when the page opens (`dexdisc.c`, `dexhsd.c`; `dexmodel.c` draws the model). It is the PC launcher's own reading of the disc in C, and gives the same text, sprites and models as the PC's for both games.
+The Pokédex needs nothing from a PC: the Switch launcher reads every Pokémon, its sprite and its 3D model from the disc image in the game's folder when the page opens (`dexdisc.c`, `dexhsd.c`; `dexmodel.c` draws the model). It is the PC launcher's own reading of the disc in C, and gives the same text, sprites and models as the PC's for both games. Its Walking and Running motions are the one thing made on a PC: `sd-extras.js` writes `<game folder>/walks.bin` (`walks-data.js`, the PC launcher's own `src/walks.js`, with the 3DS games' motions when the PC launcher has read them from your 3DS ROM), `dexwalk.c` reads it and a Motion row (< Idle / Walking / Running >) on the Pokédex's stage plays them. Without the file the row says so and the model idles.
 
 ## What is where
 
