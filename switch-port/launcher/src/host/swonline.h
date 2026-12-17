@@ -21,6 +21,7 @@ int colo_online_rooms(ColoRoom* out, int max, char* why, size_t why_size);      
 int colo_online_room(const char* code, ColoRoom* out, char* why, size_t why_size);      /* 1, or 0 and why */
 int colo_online_code(const char* in, char out[8]);                                      /* a code's six characters */
 const char* colo_online_fit(const ColoRoom* r, int xd, char* why, size_t why_size);    /* NULL, or why this game can't */
+unsigned char* colo_https_get(const char* url, size_t max, size_t* out_len, char* why, size_t why_size);   /* an https file (language packs): its bytes or NULL and why */
 void colo_online_net(int on);                                                           /* the launcher's sockets */
 
 /* Online co-op, the story (the PC launcher's src/coop-relay.js, the game's host/netcoop.c): a friend's co-op room */

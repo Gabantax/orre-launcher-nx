@@ -439,6 +439,11 @@ static char join_code[8];
 static char online_name[24] = "Switch";
 #define NAMEFILE gpath("/online-name.txt")
 static int nrooms = -2;          /* the Online page's rooms: -2 not looked yet, -1 the server couldn't be reached */
+static int lang_stage;           /* a language pack to download: 1: this frame says so, 2: now (launcher_langs.h's entry lang_want) */
+static const void* lang_want;
+static void lang_tick(void);
+static void play(void);
+static int this_xd(void);
 static int rooms_fetch;          /* 1: look at the next frame (this one shows "Looking"), 2: now */
 /* the friend's co-op story to join at this Play (COLO_COOP_JOIN, host/swonline.c coop_join), as "KQ7-M2D"; never kept */
 static char coop_code[8];
@@ -3341,6 +3346,7 @@ static void draw(void)
     if (asking) draw_question();
     draw_hints();
     SDL_RenderPresent(ren);
+    lang_tick();
 }
 
 /* ---------------------------------------------------------------- doing things */
@@ -3385,12 +3391,136 @@ static void go(int p)
     if (p == P_JUKEBOX) jb_open();
 }
 
+/* ---- language packs: a chosen pack that isn't on the SD card is downloaded here, as the PC launcher does (src/language-packs.js
+ * install; the catalog is launcher_langs.h). The download's hash is the catalog's, so its host isn't checked. */
+#include "launcher_langs.h"
+
+static const LangPack* lang_pack(const char* code)
+{
+    for (const LangPack* k = this_xd() ? LANG_PACKS_XD : LANG_PACKS; k->code; k++) if (!strcmp(k->code, code)) return k;
+    return NULL;
+}
+
+static unsigned zu16(const u8* p) { return p[0] | p[1] << 8; }
+static unsigned zu32(const u8* p) { return p[0] | p[1] << 8 | p[2] << 16 | (unsigned)p[3] << 24; }
+
+/* the zip's files into folder dir, each under the pack's own folder name (code/...): 1, or 0 and why */
+static int lang_unzip(const u8* z, size_t n, const char* code, const char* dir, char* why, size_t wn)
+{
+    size_t eocd = n;
+    for (size_t i = n >= 22 ? n - 22 : 0; i > 0 && n - i <= 22 + 0xffff; i--) if (zu32(z + i) == 0x06054b50) { eocd = i; break; }
+    if (eocd == n || eocd + 22 > n) { snprintf(why, wn, "the download isn't a zip file"); return 0; }
+    unsigned count = zu16(z + eocd + 10);
+    size_t at = zu32(z + eocd + 16);
+    int text = 0;
+    static u8 out[64 << 10];
+    mkdir(dir, 0777);
+    for (unsigned k = 0; k < count; k++) {
+        if (at + 46 > n || zu32(z + at) != 0x02014b50) { snprintf(why, wn, "the zip is damaged"); return 0; }
+        const unsigned method = zu16(z + at + 10), packed = zu32(z + at + 20), size = zu32(z + at + 24), nl = zu16(z + at + 28);
+        const size_t local = zu32(z + at + 42), skip = 46 + nl + zu16(z + at + 30) + zu16(z + at + 32);
+        char name[300];
+        if (at + 46 + nl > n || nl == 0 || nl >= sizeof name) { snprintf(why, wn, "the zip is damaged"); return 0; }
+        memcpy(name, z + at + 46, nl); name[nl] = 0;
+        at += skip;
+        if (name[nl - 1] == '/') continue;
+        /* a path that leaves the pack's folder is refused, as language-packs.js packFiles does */
+        const size_t cl = strlen(code);
+        if (strncmp(name, code, cl) || name[cl] != '/' || !name[cl + 1] || strstr(name, "..") || strstr(name, "//") || strchr(name, '\\') || strchr(name, ':')) {
+            snprintf(why, wn, "the pack has a file outside its folder (%s)", name); return 0;
+        }
+        if (local + 30 > n || zu32(z + local) != 0x04034b50) { snprintf(why, wn, "the zip is damaged"); return 0; }
+        const size_t start = local + 30 + zu16(z + local + 26) + zu16(z + local + 28);
+        if (start > n || packed > n - start || (method != 0 && method != 8)) { snprintf(why, wn, "the zip has an entry that can't be read"); return 0; }
+        char path[900];
+        snprintf(path, sizeof path, "%s/%s", dir, name + cl + 1);
+        for (char* c = path + strlen(dir) + 1; *c; c++) if (*c == '/') { *c = 0; mkdir(path, 0777); *c = '/'; }
+        FILE* f = fopen(path, "wb");
+        if (!f) { snprintf(why, wn, "can't write %s", path); return 0; }
+        size_t done = 0; int ok = 1;
+        if (method == 0) { ok = packed == size && fwrite(z + start, 1, packed, f) == packed; done = packed; }
+        else {
+            z_stream s; memset(&s, 0, sizeof s);
+            ok = inflateInit2(&s, -15) == Z_OK;
+            if (ok) {
+                s.next_in = (Bytef*)(z + start); s.avail_in = packed;
+                int r;
+                do {
+                    s.next_out = out; s.avail_out = sizeof out;
+                    r = inflate(&s, Z_NO_FLUSH);
+                    const size_t got = sizeof out - s.avail_out;
+                    if (got && fwrite(out, 1, got, f) != got) ok = 0;
+                    done += got;
+                } while (ok && r == Z_OK);
+                ok = ok && r == Z_STREAM_END;
+                inflateEnd(&s);
+            }
+        }
+        if (fclose(f)) ok = 0;
+        if (!ok || done != size) { snprintf(why, wn, "the zip entry %s is damaged", name); return 0; }
+        if (!strcmp(name + cl + 1, "text.txt")) text = 1;
+    }
+    if (!text) { snprintf(why, wn, "the pack has no text"); return 0; }
+    return 1;
+}
+
+static int lang_install(const LangPack* k, char* why, size_t wn)
+{
+    colo_online_net(1);
+    size_t len = 0;
+    u8* z = (u8*)colo_https_get(k->url, k->size, &len, why, wn);
+    if (!z) return 0;
+    Sha256Context c; sha256ContextCreate(&c); sha256ContextUpdate(&c, z, len);
+    u8 h[32]; char hex[65];
+    sha256ContextGetHash(&c, h);
+    for (int i = 0; i < 32; i++) snprintf(hex + i * 2, 3, "%02x", h[i]);
+    if (len != k->size || strcmp(hex, k->sha256)) { snprintf(why, wn, "the download was incomplete or changed: try again"); free(z); return 0; }
+    char dir[600], stage[700], target[700], mark[800];
+    snprintf(dir, sizeof dir, "%s/languages", DIR_);
+    mkdir(dir, 0777);
+    snprintf(stage, sizeof stage, "%s/.%s-new", dir, k->code);
+    snprintf(target, sizeof target, "%s/%s", dir, k->code);
+    remove_tree(stage);
+    int ok = lang_unzip(z, len, k->code, stage, why, wn);
+    free(z);
+    if (ok) {   /* the marker the PC launcher reads to tell this download from another (language-packs.js installed) */
+        snprintf(mark, sizeof mark, "%s/.release", stage);
+        FILE* f = fopen(mark, "wb");
+        ok = f != NULL;
+        if (f) { fprintf(f, "{\"sha256\":\"%s\"}\n", k->sha256); ok = fclose(f) == 0; }
+        if (!ok) snprintf(why, wn, "can't write to the SD card");
+    }
+    if (ok) {
+        remove_tree(target);   /* (a broken folder of an earlier try) */
+        if (rename(stage, target)) { ok = 0; snprintf(why, wn, "can't move the pack into place"); }
+    }
+    if (!ok) remove_tree(stage);
+    return ok;
+}
+
+static void lang_tick(void)
+{
+    if (lang_stage == 1) { lang_stage = 2; return; }   /* (the frame that says "Downloading" is shown first) */
+    if (lang_stage != 2) return;
+    lang_stage = 0;
+    const LangPack* k = lang_want;
+    char why[240];
+    if (lang_install(k, why, sizeof why)) { colo_log("launcher: language pack %s downloaded\n", k->code); play(); }
+    else { colo_log("launcher: language pack %s: %s\n", k->code, why); say("The %s language pack: %s", k->name, why); }
+}
+
 static void play(void)
 {
     if (applet_mode || disc_problem) { say("%s", applet_mode ? "Not enough memory in the Album: start the Homebrew Menu by holding R while starting a game." : disc_problem); return; }
     char f[512];
     hc_flush(1);   /* a colour still being picked goes into hero-colors.txt first */
-    if (language_folder(f, sizeof f) < 0) { say("That language pack isn't on the SD card: make it with switch-port/sd-extras.js on a PC (it goes in %s).", f); return; }
+    if (language_folder(f, sizeof f) < 0) {
+        const LangPack* k = lang_pack(row_value("language"));
+        if (!k) { say("That language pack isn't on the SD card: put its folder in %s.", f); return; }
+        lang_want = k; lang_stage = 1;
+        say("Downloading the %s language pack (%.1f MB)...", k->name, k->size / 1048576.0);
+        return;
+    }
     if (generations_file(f, sizeof f) < 0) { say("Those later generations aren't on the SD card: make them with switch-port/sd-extras.js on a PC from your disc."); return; }
 #ifdef ORRE_LAUNCHER
     {   /* the game's NRO, started by the Homebrew loader as this one exits */

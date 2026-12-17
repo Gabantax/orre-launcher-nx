@@ -50,7 +50,7 @@ def main():
                 p = os.path.join(root, n)
                 copy(p, os.path.join(STAGE, os.path.relpath(p, src)))
     # the launcher, built from the launcher's own files by switch-port/launcher/gen.js (setup.sh runs it first)
-    for n in ('launcher_data.c', 'launcher_text.h', 'launcher_tables.h'):
+    for n in ('launcher_data.c', 'launcher_text.h', 'launcher_tables.h', 'launcher_langs.h'):
         gen = os.path.join(WORK, 'launcher', n)
         if os.path.isfile(gen): copy(gen, os.path.join(STAGE, 'host', n))
         else: sys.exit('prepare.py: no %s: run ./setup.sh build (it makes it with node launcher/gen.js). Nothing was built.' % gen)

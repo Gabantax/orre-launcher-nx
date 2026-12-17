@@ -38,6 +38,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -297,11 +298,19 @@ static void server_host(char* host, size_t size, int* tls, int* port)
 }
 
 /* A TLS connection to the room server (its host in host). 0 and a reason in why on failure. */
+static int tls_open_to(Ws* w, const char* host, int port, int verify, char* why, size_t why_size);
+
 static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_size)
 {
     int tls, port;
     server_host(host, host_size, &tls, &port);
     if (!tls) { snprintf(why, why_size, "the room server has to be https"); return 0; }
+    return tls_open_to(w, host, port, 1, why, why_size);
+}
+
+/* verify 0: the server's certificate is not checked (a download whose content the caller checks by its hash) */
+static int tls_open_to(Ws* w, const char* host, int port, int verify, char* why, size_t why_size)
+{
     struct addrinfo hints = {0}, *res = NULL;
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
@@ -333,13 +342,13 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
     }
     /* The server's certificate chain is checked against CA_ROOTS_PEM, the host name and the dates. A console whose clock is far
      * off is shut out too: it can't tell a valid certificate from an expired one, and its message says to set the clock. */
-    if (mbedtls_x509_crt_parse(&w->ca, (const unsigned char*)CA_ROOTS_PEM, sizeof CA_ROOTS_PEM) < 0) {
+    if (verify && mbedtls_x509_crt_parse(&w->ca, (const unsigned char*)CA_ROOTS_PEM, sizeof CA_ROOTS_PEM) < 0) {
         snprintf(why, why_size, "TLS couldn't start (the trusted certificates)");
         ws_close(w);
         return 0;
     }
     mbedtls_ssl_conf_ca_chain(&w->conf, &w->ca, NULL);
-    mbedtls_ssl_conf_authmode(&w->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
+    mbedtls_ssl_conf_authmode(&w->conf, verify ? MBEDTLS_SSL_VERIFY_OPTIONAL : MBEDTLS_SSL_VERIFY_NONE);
     mbedtls_ssl_conf_rng(&w->conf, mbedtls_ctr_drbg_random, &w->drbg);
     if (mbedtls_ssl_setup(&w->ssl, &w->conf) || mbedtls_ssl_set_hostname(&w->ssl, host)) {
         snprintf(why, why_size, "TLS couldn't start");
@@ -353,7 +362,7 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
             ws_close(w);
             return 0;
         }
-    const uint32_t bad = mbedtls_ssl_get_verify_result(&w->ssl);
+    const uint32_t bad = verify ? mbedtls_ssl_get_verify_result(&w->ssl) : 0;
     if (bad) {
         if (bad & (MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE))
             snprintf(why, why_size, "the room server's certificate isn't valid at this date (0x%x): set the console's date and time", (unsigned)bad);
@@ -506,6 +515,69 @@ static const char* unsupported(const char* rules)
 }
 
 /* ------------------------------------------------------------------ the launcher's Online page (swonline.h) */
+
+/* The body of an https URL (malloc'd), at most max bytes, or NULL and why. Follows up to 4 redirects (GitHub's release files
+ * come from another host). The certificate is not checked: the caller checks the file's hash (language packs). */
+unsigned char* colo_https_get(const char* url, size_t max, size_t* out_len, char* why, size_t why_size)
+{
+    char cur[2048];
+    snprintf(cur, sizeof cur, "%s", url);
+    for (int hop = 0; hop < 5; hop++) {
+        if (strncmp(cur, "https://", 8)) { snprintf(why, why_size, "the download isn't an https address"); return NULL; }
+        char host[256];
+        const char* path = strchr(cur + 8, '/');
+        const size_t hl = path ? (size_t)(path - (cur + 8)) : strlen(cur + 8);
+        if (!hl || hl >= sizeof host) { snprintf(why, why_size, "the download address is wrong"); return NULL; }
+        memcpy(host, cur + 8, hl);
+        host[hl] = 0;
+        if (!path) path = "/";
+        Ws w = { .fd = -1 };
+        if (!tls_open_to(&w, host, 443, 0, why, why_size)) return NULL;
+        char req[2600];
+        const int n = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: colosseum-switch\r\nAccept: */*\r\n\r\n", path, host);
+        if (n >= (int)sizeof req || !tls_write_all(&w, req, (size_t)n)) { snprintf(why, why_size, "the download address is too long or the connection closed"); ws_close(&w); return NULL; }
+        const size_t cap = max + 16384;   /* the body and its headers */
+        unsigned char* buf = malloc(cap + 1);
+        size_t len = 0;
+        if (!buf) { snprintf(why, why_size, "out of memory"); ws_close(&w); return NULL; }
+        for (;;) {
+            if (!mbedtls_ssl_get_bytes_avail(&w.ssl)) {   /* (a server that stops answering doesn't hold the launcher) */
+                struct pollfd p = { w.fd, POLLIN, 0 };
+                if (poll(&p, 1, 20000) <= 0) { snprintf(why, why_size, "the download stopped (no data for 20 s)"); free(buf); ws_close(&w); return NULL; }
+            }
+            if (len == cap) { snprintf(why, why_size, "the download is bigger than it should be"); free(buf); ws_close(&w); return NULL; }
+            const int r = mbedtls_ssl_read(&w.ssl, buf + len, cap - len);
+            if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
+            if (r <= 0) break;   /* closed: HTTP/1.0 ends the body so */
+            len += (size_t)r;
+        }
+        ws_close(&w);
+        buf[len] = 0;
+        char* body = strstr((char*)buf, "\r\n\r\n");
+        if (len < 12 || strncmp((char*)buf, "HTTP/1.", 7) || !body) { snprintf(why, why_size, "the server didn't answer"); free(buf); return NULL; }
+        body += 4;
+        const int status = atoi((char*)buf + 9);
+        if (status >= 300 && status < 400) {
+            char* loc = NULL;
+            for (char* l = strstr((char*)buf, "\r\n"); l && l < body; l = strstr(l + 2, "\r\n"))
+                if (!strncasecmp(l + 2, "Location:", 9)) { loc = l + 11; break; }
+            char* end = loc ? strstr(loc, "\r\n") : NULL;
+            if (!loc || !end) { snprintf(why, why_size, "the server moved the file without saying where"); free(buf); return NULL; }
+            *end = 0;
+            while (*loc == ' ') loc++;
+            if (*loc == '/') snprintf(cur, sizeof cur, "https://%s%s", host, loc);
+            else snprintf(cur, sizeof cur, "%s", loc);
+            free(buf);
+            continue;
+        }
+        if (status != 200) { snprintf(why, why_size, "the server answered %d", status); free(buf); return NULL; }
+        *out_len = len - (size_t)(body - (char*)buf);
+        memmove(buf, body, *out_len);
+        return buf;
+    }
+    snprintf(why, why_size, "too many redirects");
+    return NULL;
+}
 
 /* path on the room server, its body (malloc'd, NUL ended) or NULL and why. HTTP/1.0: the answer comes whole, not in
  * chunks, and ends as the server closes. */
