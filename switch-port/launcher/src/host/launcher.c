@@ -1114,8 +1114,10 @@ static void fill_round(float x, float y, float w, float h, float rad, unsigned c
     SDL_RenderFillRectF(ren, &mid);
     float step = 1 / px;
     for (float dy = 0; dy < rad; dy += step) {
-        float t = rad - dy - step / 2, in = rad - sqrtf(fmaxf(0, rad * rad - t * t));
-        SDL_FRect top = {x + in, y + dy, w - 2 * in, step}, bot = {x + in, y + h - dy - step, w - 2 * in, step};
+        /* (the last strip stops at the middle rectangle: where a strip reached into it, a see-through colour lay twice, a line) */
+        const float sh = fminf(step, rad - dy);
+        float t = rad - dy - sh / 2, in = rad - sqrtf(fmaxf(0, rad * rad - t * t));
+        SDL_FRect top = {x + in, y + dy, w - 2 * in, sh}, bot = {x + in, y + h - dy - sh, w - 2 * in, sh};
         SDL_RenderFillRectF(ren, &top);
         SDL_RenderFillRectF(ren, &bot);
     }
@@ -1448,7 +1450,8 @@ enum { I_NAV, I_SUBTAB, I_ROW, I_PLAY, I_BACKUP, I_PICK, I_RESTORE, I_AUTOBK, I_
        /* the Story editor's (storypage.h) */
        I_SE_VERSION, I_SE_VBUTTON, I_SE_PLAY, I_SE_VIEW, I_SE_SEARCH, I_SE_NAV, I_SE_CARD, I_SE_STAGE, I_SE_AFTER, I_SE_UNLINK, I_SE_RESET, I_SE_TILE, I_SE_ADD,
        I_SE_FIELD, I_SE_PICK, I_SE_PSEARCH, I_SE_SHOPROW, I_SE_SHOPMENU, I_SE_SHOPADD, I_SE_SHOPRESET, I_HOST, I_HOSTLIST,
-       I_TB_PARTY, I_TB_PBTN, I_TB_SET, I_TB_F, I_TB_SLOT, I_TB_PICK, I_TB_PSEARCH, I_TB_MENU, I_TB_RULE, I_TB_FILE, I_TB_WATCH };
+       I_TB_PARTY, I_TB_PBTN, I_TB_SET, I_TB_F, I_TB_SLOT, I_TB_PICK, I_TB_PSEARCH, I_TB_MENU, I_TB_RULE, I_TB_FILE, I_TB_WATCH,
+       I_TABSTEP };
 typedef struct { SDL_FRect r; int kind, arg, touch_only; } Item;
 static Item items[256];
 static int nitems;
@@ -1461,6 +1464,9 @@ static int page_adjacent(int current, int direction)
             return TOPBAR_ORDER[(i + (direction < 0 ? NPAGES - 1 : 1)) % NPAGES];
     return P_PLAY;
 }
+/* The top bar is one strip of every page (TOPBAR_ORDER), the way game menus with shoulder-button tabs do it: it scrolls so the open
+ * tab is always in view, the arrows at its ends step a page by touch. */
+static float tab_scroll;
 static int in_nav;   /* Settings: the focus is in the list of sections (left), not on the settings */
 static float settings_scroll, detail_scroll;
 static const char* asking;
@@ -1473,7 +1479,7 @@ static void item(int kind, int arg, float x, float y, float w, float h, int touc
 {
     if (nitems < 256) items[nitems++] = (Item){{x, y, w, h}, kind, arg, touch_only};
 }
-static int focusable(const Item* it) { return it->kind != I_NAV && it->kind != I_SUBTAB && !it->touch_only; }
+static int focusable(const Item* it) { return it->kind != I_NAV && it->kind != I_SUBTAB && it->kind != I_TABSTEP && !it->touch_only; }
 static int focused_kind = -1, focused_arg = -1;   /* the focused item (last frame's) */
 static int is_focused(int kind, int arg) { return !asking && focused_kind == kind && focused_arg == arg; }
 static void hero_preview_draw(float x, float y, float w, float h);
@@ -1498,18 +1504,35 @@ static void draw_topbar(void)
     text(F_LABEL, 74, 10, 0xffffff, 255, LEFT, ld->str->brand);
     char v[128]; snprintf(v, sizeof v, "Launcher %s · Game %s · Nintendo Switch", ld->str->launcher_version, ld->str->game_pin);
     text(F_TINY, 75, 38, 0xeacbe2, 255, LEFT, v);
-    float x = 1258, pad = 32, all = 0;
-    for (int i = 0; i < NPAGES; i++) all += text_width(F_BODY, page_name(TOPBAR_ORDER[i])) + 38;
-    const float room = 1258 - 74 - text_width(F_LABEL, ld->str->brand) - 20;
-    if (all > room) pad = fmaxf(12, 32 - (all - room) / NPAGES);   /* (nine pages: narrower tabs, not over the brand) */
-    for (int i = NPAGES - 1; i >= 0; i--) {
-        int p = TOPBAR_ORDER[i];
-        float tw = text_width(F_BODY, page_name(p)) + pad;
-        x -= tw;
-        if (p == page) { fill_round(x, 14, tw, 36, 9, 0xffffff, 0x2c); fill(x + 14, 50, tw - 28, 3, ld->pal->play, 255); }
-        text(F_BODY, x + tw / 2, 20, p == page ? 0xffffff : 0xeacbe2, 255, CENTER, page_name(p));
-        item(I_NAV, p, x, 8, tw, 50, 0);
-        x -= 6;
+    const float vx0 = 74 + text_width(F_LABEL, ld->str->brand) + 52, vx1 = 1230, pad = 32;   /* the strip's window, between the arrows */
+    float w[NPAGES], at[NPAGES], all = 0;
+    for (int i = 0; i < NPAGES; i++) { w[i] = text_width(F_BODY, page_name(TOPBAR_ORDER[i])) + pad; at[i] = all; all += w[i] + 6; }
+    float want = tab_scroll;
+    for (int i = 0; i < NPAGES; i++) if (TOPBAR_ORDER[i] == page) {
+        if (at[i] < want) want = at[i];
+        if (at[i] + w[i] > want + (vx1 - vx0)) want = at[i] + w[i] - (vx1 - vx0);
+    }
+    want = fmaxf(0, fminf(want, fmaxf(0, all - 6 - (vx1 - vx0))));
+    tab_scroll += (want - tab_scroll) * 0.35f;
+    if (fabsf(want - tab_scroll) < 0.5f) tab_scroll = want;
+    const float left = all - 6 <= vx1 - vx0 ? vx1 - (all - 6) : vx0;   /* (all of them fit: right-aligned as before) */
+    SDL_Rect clip = {(int)vx0, 0, (int)(vx1 - vx0), 64};
+    SDL_RenderSetClipRect(ren, &clip);
+    for (int i = 0; i < NPAGES; i++) {
+        const int t = TOPBAR_ORDER[i], here = t == page;
+        const float x = left + at[i] - (all - 6 <= vx1 - vx0 ? 0 : tab_scroll);
+        if (x + w[i] < vx0 || x > vx1) continue;
+        if (here) { fill_round(x, 14, w[i], 36, 9, 0xffffff, 0x2c); fill(x + 14, 50, w[i] - 28, 3, ld->pal->play, 255); }
+        text(F_BODY, x + w[i] / 2, 20, here ? 0xffffff : 0xeacbe2, 255, CENTER, page_name(t));
+        const float cx = fmaxf(x, vx0), cw = fminf(x + w[i], vx1) - cx;
+        item(I_NAV, t, cx, 8, cw, 50, 0);
+    }
+    SDL_RenderSetClipRect(ren, NULL);
+    if (all - 6 > vx1 - vx0) {   /* the arrows, with the buttons that do the same */
+        text(F_BODY, vx0 - 26, 20, 0xffffff, tab_scroll > 0.5f ? 255 : 90, CENTER, "<");
+        text(F_BODY, vx1 + 14, 20, 0xffffff, want < all - 6 - (vx1 - vx0) - 0.5f ? 255 : 90, CENTER, ">");
+        item(I_TABSTEP, -1, vx0 - 44, 4, 36, 56, 0);
+        item(I_TABSTEP, 1, vx1 - 4, 4, 36, 56, 0);
     }
 }
 
@@ -4094,6 +4117,7 @@ static void activate(int kind, int arg, int dir)
 {
     switch (kind) {
     case I_NAV: go(arg); break;
+    case I_TABSTEP: go(page_adjacent(page, arg)); break;
     case I_SUBTAB: subtab = arg; settings_scroll = 0; focus[P_SETTINGS] = 0; in_nav = 1; break;
     case I_PLAY: play(); break;
     case I_ROW: change_row(arg, dir); break;

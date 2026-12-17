@@ -25,6 +25,7 @@
 #ifdef __SWITCH__
 #include "colo.h"
 #include <switch.h>
+#include "frametap.h"
 #include <strings.h>
 #include <malloc.h>
 #include <errno.h>
@@ -913,7 +914,7 @@ static int console_docked(void) { return appletGetOperationMode() == AppletOpera
 static volatile int mode_now = -1;
 int colo_horizon_docked(void)
 {
-    return console_docked();
+    return colo_output_1080();   /* (docked, or Switch Frame Tap running: frametap.h; the clocks go by console_docked) */
 }
 /* sms_gx's present (gx_platform.cpp, patch 29): the mode to draw for now, -1 before the first poll */
 int port_display_docked(void) { return mode_now; }

@@ -112,6 +112,12 @@
         "options": [{ "value": "1", "label": "At start", "env": "SMS_GX_LOAD_ALL=1" }, { "value": "0", "label": "On the fly", "env": "SMS_GX_LOAD_ALL=0" }], "default": "1" }
     ],
     "display": [
+      { "id": "switch.outputSize", "label": "Output size", "help": "The picture the game sends to the screen. Auto: 1080p, with the game drawn at 2x, when the console is docked or Switch Frame Tap is streaming (it streams the picture in the size it is sent), else 720p at 1.5x. The launcher follows the same rule. 1080p is heavier for the GPU in handheld.",
+        "options": [
+          { "value": "auto", "label": "Auto (1080p when docked or streaming)", "env": "" },
+          { "value": "720", "label": "Always 720p (1.5x)", "env": "COLO_OUTPUT=720" },
+          { "value": "1080", "label": "Always 1080p (2x)", "env": "COLO_OUTPUT=1080" }
+        ], "default": "auto" },
       { "id": "switch.adaptiveFps", "label": "Hold the frame rate", "help": "Where the console cannot keep 60 fps (Phenac's water), the game moves at the GameCube's even 30 until it can again, instead of stuttering.",
         "options": [{ "value": "1", "label": "Adaptive", "env": "COLO_FPS_ADAPTIVE=1" }, { "value": "0", "label": "Always 60", "env": "COLO_FPS_ADAPTIVE=0" }], "default": "0" }
     ]

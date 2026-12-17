@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include "horizon.h"
+#include "frametap.h"
 
 /* the launcher's typeface, as hdfont.c has it in the games */
 __asm__(".section .rodata\n.balign 16\n.globl colo_inter_ttf\ncolo_inter_ttf:\n.incbin \"" INTER_TTF "\"\n"
@@ -21,7 +22,7 @@ void colo_log(const char* fmt, ...)
     if (logf) { vfprintf(logf, fmt, a); fflush(logf); }
     va_end(a);
 }
-int colo_horizon_docked(void) { return appletGetOperationMode() == AppletOperationMode_Console; }
+int colo_horizon_docked(void) { return colo_output_1080(); }   /* (docked, or Switch Frame Tap running) */
 
 int colo_switch_launcher(void);
 
