@@ -1370,6 +1370,89 @@ void __libnx_exception_handler(ThreadExceptionDump* ctx)
     svcExitProcess();
 }
 
+/* Controller shortcuts, read from the pads on a thread of their own (started by the GX thread, gx_gxthread.cpp):
+ *   L3 + R3 (both stick clicks)       the cheat menu (the PC's F9); with ZL held, the warp menu (F8). The menus are made for a keyboard:
+ *                                     while one is open the D-pad is the arrows, A is Enter and B is Escape (SDL key events pushed here)
+ *   COLO_HD_TOGGLE (the launcher's HD textures shortcut: R3, or ZL, ZR, Minus with R3)   the HD texture pack off and on while the game runs, to compare; a banner says which */
+#include <SDL2/SDL_events.h>
+#include <SDL2/SDL_keyboard.h>
+extern int colo_hd_toggle_flip(void);
+extern void GXPC_ExtOverlaySet(int panel, const char* text);
+extern int GXPC_GameInputBlocked(void);
+extern int colo_warp_menu_open(void);   /* gx_gxthread.cpp */
+
+static void push_key(SDL_Scancode sc)
+{
+    SDL_Event e;
+    memset(&e, 0, sizeof e);
+    e.type = SDL_KEYDOWN;
+    e.key.state = SDL_PRESSED;
+    e.key.keysym.scancode = sc;
+    e.key.keysym.sym = SDL_GetKeyFromScancode(sc);
+    SDL_PushEvent(&e);
+    e.type = SDL_KEYUP;
+    e.key.state = SDL_RELEASED;
+    SDL_PushEvent(&e);
+}
+
+static void* pad_shortcuts_main(void* arg)
+{
+    const char* e = getenv("COLO_HD_TOGGLE");   /* r3, zl+r3, zr+r3, minus+r3 (the launcher's HD textures shortcut row; 1: r3) */
+    const int hd = e && *e && *e != '0';
+    const u64 mod = !hd ? 0 : !strncmp(e, "zl+", 3) ? HidNpadButton_ZL : !strncmp(e, "zr+", 3) ? HidNpadButton_ZR : !strncmp(e, "minus+", 6) ? HidNpadButton_Minus : 0;
+    (void)arg;
+    PadState pads[2];
+    padInitialize(&pads[0], HidNpadIdType_Handheld);
+    padInitialize(&pads[1], HidNpadIdType_No1);
+    static const struct { u64 button; SDL_Scancode key; } nav[] = {
+        {HidNpadButton_Up, SDL_SCANCODE_UP}, {HidNpadButton_Down, SDL_SCANCODE_DOWN}, {HidNpadButton_Left, SDL_SCANCODE_LEFT},
+        {HidNpadButton_Right, SDL_SCANCODE_RIGHT}, {HidNpadButton_A, SDL_SCANCODE_RETURN}, {HidNpadButton_B, SDL_SCANCODE_ESCAPE}};
+    u64 prev = 0, since[6] = {0}, now_ms = 0;
+    int chord = 0;
+    for (;; now_ms += 16) {
+        u64 held = 0;
+        for (int i = 0; i < 2; i++) { padUpdate(&pads[i]); held |= padGetButtons(&pads[i]); }
+        const int l3 = !!(held & HidNpadButton_StickL), r3 = !!(held & HidNpadButton_StickR);
+        if (l3 && r3 && !chord) {
+            chord = 1;
+            push_key((held & HidNpadButton_ZL) ? SDL_SCANCODE_F8 : SDL_SCANCODE_F9);
+            colo_log("pad: L3+R3%s\n", (held & HidNpadButton_ZL) ? "+ZL: the warp menu" : ": the cheat menu");
+        } else if (!l3 && !r3) {
+            chord = 0;
+        }
+        /* R3 alone: on its release (so L3 + R3 isn't one); with ZL, ZR or Minus held: on its press */
+        if (hd && !l3 && !chord && !(prev & HidNpadButton_StickL) &&
+            (mod ? r3 && !(prev & HidNpadButton_StickR) && (held & mod) : (prev & HidNpadButton_StickR) && !r3)) {
+            const int on = colo_hd_toggle_flip();
+            colo_log("HD textures %s (R3)\n", on ? "on" : "off");
+            GXPC_ExtOverlaySet(2, on ? "HD textures: ON" : "HD textures: OFF");
+            svcSleepThread(1500000000ll);
+            GXPC_ExtOverlaySet(2, "");
+        }
+        /* the cheat menu is for a keyboard: the pad drives it here, the D-pad repeating while held (the warp menu reads the pad itself) */
+        if (GXPC_GameInputBlocked() && !colo_warp_menu_open() && !chord) {
+            for (int k = 0; k < 6; k++) {
+                if (!(held & nav[k].button)) { since[k] = 0; continue; }
+                if (!since[k]) { since[k] = now_ms + 1; push_key(nav[k].key); }
+                else if (k < 4 && now_ms - since[k] > 400 && (now_ms - since[k]) % 112 < 16) push_key(nav[k].key);
+            }
+        } else {
+            for (int k = 0; k < 6; k++) since[k] = held & nav[k].button ? 1 : 0;   /* (a press that opened the menu isn't a first key) */
+        }
+        prev = held;
+        svcSleepThread(16000000ll);
+    }
+    return NULL;
+}
+
+void colo_pad_shortcuts_start(void)
+{
+    static int once;
+    if (once++) return;
+    pthread_t t;
+    if (pthread_create(&t, NULL, pad_shortcuts_main, NULL) == 0) pthread_detach(t);
+}
+
 void colo_crash_install(void) {}
 
 /* The game's own panic (fn_800060F0: message, then file and line), as crash.c has it elsewhere. The

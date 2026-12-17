@@ -33,7 +33,7 @@ constexpr uint32_t kImgDescs = 8192, kSmpDescs = 2048;
 constexpr uint32_t kUniSlab = 4u << 20, kStageSlab = 12u << 20;  // host memory per segment
 constexpr uint32_t kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 constexpr uint32_t kCpuRead = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;  // the CPU reads what the GPU wrote
-constexpr GLenum kDXT1 = 0x83F0, kDXT1A = 0x83F1, kMaxAniso = 0x84FE, kMaxAnisoLimit = 0x84FF;
+constexpr GLenum kDXT1 = 0x83F0, kDXT1A = 0x83F1, kDXT3 = 0x83F2, kDXT5 = 0x83F3, kBPTC = 0x8E8C, kMaxAniso = 0x84FE, kMaxAnisoLimit = 0x84FF;
 
 inline uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }
 inline uint64_t alignUp64(uint64_t v, uint64_t a) { return (v + a - 1) & ~(a - 1); }

@@ -1,6 +1,8 @@
 // The GX thread and its queue (see gx_gxthread.h). Nintendo Switch only, SMS_GX_THREAD=1.
 #include "gx_gxthread.h"
 #include "gx_internal.h"
+#include "gx_settings_extra.h"
+#include "gx_warp_menu.h"
 #include "sms_gx/gx_pc.h"
 #include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace (host/frametrace.h)
 namespace gx { uint64_t g_dbgItems; }  // COLO_FT: DEBUG, the GX thread's queue items (gx_render.cpp write stats)
@@ -370,7 +372,16 @@ void logFrame() {
     s_logFrames = 0;
 }
 
+extern "C" void colo_pad_shortcuts_start(void);   // host/horizon.c: L3+R3 menus, COLO_HD_TOGGLE
+extern "C" int colo_warp_menu_open(void) { return gx::warpMenuVisible(); }   // (it reads the pad itself: horizon.c sends it no keys)
+extern "C" int colo_hd_toggle_flip(void) {
+    const bool on = !gx::hiresActive();
+    gx::hiresSetActive(on);
+    return on;
+}
+
 void start() {
+    colo_pad_shortcuts_start();
     if (gxt::g_running.load() || !enabled()) return;
     gxt::s_ring = static_cast<uint8_t*>(malloc(gxt::kRing));
     if (!gxt::s_ring) {

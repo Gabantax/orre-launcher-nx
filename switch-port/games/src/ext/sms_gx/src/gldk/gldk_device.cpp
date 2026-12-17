@@ -313,7 +313,8 @@ bool makeImage(Texture& t, DkImageFormat fmt, uint32_t w, uint32_t h, uint32_t l
     lm.mipLevels = levels;
     // why: a block-compressed image that is 8 block rows high or less must be one GOB tall: with the default tile size the copy engine
     // wrote the second GOB column 1024 bytes in while the image's size is 1024 (a 64x32 BC1 filled the next image's memory)
-    if ((fmt == DkImageFormat_RGB_BC1 || fmt == DkImageFormat_RGBA_BC1) && (h + 3) / 4 <= 8) {
+    if ((fmt == DkImageFormat_RGB_BC1 || fmt == DkImageFormat_RGBA_BC1 || fmt == DkImageFormat_RGBA_BC3 || fmt == DkImageFormat_RGBA_BC7_Unorm) &&
+        (h + 3) / 4 <= 8) {
         lm.flags |= DkImageFlags_CustomTileSize;
         lm.tileSize = DkTileSize_OneGob;
     }

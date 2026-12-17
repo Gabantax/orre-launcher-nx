@@ -260,7 +260,7 @@ void x_glVertexAttribI4ui(GLuint i, GLuint x, GLuint y, GLuint z, GLuint w) {
 // ------------------------------------------------------------------ textures
 
 uint32_t levelBytes(const Texture& t, uint32_t w, uint32_t h) {
-    return t.compressed ? ((w + 3) / 4) * ((h + 3) / 4) * 8 : w * h * t.bpp;
+    return t.compressed ? ((w + 3) / 4) * ((h + 3) / 4) * t.bpp : w * h * t.bpp;
 }
 
 void setFormat(Texture& t, GLenum ifmt) {
@@ -486,9 +486,9 @@ void x_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xo, GLint yo,
     if (v.data.empty()) v.data.assign(levelBytes(*t, v.w, v.h), 0);
     const uint32_t bw = (uint32_t(w) + 3) / 4, bh = (uint32_t(h) + 3) / 4, stride = (v.w + 3) / 4;
     for (uint32_t by = 0; by < bh; by++) {
-        const size_t d = (size_t(yo / 4 + by) * stride + size_t(xo / 4)) * 8;
-        if (d + size_t(bw) * 8 > v.data.size()) return;
-        memcpy(&v.data[d], src + size_t(by) * bw * 8, size_t(bw) * 8);
+        const size_t d = (size_t(yo / 4 + by) * stride + size_t(xo / 4)) * t->bpp;
+        if (d + size_t(bw) * t->bpp > v.data.size()) return;
+        memcpy(&v.data[d], src + size_t(by) * bw * t->bpp, size_t(bw) * t->bpp);
     }
 }
 
@@ -886,6 +886,10 @@ DkImageFormat dkFormat(GLenum f, bool& compressed, bool& depth, uint32_t& bpp) {
             return DkImageFormat_Z24S8;
         case kDXT1: compressed = true; bpp = 8; return DkImageFormat_RGB_BC1;
         case kDXT1A: compressed = true; bpp = 8; return DkImageFormat_RGBA_BC1;
+        // (16 bytes a block: texture packs in DDS, tools/texpak makes BC1 and BC7)
+        case kDXT3: compressed = true; bpp = 16; return DkImageFormat_RGBA_BC2;
+        case kDXT5: compressed = true; bpp = 16; return DkImageFormat_RGBA_BC3;
+        case kBPTC: compressed = true; bpp = 16; return DkImageFormat_RGBA_BC7_Unorm;
         default: return DkImageFormat_None;
     }
 }

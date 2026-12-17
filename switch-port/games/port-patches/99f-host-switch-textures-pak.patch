@@ -1,0 +1,27 @@
+diff --git a/host/bundle.c b/host/bundle.c
+--- a/host/bundle.c
++++ b/host/bundle.c
+@@ -5,6 +5,9 @@
+  * {"COLOPAK1", u64 index offset, u64 index size, u64 count}, all little-endian, offsets from the
+  * start of the file. Nothing is extracted: a file is read from the executable when asked for. */
+ #include "colo.h"
++#ifdef __SWITCH__
++#include "horizon.h"   /* (COLO_SWITCH_DIR) */
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #ifdef _WIN32
+@@ -63,8 +66,13 @@ static void open_bundle(void)
+     char self[4096]; uint32_t selfn = sizeof self;
+     if (_NSGetExecutablePath(self, &selfn) != 0) return;
+     fd = open(self, O_RDONLY | O_CLOEXEC);
++#else
++#ifdef __SWITCH__
++    /* a Switch NRO has no bundle appended: the texture pack the player's PC made for it (switch-port/tools/texpak) is read in place */
++    fd = open(COLO_SWITCH_DIR "/textures.pak", O_RDONLY | O_CLOEXEC);
+ #else
+     fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
++#endif
+ #endif
+     if (fd < 0) return;
+     off_t e = lseek(fd, 0, SEEK_END);

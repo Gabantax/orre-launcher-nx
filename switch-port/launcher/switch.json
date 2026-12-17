@@ -68,7 +68,7 @@
       "textures": false, "textureLoading": "stage", "switch.loadAllShaders": "1"
     },
     "_free": "Rows of the tab that stay the player's choice without the override: HD models, off by default (defaults).",
-    "free": ["hdModels"],
+    "free": ["hdModels", "switch.hdToggle"],
     "override": {
       "id": "switch.overrideGraphics", "group": "Switch tuning", "label": "Override Switch graphics settings",
       "help": "The settings below are tuned for the Switch, so the game runs as smoothly as it can, handheld and docked. Turn this on to choose them yourself. Your choices then replace the Switch's tuning, and the frame rate may drop or stutter.",
@@ -100,6 +100,14 @@
         ], "default": "auto" }
     ],
     "graphics": [
+      { "id": "switch.hdToggle", "label": "HD textures shortcut", "help": "A button (or two) that turns the HD textures off and on while you play, to compare them with the original ones; a note in the middle of the screen says which. Needs HD textures turned on above. Choose one that the game does not use: the stick click is free. Off: no shortcut.",
+        "options": [
+          { "value": "off", "label": "Off", "env": "" },
+          { "value": "r3", "label": "R3 (right stick click)", "env": "COLO_HD_TOGGLE=r3" },
+          { "value": "zl", "label": "ZL + R3", "env": "COLO_HD_TOGGLE=zl+r3" },
+          { "value": "zr", "label": "ZR + R3", "env": "COLO_HD_TOGGLE=zr+r3" },
+          { "value": "minus", "label": "Minus + R3", "env": "COLO_HD_TOGGLE=minus+r3" }
+        ], "default": "off" },
       { "id": "switch.loadAllShaders", "label": "Shaders", "help": "At start: every shader the game has drawn before is prepared behind the loading screen, so nothing stutters while playing (the first start takes a few minutes, later ones seconds). On the fly: a shorter start, but a stutter the first time something is drawn.",
         "options": [{ "value": "1", "label": "At start", "env": "SMS_GX_LOAD_ALL=1" }, { "value": "0", "label": "On the fly", "env": "SMS_GX_LOAD_ALL=0" }], "default": "1" }
     ],

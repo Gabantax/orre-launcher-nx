@@ -1,0 +1,16 @@
+diff --git a/ext/sms_gx/src/gx_warp_menu.cpp b/ext/sms_gx/src/gx_warp_menu.cpp
+--- a/ext/sms_gx/src/gx_warp_menu.cpp
++++ b/ext/sms_gx/src/gx_warp_menu.cpp
+@@ -331,7 +331,12 @@ bool onButton(const SDL_ControllerButtonEvent& ev) {
+     }
+     if (!s_visible) return false;
+     s_heldButton[b] = true;
++#ifdef __SWITCH__
++    // SDL names the Switch's buttons by place (the Switch's A is SDL's B, as host/pad.cpp reads them): A confirms, B goes back
++    switch (b == SDL_CONTROLLER_BUTTON_A ? SDL_CONTROLLER_BUTTON_B : b == SDL_CONTROLLER_BUTTON_B ? SDL_CONTROLLER_BUTTON_A : b) {
++#else
+     switch (b) {
++#endif
+     case SDL_CONTROLLER_BUTTON_DPAD_UP:
+         s_padDir = -1;
+         stepHeld(-1, true);

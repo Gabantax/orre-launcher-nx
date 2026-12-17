@@ -83,7 +83,7 @@ void x_glReadBuffer(GLenum) {}
 
 std::vector<std::string> extensions() {
     return {"GL_ARB_shader_image_load_store", "GL_ARB_buffer_storage", "GL_ARB_sampler_objects", "GL_KHR_parallel_shader_compile",
-            "GL_EXT_texture_compression_s3tc", "GL_ARB_texture_filter_anisotropic"};
+            "GL_EXT_texture_compression_s3tc", "GL_ARB_texture_compression_bptc", "GL_ARB_texture_filter_anisotropic"};
 }
 
 const GLubyte* x_glGetString(GLenum name) {
