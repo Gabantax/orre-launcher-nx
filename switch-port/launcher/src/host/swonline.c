@@ -331,8 +331,8 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
         ws_close(w);
         return 0;
     }
-    /* The server's certificate chain is checked against CA_ROOTS_PEM and the host name. The dates are not: a console's clock
-     * can be wrong (a Switch without a network time), and a wrong date alone must not shut a player out of every room. */
+    /* The server's certificate chain is checked against CA_ROOTS_PEM, the host name and the dates. A console whose clock is far
+     * off is shut out too: it can't tell a valid certificate from an expired one, and its message says to set the clock. */
     if (mbedtls_x509_crt_parse(&w->ca, (const unsigned char*)CA_ROOTS_PEM, sizeof CA_ROOTS_PEM) < 0) {
         snprintf(why, why_size, "TLS couldn't start (the trusted certificates)");
         ws_close(w);
@@ -353,9 +353,12 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
             ws_close(w);
             return 0;
         }
-    const uint32_t bad = mbedtls_ssl_get_verify_result(&w->ssl) & ~(uint32_t)(MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE);
+    const uint32_t bad = mbedtls_ssl_get_verify_result(&w->ssl);
     if (bad) {
-        snprintf(why, why_size, "the room server's certificate isn't trusted (0x%x): someone may be posing as it", (unsigned)bad);
+        if (bad & (MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE))
+            snprintf(why, why_size, "the room server's certificate isn't valid at this date (0x%x): set the console's date and time", (unsigned)bad);
+        else
+            snprintf(why, why_size, "the room server's certificate isn't trusted (0x%x): someone may be posing as it", (unsigned)bad);
         ws_close(w);
         return 0;
     }
