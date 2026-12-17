@@ -1,7 +1,3 @@
-# why: SDL on the Switch (devkitPro's) reads the handheld and controller 1 as one joystick, so a Pro Controller
-# beside a Switch Lite was player 1 too and split-screen co-op had no player 2 (the user, 2026-12-13). With
-# COLO_COOP_PADS=handheld (the launcher's "Player 2 plays on", switch.json) fill() takes players 1 and 2 from
-# games/src/host/horizon.c colo_switch_split_pad: the handheld alone, controller 1 alone. Switch only.
 diff --git a/host/pad.cpp b/host/pad.cpp
 --- a/host/pad.cpp
 +++ b/host/pad.cpp

@@ -1,7 +1,3 @@
-# Pokemon XD records its frame into FIFOs, and the display lists those call went to runCommands, past the display-list cache
-# GXCallDisplayList uses: every model decoded anew each frame. On the Switch (2026-11-22, XD field, handheld, stock clocks)
-# that was ~100k vertices a frame and 40 % of the GX thread, which the game waits for (38-46 fps). Calls from a FIFO go
-# through callDisplayList now, on the Switch only.
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 index 6a3a516..3f94807 100644
 --- a/ext/sms_gx/src/gx_fifo.cpp

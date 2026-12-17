@@ -25,6 +25,7 @@
 #ifdef __SWITCH__
 #include "colo.h"
 #include <switch.h>
+#include <strings.h>
 #include <malloc.h>
 #include <errno.h>
 #include <pthread.h>
@@ -1136,16 +1137,21 @@ __attribute__((constructor)) static void log_host_from_settings(void)
     if (ip[0] && inet_aton(ip, &a)) __nxlink_host = a;
 }
 
-/* With the log on a PC: Atmosphère's newest crash report (sdmc:/atmosphere/crash_reports/*.log), once, into the log:
+/* With the log on a PC: Atmosphère's newest crash report of this program (sdmc:/atmosphere/crash_reports/*.log), once, into the log:
  * a crash on the console reaches the PC without the SD card. Which was sent: COLO_SWITCH_DIR/crash-report-sent.txt. */
 static void send_crash_report(void)
 {
     DIR* d = opendir("sdmc:/atmosphere/crash_reports");
     if (!d) return;
+    /* only this program's: the file name is <time>_<program id>.log, and another program's crash isn't ours to send */
+    u64 program = 0;
+    char mine[24];
+    if (R_FAILED(svcGetInfo(&program, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0))) { closedir(d); return; }
+    snprintf(mine, sizeof mine, "_%016lx.log", (unsigned long)program);
     char newest[256] = "";
     for (struct dirent* e; (e = readdir(d));) {
-        const size_t l = strlen(e->d_name);
-        if (l > 4 && !strcmp(e->d_name + l - 4, ".log") && strcmp(e->d_name, newest) > 0) snprintf(newest, sizeof newest, "%s", e->d_name);
+        const size_t l = strlen(e->d_name), m = strlen(mine);
+        if (l > m && !strcasecmp(e->d_name + l - m, mine) && strcmp(e->d_name, newest) > 0) snprintf(newest, sizeof newest, "%s", e->d_name);
     }
     closedir(d);
     if (!newest[0]) return;

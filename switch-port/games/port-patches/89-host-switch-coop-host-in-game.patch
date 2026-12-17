@@ -1,5 +1,3 @@
-# why: hosting online co-op from inside the game (START -> Settings -> Co-op, or the pause menu's Host Online Game) asks the PC launcher over the launcher link, and on the Switch no launcher runs beside the game, so the page only said "Start the game from the launcher"; on the Switch host/swonline.c takes coop-host, coop-listed and coop-stop in this process and gives back coop-hosted, coop-error and coop-closed. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/netcoop.c b/host/netcoop.c
 --- a/host/netcoop.c
 +++ b/host/netcoop.c

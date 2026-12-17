@@ -1,5 +1,3 @@
-# COLO_TASK_TIMES=1: the game's tasks timed one by one (switch/decomp-patches/42-task-times), every 600 frames in the log, for where a frame's time goes.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/sdk.c b/host/sdk.c
 index 8835ed6..85d31cd 100644
 --- a/host/sdk.c

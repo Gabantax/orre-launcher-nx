@@ -1,8 +1,3 @@
-# Stream ring segments without a stop: before the drawing thread writes a segment of the vertex ring again it waited
-# for the segment's fence, through the GL thread (it has no context of its own), which first ran everything it had
-# queued: a stop of the whole pipeline at each segment (XD's field on the console, 2026-11-22, frame trace).
-# A fence made four presents before (58a counts them) is passed for sure, the window having three buffers, and is not
-# waited for. Switch only (without 58a's present the count stays 0 and every fence is waited for, as before).
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index 4cca7ed..a1390eb 100644
 --- a/ext/sms_gx/src/gx_render.cpp

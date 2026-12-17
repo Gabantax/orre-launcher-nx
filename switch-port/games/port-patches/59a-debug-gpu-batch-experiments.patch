@@ -1,11 +1,3 @@
-# DEBUG, removable: SMS_GX_GPU_EXP=1 cycles every 600 frames through GPU experiments and logs each one's average frame
-# time ("gpu experiment: mode ..."): 0 normal, 4 every draw's fragments cut to 8x8 pixels by the scissor (the vertex
-# work alone), 2 every opaque batch drawn twice (what a draw costs the GPU without state changes); modes 1 (texture
-# binds after a unit's first left out) and 3 (glFlush kicks off) are out of the cycle. To find what makes each of the
-# ~530 batches at Colosseum's building site cost the GPU ~35-40 us at stock clocks (2026-11-24; measured: the draws'
-# own work, ~40 us each drawn again, not texture binds; no kicks: 21 -> 27 ms). And SMS_GX_DUMP_PROGS=1248,1293 writes
-# those GL programs' sources (as "gpu times" names them) to the game's folder. Switch only; without the settings
-# nothing changes.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index 45cd700..0d585cd 100644
 --- a/ext/sms_gx/src/gx_render.cpp

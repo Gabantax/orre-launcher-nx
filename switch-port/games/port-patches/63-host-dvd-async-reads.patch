@@ -1,5 +1,3 @@
-# Asynchronous disc reads (DVDReadAsync) read beside the game on a thread of their own, as the console's drive reads while the game goes on: read at the call, the SD card's read held the game's frame (Phenac at stock handheld clocks: a 50 ms frame every few seconds, 40 ms of it in fsFileRead under fsys's streamed reads). The result reaches the game as before, through its interrupt queue; the block says busy until then. COLO_DVD_ASYNC=0: as before. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/dvd.c b/host/dvd.c
 index e66c9d9..6f2124c 100644
 --- a/host/dvd.c

@@ -1,5 +1,3 @@
-# The GL thread on Horizon: the platform is told when the game's thread waits for it (so the sound can go on, host/os.c) and which thread is the GL one (its core, the profiler); a second context that shares its objects (the shader compiler).
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
 index f21f1cc..3bac915 100644
 --- a/ext/sms_gx/src/gx_glthread.cpp

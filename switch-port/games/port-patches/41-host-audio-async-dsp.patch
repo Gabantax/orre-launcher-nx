@@ -1,5 +1,3 @@
-# The DSP's mixing (colo_musyx_mix) on a thread of its own, as the console's DSP works beside its CPU: the game's thread no longer mixes each 5 ms frame itself (9% of its time in Phenac). COLO_AUDIO_ASYNC=0: as before.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/audio.c b/host/audio.c
 --- a/host/audio.c
 +++ b/host/audio.c

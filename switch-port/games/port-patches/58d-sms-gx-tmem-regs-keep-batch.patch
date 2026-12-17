@@ -1,6 +1,3 @@
-# The TMEM registers (TX_IMAGE1/2: where a texture sits in the GPU's texture memory) keep the batch: nothing in sms_gx
-# reads them (a texture is found by its address, TX_IMAGE3), and Pokemon XD moves one texture around TMEM between draws
-# that differ in nothing else: ~95 batches a frame ended for it in its field (2026-11-22, SMS_GX_MERGE_STATS). Switch only.
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 index 2c08270..6a3a516 100644
 --- a/ext/sms_gx/src/gx_fifo.cpp

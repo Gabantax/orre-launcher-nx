@@ -1,5 +1,3 @@
-# The shader screen tells the platform how long each program took (port_prep_program), so that the Switch can set its clocks for compiling or for loading from the cache.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
 index 668b328..44a1cca 100644
 --- a/ext/sms_gx/src/gx_shader.cpp

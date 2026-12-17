@@ -1,5 +1,3 @@
-# DEBUG (2026-12-08, removable): the parse errors' lines say where the commands came from (a FIFO run, a FIFO's list copy, a list by address, a called list's copy) and the list's address, for Gateon Port's flicker: which memory the game reused under the GX thread.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
 index 7f9d35a..969afb2 100644
 --- a/ext/sms_gx/src/gx_api.cpp

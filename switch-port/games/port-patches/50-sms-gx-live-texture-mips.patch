@@ -1,4 +1,3 @@
-# Live pictures (GXPC_SetTextureLive: the HD text, a glyph cache picture) on the Switch have no smaller levels: glGenerateMipmap over the whole picture for each new letter of a text box or each line scrolled in the bag or a shop held the GL thread 40-90 ms on the console (frames of 50-110 ms). The text is drawn at about its own size there (patch 53: 2x cells), so level 0 alone stays sharp. (Making levels 1 and 2 of the changed rectangles on the CPU instead garbled small text.) Other platforms keep their levels.
 diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
 index 9b9feed..0efeafb 100644
 --- a/ext/sms_gx/src/gx_texture.cpp

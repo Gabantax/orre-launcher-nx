@@ -1,4 +1,3 @@
-# why: Horizon's rename() doesn't replace an existing file, so every card write over a file failed on the Switch (card-slot: Continue stayed on an empty slot, "no save on the Memory Card"; .stat). Switch only.
 diff --git a/host/card.c b/host/card.c
 --- a/host/card.c
 +++ b/host/card.c

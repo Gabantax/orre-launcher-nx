@@ -1,8 +1,3 @@
-# Patch 57's merged batches take texture matrices too: a load of a texture matrix that a type 0 texgen of the batch
-# reads closes the batch's open part, as a load of its position matrix does, instead of ending the batch. The part's
-# texgen matrices are copied into its slot (TexMtxBlock, binding 3: 32 slots of 8 texgens x 3 rows), and the vertex
-# shader reads them from there when it draws from a slot (pm >= 64). Pokemon XD's field reloads both for ~65 draws a
-# frame (2026-11-22). The vertex shader changes: the first start compiles every program again. Switch only.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index a1390eb..97fe9d8 100644
 --- a/ext/sms_gx/src/gx_render.cpp

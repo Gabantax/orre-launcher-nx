@@ -1,5 +1,3 @@
-# Even movement where the console cannot hold 60 fps: a frame's work is measured without its retrace waits, the game is paced as on the GameCube where too many frames run over (COLO_FPS_ADAPTIVE), back at 60 only after a calm stretch, and its step kept even while paced so (colo_fixed_step, switch/decomp-patches/43-fixed-step).
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/sdk.c b/host/sdk.c
 index ed3e252..8835ed6 100644
 --- a/host/sdk.c

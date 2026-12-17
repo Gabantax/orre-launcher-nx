@@ -1,5 +1,3 @@
-# A cache in memory of what was read from the SD card's disc image: each floor change in Phenac reads the area's files again (1-2.5 MiB, 50-120 ms of SD reads at stock handheld clocks), and the disc never changes. Blocks of 64 KiB, least recently used given up first, COLO_DISC_CACHE_MB (default 64, 0 = as before); COLO_DISC_LOG's burst line counts hits. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/dvd.c b/host/dvd.c
 --- a/host/dvd.c
 +++ b/host/dvd.c

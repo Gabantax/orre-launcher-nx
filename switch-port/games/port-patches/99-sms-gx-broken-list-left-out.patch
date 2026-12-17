@@ -1,4 +1,3 @@
-# Pokemon XD (Switch, 2026-12-14, a player's console): from Gateon Port on the field lost its textures for good (lighting and shadows still there), with ~1000 'unknown FIFO opcode … in a FIFO's list copy' and FIFO stretches 'left out'. The likely cause: the parser skipped an unknown byte and read on, so a rewritten list's stray bytes ran as CP/XF/BP register writes, which stayed after it (XD sends a register again only when its own copy of it changes). In a whole display list or FIFO stretch (not the pipe) an unknown opcode now leaves out the rest of it, and the display-list cache keeps nothing of such a list (it records it again at the next call). Colosseum never logged an unknown opcode on the console. Switch only.
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 --- a/ext/sms_gx/src/gx_fifo.cpp
 +++ b/ext/sms_gx/src/gx_fifo.cpp

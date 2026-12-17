@@ -1,8 +1,3 @@
-# The XF block (the matrices, normal and post matrices and lights a batch reads) goes into the stream in its four parts
-# straight from XF memory, instead of being copied into a staging array first and from there into the stream: it is
-# written for nearly every batch (each object's matrices change it), so memcpy was the GX thread's largest item at
-# Colosseum's building site (530 batches a frame, 2026-11-24). The pieces follow each other in one append, so the
-# uniform block reads them as before. Switch only.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index 2202a30..45cd700 100644
 --- a/ext/sms_gx/src/gx_render.cpp

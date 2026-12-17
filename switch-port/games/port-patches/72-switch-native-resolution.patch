@@ -1,5 +1,3 @@
-# Both games on the Switch draw at 1.5x, handheld and docked (the user's choice, 2026-12-09: 720 lines, the handheld screen's own; docked scaled up to 1080, no Console mode), at the start and when the mode changes while playing; it was 1x handheld (854x480 scaled up to 720p) and 2x docked (960 lines scaled to 1080). A resolution chosen in the launcher still wins. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
 --- a/ext/sms_gx/src/gx_platform.cpp
 +++ b/ext/sms_gx/src/gx_platform.cpp

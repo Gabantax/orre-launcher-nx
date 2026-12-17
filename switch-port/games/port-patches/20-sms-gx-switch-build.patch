@@ -1,5 +1,3 @@
-# The renderer built with devkitPro's toolchain: Mesa's GL and EGL and SDL2 from the Switch portlibs.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
 index 7fb916f..759ee8d 100644
 --- a/ext/sms_gx/CMakeLists.txt

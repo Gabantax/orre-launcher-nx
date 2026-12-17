@@ -71,11 +71,15 @@ const byId = (id, tag = '[a-z0-9]+') => {
 // ---------------------------------------------------------------- texts by id
 // launcher.c writes T_<id> (its dashes as _) for a text index.html has under that id: launcher_text.h defines them, so
 // a text changed on the PC comes over with the next build, and one gone from index.html stops the build here.
-function textHeader() {
+function indexTexts() {
   const texts = new Map();
   const re = /<([a-z0-9]+)\b[^>]*\bid="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/g;
   for (let m; (m = re.exec(html)); re.lastIndex = m.index + 1)   // (from each id on: ids sit inside other ids)
     if (!texts.has(m[2].replace(/-/g, '_'))) texts.set(m[2].replace(/-/g, '_'), clean(m[3]));
+  return texts;
+}
+function textHeader() {
+  const texts = indexTexts();
   const src = fs.readFileSync(path.join(HERE, 'src', 'host', 'launcher.c'), 'utf8');
   const used = [...new Set([...src.matchAll(/\bT_(\w+)/g)].map(m => m[1]))].sort();
   const out = ["/* made by switch-port/launcher/gen.js: the launcher's index.html texts launcher.c uses, by id (T_<id>) */", '#pragma once'];
@@ -562,6 +566,7 @@ function main() {
   });
   fs.rmSync(path.join(OUT, 'launcher-bg.rgba'), { force: true });
   fs.writeFileSync(path.join(OUT, 'brand-mark.rgba'), mark.px);
+  fs.writeFileSync(path.join(OUT, 'launcher_tables.h'), require('./tables.js')(SRC));   // (teambuild.c's lists from formats.js and crossplay.js)
   const hash = require('node:crypto').createHash('sha1').update(mark.px).digest('hex').slice(0, 12);
 
   const c = [];
@@ -689,6 +694,31 @@ function main() {
   const reasons = Function('return ' + (rendererJs.match(/return \((\{[^}]*'before-play'[^}]*\})\)/) || die('no backup reasons in renderer.js'))[1])();
   c.push('const LReason lnc_reasons[] = {' + Object.entries(reasons).map(([k, v]) => `{${q(k)}, ${q(v)}}`).join(', ') + '};');
   c.push(`const int lnc_nreasons = ${Object.keys(reasons).length};`);
+  // the same data for the JS launcher (switch-port/js-test): its pages are built from this, so a new PC setting, game or release
+  // shows up there without code
+  fs.writeFileSync(path.join(OUT, 'launcher-data.json'), JSON.stringify({
+    games: gameIds.map(id => ({ id, name: games.GAMES[id].name, shortName: games.GAMES[id].shortName, discId: games.GAMES[id].discId,
+      dir: (cfg.roots || {})[id], nro: cfg.games[id],
+      saves: id === 'xd' ? '/data/colo-port/xd/card-a' : '/data/colo-port/card-a' })),   // (as launcher.c's gctx)
+    tabs: tabs.map(t => ({ name: t.name, rows: t.rows.map(r => ({ id: r.id, label: r.label, help: r.help, group: r.group, kind: r.kind,
+      launcherOnly: !!r.launcherOnly, def: r.def, lock: r.lock ?? -1, dep: r.dep ?? -1, depMask: r.depMask ?? 0, opts: r.opts })) })),
+    order,
+    releases: rel.slice(0, 40),
+    // the PC launcher's top bar, in its order, for the games that have each page's feature (src/games.js)
+    pages: [...html.matchAll(/<button id="(nav-[a-z]+|settings-cog)" class="nav-tab[^"]*"([^>]*)>([\s\S]*?)<\/button>/g)].map(m => ({
+      id: m[1].replace(/^nav-/, '').replace('settings-cog', 'settings'), feature: (m[2].match(/data-feature="(\w+)"/) || [])[1] || '',
+      label: clean((m[3].match(/<span>([^<]*)<\/span>/) || [])[1]) || (m[2].match(/aria-label="([^"]+)"/) || [])[1] || m[1] }))
+      .filter(p => !p.feature || games.GAMES[GAME_ID].features.includes(p.feature)),
+    texts: Object.fromEntries(indexTexts()),
+    server: (fs.readFileSync(path.join(SRC, 'telemetry.js'), 'utf8').match(/const TELEMETRY_URL = '([^']+)'/) || die('no TELEMETRY_URL in src/telemetry.js'))[1],
+    coopBuild: `${GAME_ID}-${(GAME_ID === 'xd' ? s.xd_commit : s.colosseum_commit)}`,   // (src/together.js coopBuild)
+    // what launcher.c puts together at Play besides the rows' lines (randomizer bits, the later generations' file, the Move Relearner's)
+    rand: { bits: randBits.map(b => ({ id: b.id, bit: b.bit, generation: b.gen })), parts, gameGens: Object.values(RZ.GENERATIONS).filter(g => g <= 4).reduce((a, b) => a | b, 0) },
+    generations: gameVariables().has('COLO_POKEMON_PACKS'),
+    relearner: Buffer.from(relBin).toString('base64'),
+    str: s, autoBackup: { label: clean(ab[1]) || 'Back up automatically', help: clean(ab[2]) }, reasons,
+    override: cfg.locked ? { id: cfg.locked.override.id, note: cfg.locked.override.lockedNote } : null,
+  }));
   c.push(`const int lnc_extra_cp[] = {${[...used].sort((a, b) => a - b).join(', ')}};`, `const int lnc_nextra = ${used.size};`);
   c.push('', `/* the launcher's mark (${hash}): RGBA */`);
   c.push(`__asm__(".section .rodata\\n.balign 16\\n.globl lnc_mark_rgba\\nlnc_mark_rgba:\\n.incbin \\"${path.join(OUT, 'brand-mark.rgba')}\\"\\n.text\\n");`);

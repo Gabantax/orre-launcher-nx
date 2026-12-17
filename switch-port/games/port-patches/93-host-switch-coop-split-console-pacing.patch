@@ -1,4 +1,3 @@
-# why: split-screen co-op draws the field twice a frame, and on the Switch the frame rate fell below 60 and back unevenly (the user, 2026-12-13). While player 2 plays on this console (host/coop.c, host/xd/coop.c colo_coop_local_p2: joined, not online) the Switch paces as the console does: 30 fps in the field with an even step, 60 in battles (not split; the user) (host/sdk.c colo_frame_wait_mode, the adaptive pacing's own switch fp_paced_low). Switch only.
 diff --git a/host/coop.c b/host/coop.c
 --- a/host/coop.c
 +++ b/host/coop.c

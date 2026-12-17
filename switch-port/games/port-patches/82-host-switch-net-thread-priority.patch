@@ -1,5 +1,3 @@
-# Online co-op on the Switch: the multiplayer network thread (mp_net.cpp run) raises itself above the renderer's threads (host/swonline.c colo_switch_net_thread): at the default priority it shared cores 1 and 2 with the GL thread and the sound's, and the other player's packets waited for them (the Switch lagged behind the PC in co-op, the user, 2026-12-09). Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/mp_net.cpp b/host/mp_net.cpp
 --- a/host/mp_net.cpp
 +++ b/host/mp_net.cpp

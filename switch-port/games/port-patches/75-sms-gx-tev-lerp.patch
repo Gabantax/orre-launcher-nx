@@ -1,5 +1,3 @@
-# The TEV's lerp with half the multiplies: (a*(256-c) + b*c + 128) >> 8 is a + (((b-a)*c + 128) >> 8), the same integer (256a drops out of the shift whole); Maxwell makes each 32-bit multiply of three instructions, and at 1.5x the fragment shaders hold the GPU (Gateon Port: 52 fps, 60 with SMS_GX_TEST_FLAT=1). SMS_GX_TEST_FLAT=2: the textures still read, the TEV's arithmetic left out (a measurement). All 2721 seed keys compared on radeonsi and llvmpipe: 0 pixels differ.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
 --- a/ext/sms_gx/src/gx_shader.cpp
 +++ b/ext/sms_gx/src/gx_shader.cpp

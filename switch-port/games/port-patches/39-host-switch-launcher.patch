@@ -1,10 +1,8 @@
-# The launcher on the console (host/launcher.c, made from the launcher's own files by switch-port/launcher/gen.js): it opens before the game, and the variables it writes (launcher.env) are read before settings.txt.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/main.c b/host/main.c
 index 6d07dcc..77a66e3 100644
 --- a/host/main.c
 +++ b/host/main.c
-@@ -438,8 +438,12 @@ int colo_host_main(int argc, char** argv)
+@@ -438,12 +438,19 @@ int colo_host_main(int argc, char** argv)
   * resolution docked (1080p output), 1x handheld (720p), OpenGL (Mesa), HD texture packs from the SD card. */
  static void switch_settings(void)
  {
@@ -19,7 +17,14 @@ index 6d07dcc..77a66e3 100644
          char l[512];
          while (fgets(l, sizeof l, f)) {
              char* e = strchr(l, '=');
-@@ -496,8 +500,11 @@ int main(int argc, char** argv)
+             if (l[0] == '#' || !e) continue;
++            /* a game started on its own (not by the Orre Launcher's Play) plays the single player: a room, a co-op or a replay
++             * the last Play was for isn't started again */
++            if (i == 0 && !colo_switch_session && colo_switch_session_key(l)) continue;
+             *e = 0;
+             char* v = e + 1; v[strcspn(v, "\r\n")] = 0;
+             setenv(l, v, 1);
+@@ -496,8 +503,11 @@ int main(int argc, char** argv)
          freopen(COLO_SWITCH_DIR "/colosseum.log", "w", stderr);
      }
      setvbuf(stderr, NULL, _IOLBF, 0);

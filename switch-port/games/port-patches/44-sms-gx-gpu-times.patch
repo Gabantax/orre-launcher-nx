@@ -1,5 +1,3 @@
-# SMS_GX_GPU_TIMES=1 (Switch): the GPU's time per batch and EFB copy, from GL timestamps (gx_gputime.cpp), so a run on the console shows whether the GPU or the CPU holds a frame back and which draws cost the GPU most. Off by default; nothing changes off the Switch.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
 index e03f83d..ae6b2ab 100644
 --- a/ext/sms_gx/CMakeLists.txt

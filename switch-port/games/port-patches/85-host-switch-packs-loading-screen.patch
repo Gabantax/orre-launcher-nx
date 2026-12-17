@@ -1,4 +1,3 @@
-# why: a file of Pokemon with the 3DS models (hundreds of MB) is read and its models made before the window opens, a minute of black screen; on the Switch a screen as the shader screen says what happens (host/preload.cpp). Switch only.
 diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 --- a/host/pokemonpacks.c
 +++ b/host/pokemonpacks.c

@@ -49,11 +49,13 @@
 #include <mbedtls/entropy.h>
 #include <mbedtls/net_sockets.h>   /* (its error codes only: the sockets are libnx's) */
 #include <mbedtls/ssl.h>
+#include <mbedtls/x509_crt.h>
 
 #include "colo.h"
 #include "battleversion.h"
 #include "launcher.h"
 #include "swonline.h"
+#include "ca_roots.h"   /* (the room server's trust anchors) */
 #include "horizon.h"   /* (COLO_SWITCH_DIR) */
 #include "teambuild.h"   /* (the rooms' rules: formats.js in C) */
 
@@ -210,6 +212,7 @@ typedef struct {
     mbedtls_ssl_config conf;
     mbedtls_ctr_drbg_context drbg;
     mbedtls_entropy_context entropy;
+    mbedtls_x509_crt ca;   /* CA_ROOTS_PEM */
     char* frame;         /* a message's text being put together (fragments) */
     size_t frame_len, frame_cap;
     int msg_op;          /* the last message ws_read gave: 1 text, 2 binary (co-op's packets) */
@@ -246,6 +249,7 @@ static void ws_close(Ws* w)
         mbedtls_ssl_config_free(&w->conf);
         mbedtls_ctr_drbg_free(&w->drbg);
         mbedtls_entropy_free(&w->entropy);
+        mbedtls_x509_crt_free(&w->ca);
         w->tls_ready = 0;
     }
     if (w->fd >= 0) close(w->fd);
@@ -318,6 +322,7 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
     mbedtls_ssl_config_init(&w->conf);
     mbedtls_ctr_drbg_init(&w->drbg);
     mbedtls_entropy_init(&w->entropy);
+    mbedtls_x509_crt_init(&w->ca);
     w->tls_ready = 1;
     mbedtls_entropy_add_source(&w->entropy, entropy_source, NULL, 32, MBEDTLS_ENTROPY_SOURCE_STRONG);
     if (mbedtls_ctr_drbg_seed(&w->drbg, mbedtls_entropy_func, &w->entropy, (const unsigned char*)"colo-online", 11)
@@ -326,9 +331,15 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
         ws_close(w);
         return 0;
     }
-    /* The certificate isn't checked: the Switch keeps no certificate store for homebrew. The battle's lines are
-     * checked by both games anyway (CHECK and DIGEST: host/online.c), and nothing secret goes over it. */
-    mbedtls_ssl_conf_authmode(&w->conf, MBEDTLS_SSL_VERIFY_NONE);
+    /* The server's certificate chain is checked against CA_ROOTS_PEM and the host name. The dates are not: a console's clock
+     * can be wrong (a Switch without a network time), and a wrong date alone must not shut a player out of every room. */
+    if (mbedtls_x509_crt_parse(&w->ca, (const unsigned char*)CA_ROOTS_PEM, sizeof CA_ROOTS_PEM) < 0) {
+        snprintf(why, why_size, "TLS couldn't start (the trusted certificates)");
+        ws_close(w);
+        return 0;
+    }
+    mbedtls_ssl_conf_ca_chain(&w->conf, &w->ca, NULL);
+    mbedtls_ssl_conf_authmode(&w->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_rng(&w->conf, mbedtls_ctr_drbg_random, &w->drbg);
     if (mbedtls_ssl_setup(&w->ssl, &w->conf) || mbedtls_ssl_set_hostname(&w->ssl, host)) {
         snprintf(why, why_size, "TLS couldn't start");
@@ -342,6 +353,12 @@ static int tls_open(Ws* w, char* host, size_t host_size, char* why, size_t why_s
             ws_close(w);
             return 0;
         }
+    const uint32_t bad = mbedtls_ssl_get_verify_result(&w->ssl) & ~(uint32_t)(MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE);
+    if (bad) {
+        snprintf(why, why_size, "the room server's certificate isn't trusted (0x%x): someone may be posing as it", (unsigned)bad);
+        ws_close(w);
+        return 0;
+    }
     return 1;
 }
 
@@ -421,7 +438,8 @@ static const char* ws_read(Ws* w, int* closed)
         else if (len == 127) { unsigned char b[8]; if (!tls_read_all(w, b, 8)) { *closed = 1; return NULL; } len = 0; for (int i = 0; i < 8; i++) len = len << 8 | b[i]; }
         unsigned char mask[4] = {0};
         if (hdr[1] & 0x80 && !tls_read_all(w, mask, 4)) { *closed = 1; return NULL; }
-        if (len > (8u << 20)) { *closed = 1; return NULL; }
+        /* (the frame, and the whole message of fragments together: a server could otherwise grow it without end) */
+        if (len > (8u << 20) || (opcode < 8 && (opcode != 0 ? 0 : w->frame_len) + len > (8u << 20))) { *closed = 1; return NULL; }
         if (opcode >= 8) {   /* control: close, ping, pong */
             unsigned char body[126];
             if (len > sizeof body || (len && !tls_read_all(w, body, (size_t)len))) { *closed = 1; return NULL; }

@@ -1,5 +1,7 @@
 // storyparty-test.sh's launcher side: node storyparty-test.js <save dir> <colosseum|xd>
 'use strict';
+// (no arguments: a plain `node --test`, which picks this file up, skips it)
+if (process.argv.length < 4) { console.log('skipped: needs <save folder> <colosseum|xd> (storyparty-test.sh)'); process.exit(0); }
 const storyParty = require('../../../src/story-party');
 const crossplay = require('../../../src/crossplay');
 const party = storyParty.readStoryParty(process.argv[2], process.argv[3]);

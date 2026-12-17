@@ -1,9 +1,14 @@
 // The PC launcher's team sets and room rules, for teambuild-test.sh: random parties and rooms, and what the launcher's own
 // code makes of them (src/team-sets.js toWire, formatShowdown, parseShowdown; src/formats.js rulesLine, problems).
 'use strict';
+// (no arguments: a plain `node --test`, which picks this file up, skips it)
+if (process.argv.length < 4) { console.log('skipped: needs <out dir> <Colosseum .iso> (teambuild-test.sh)'); process.exit(0); }
 const fs = require('node:fs');
 const path = require('node:path');
 const [out, iso] = process.argv.slice(2);
+// the lists teambuild.c takes from formats.js and crossplay.js (gen.js writes them at a build)
+fs.mkdirSync(out, { recursive: true });
+fs.writeFileSync(path.join(out, 'launcher_tables.h'), require('../tables.js')(fs.existsSync(path.join(__dirname, '..', '..', 'work', 'launcher-src', 'src')) ? path.join(__dirname, '..', '..', 'work', 'launcher-src', 'src') : path.join(__dirname, '..', '..', '..', 'src')));
 const SP = path.join(__dirname, '..', '..');
 const PINNED = path.join(SP, 'work', 'launcher-src', 'src');
 const SRC = fs.existsSync(PINNED) ? PINNED : path.join(SP, '..', 'src');

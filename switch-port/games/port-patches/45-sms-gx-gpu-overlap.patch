@@ -1,5 +1,3 @@
-# The Switch's GPU working beside the CPU instead of in turns (gx_tegra.cpp). Measured on the console: nouveau handed a frame's commands to the GPU only at a flush, and each EFB copy's write-back went through glReadPixels, which Mesa runs on the CPU on Tegra after waiting for the GPU; the GL thread and the GPU took turns and a Phenac frame took 30 ms. The GL thread now flushes every 64 batches (SMS_GX_KICK_EVERY, 0: never). Nothing changes off the Switch.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
 --- a/ext/sms_gx/CMakeLists.txt
 +++ b/ext/sms_gx/CMakeLists.txt

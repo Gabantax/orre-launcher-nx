@@ -1,5 +1,3 @@
-# The GX thread (Switch, SMS_GX_THREAD=1: on in the Switch's settings, patch 32): the GameCube GPU front end's work (parsing the pipe, decoding vertices, batching, uploads; ~8 ms of a Phenac frame on the game's thread) on a thread of its own on core 1 (beside the GL thread: on core 2 it delayed the DSP mix and the sound broke), src/ext/sms_gx/src/gx_gxthread.cpp, built here. The linker queues the game's GX calls for it (--wrap, src/tools/link_switch.py); this patch gives it its end of the pipe (pipeTakeOver, pipeConsume), keeps the event pump and the GL thread's sound-while-waiting hooks to the game's thread, and logs a renderer call made from another thread while it runs (GXT_CHECK). Everything under __SWITCH__.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
 index 759ee8d..e03f83d 100644
 --- a/ext/sms_gx/CMakeLists.txt

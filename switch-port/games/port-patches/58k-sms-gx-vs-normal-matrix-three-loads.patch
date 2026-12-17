@@ -1,9 +1,3 @@
-# The vertex shader reads a normal matrix (9 words from 256 + pm * 3, any alignment) as the three uvec4 that hold it,
-# its rows picked by constant swizzles. Picked word by word (R3 three times, through the W workaround for nouveau
-# reading a component chosen by a variable as 0) it was 9 loads and 9 select chains a vertex, and pm changes per vertex
-# in skinned models: XD's field draws 128k vertices a frame and its lit, skinned programs led the GPU's time
-# (2026-11-24, stock clocks, 50 fps after 58j). Same values, same picture; every program compiles again once.
-# Switch only.
 diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
 index 280b99d..69e7a72 100644
 --- a/ext/sms_gx/src/gx_shader.cpp

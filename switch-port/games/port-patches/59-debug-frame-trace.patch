@@ -1,8 +1,3 @@
-# DEBUG, removable (2026-11-22): the hooks of the frame trace (host/frametrace.c, COLO_FRAME_TRACE=1) in the port's files:
-# each frame's start, the GL thread's sleep and present, and the GX thread's waits for the GL thread. Off unless
-# settings.txt turns it on; Switch only. To take the trace out: delete this patch, host/frametrace.[ch] and the COLO_FT
-# lines of src/ext/sms_gx/src/gx_gxthread.cpp.
-# Also SMS_GX_MERGE_STATS=1 (gx_render.cpp drawBatch): how many draws differ from the one before in uniforms only.
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 index 3f94807..31bde23 100644
 --- a/ext/sms_gx/src/gx_fifo.cpp

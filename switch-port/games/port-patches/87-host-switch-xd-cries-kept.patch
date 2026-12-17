@@ -1,4 +1,3 @@
-# why: XD encodes every pack cry to DSP-ADPCM at each start, ~20 s on the console with a frozen screen after the models; on the Switch the archive is kept on the SD card (cache/xd-cries.bin, keyed by the cries) and made once behind the loading screen. Switch only.
 diff --git a/host/xd/cries.c b/host/xd/cries.c
 --- a/host/xd/cries.c
 +++ b/host/xd/cries.c

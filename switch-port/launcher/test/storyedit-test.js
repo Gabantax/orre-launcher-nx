@@ -2,6 +2,8 @@
 // versions of each game's edits, compiled by both for every choice of later generations, must give the same file.
 //   node storyedit-test.js <out dir> <Colosseum .iso> <XD .iso>   (storyedit-test.sh runs it, then the C side, then diff)
 'use strict';
+// (no arguments: a plain `node --test`, which picks this file up, skips it)
+if (process.argv.length < 5) { console.log('skipped: needs <out dir> <Colosseum .iso> <XD .iso> (storyedit-test.sh)'); process.exit(0); }
 const fs = require('node:fs');
 const path = require('node:path');
 const SP = path.join(__dirname, '..', '..');

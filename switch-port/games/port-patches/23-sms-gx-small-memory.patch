@@ -1,5 +1,3 @@
-# Smaller GPU buffers for a console with 4 GiB shared (SMS_GX_STREAM_MB, SMS_GX_ARENA_MB), and SMS_GX_STREAM_SUBDATA=1 for drivers whose mapped writes go missing.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index c054332..af5e91c 100644
 --- a/ext/sms_gx/src/gx_render.cpp

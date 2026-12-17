@@ -1,5 +1,3 @@
-# Test aids for a black or wrong picture on a new driver or emulator, all off unless set: SMS_GX_GL_TRACE, SMS_GX_TEST_LOG, SMS_GX_TEST_CLEAR, SMS_GX_TEST_FLAT, SMS_GX_TEST_NOLIGHT, SMS_GX_TEST_PROGLOG, SMS_GX_NO_CLIP, the GL debug output on the GL thread, a log line when the drawable changes.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
 index 0fde88f..710c868 100644
 --- a/ext/sms_gx/src/gl_loader.cpp

@@ -56,6 +56,8 @@ int colo_horizon_vsync_tick(void);
 
 /* the launcher (launcher.c): its pages before the game; 1 Play, 0 back to the Homebrew Menu */
 int colo_switch_launcher(void);
+extern int colo_switch_session;               /* this start came from the Orre Launcher's Play (it left launcher.go) */
+int colo_switch_session_key(const char* line);   /* a launcher.env line for one start only: a room, a co-op, a replay */
 void colo_horizon_release(void);   /* the game's memory back, before an exit from the launcher */
 
 #ifdef __cplusplus

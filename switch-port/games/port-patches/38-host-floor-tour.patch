@@ -1,5 +1,3 @@
-# Test aid COLO_FLOOR_TOUR: every floor visited in turn, so that the shader key cache learns each area's programs.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/vi.c b/host/vi.c
 --- a/host/vi.c
 +++ b/host/vi.c

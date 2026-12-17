@@ -1,13 +1,15 @@
-# why: the shader preparation screen (showStatusImage) swapped through SDL, which gldk does not draw on: the first start
-# showed black for the whole compile. With deko3d the screen is presented through glvk::present like a frame.
-# Applied by switch/prepare.py (patch -p1) after 99b-sms-gx-deko3d-backend, which defines s_vulkan and glvk for gldk.
 --- a/ext/sms_gx/src/gx_platform.cpp	2026-12-15 15:39:45.608078535 +0100
 +++ b/ext/sms_gx/src/gx_platform.cpp	2026-12-15 15:39:45.609534334 +0100
-@@ -2581,6 +2581,6 @@
+@@ -2581,6 +2581,11 @@
  namespace gx {
  // the shader preparation's screen (gx_shader.cpp, through showStatusImage)
  void statusWindowSize(int* w, int* h) { windowDrawableSize(w, h); }
 -void statusSwap() { if (s_window) SDL_GL_SwapWindow(s_window); }
-+void statusSwap() { if (s_vulkan) glvk::present(); else if (s_window) SDL_GL_SwapWindow(s_window); }   // (gldk presents on the console's window)
++void statusSwap() {
++#ifdef __SWITCH__
++    if (s_vulkan) { glvk::present(); return; }   // (gldk presents on the console's window)
++#endif
++    if (s_window) SDL_GL_SwapWindow(s_window);
++}
  }  // namespace gx
  #endif

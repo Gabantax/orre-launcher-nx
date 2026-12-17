@@ -1,5 +1,3 @@
-# DEBUG (removable with 59a): SMS_GX_GPU_EXP=1 cycles every 600 frames through normal / every texture 1x1 (mode 7: the fetches without their memory traffic) / every texture unfiltered (mode 5), for where the texture side of the fragment cost at 1.5x lies (2026-12-08: SMS_GX_TEST_FLAT=1 holds 60 in Gateon Port, =2 with the textures still read does not).
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index 5057dc6..6afadcc 100644
 --- a/ext/sms_gx/src/gx_render.cpp

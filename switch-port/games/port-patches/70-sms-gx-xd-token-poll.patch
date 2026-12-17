@@ -1,5 +1,3 @@
-# Pokemon XD's token polls (GSgfxTokenCleared, GSgfxTokenIfClearedReset, from decomp-patches-xd 97) are answered at once with the token the GX thread passed last, as the console's register read: slept on (patch 68), every model's and particle bank's poll waited for the next token, 220-250 ms a second in XD's field on the console. The wait loops still sleep. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
 index 2b32f79..2a03268 100644
 --- a/ext/sms_gx/src/gx_gxthread.cpp

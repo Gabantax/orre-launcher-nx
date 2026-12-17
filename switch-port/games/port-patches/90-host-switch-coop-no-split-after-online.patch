@@ -1,8 +1,3 @@
-# why: closing an online co-op room from the pause menu (Settings -> Co-op) turns host/netcoop.c off at once, but
-# host/coop.c takes the other player's person away only at the next field frame, which the open menu holds off; in
-# between that person counted as a local player 2 and splitting() split the screen, and the Switch's renderer
-# crashed on that frame (GL thread, HW 2026-12-13, twice). No split until that field frame. XD's host/xd/coop.c
-# already splits only right after a field frame. Switch only.
 diff --git a/host/coop.c b/host/coop.c
 --- a/host/coop.c
 +++ b/host/coop.c

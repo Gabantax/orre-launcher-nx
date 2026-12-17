@@ -1,5 +1,3 @@
-# Each GX command the API encodes while it writes the pipe itself (Pokemon XD's FIFO recording, display lists on the GX thread) goes in as one write, and a word into XD's FIFO ring is one store unless the ring's end is in the way. XD recorded ~30000 XF words a frame, each a wrapped GXPC_Write32 call and two memcpy calls; the pipe write path was ~15 % of XD's game thread on the console. The bytes are the same. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
 index 185ae43..45c5cb4 100644
 --- a/ext/sms_gx/src/gx_api.cpp

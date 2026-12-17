@@ -1,4 +1,3 @@
-# XD on the Switch paces as Colosseum does (patch 35): COLO_FPS_ADAPTIVE measures each frame's work (colo_frame_wait_mode, which XD never called) and, where the console can't hold 60 (the field), gives XD its own frame lock again: 30 fps evenly instead of steps of 1 and 2 retraces. Back at 60 once the place is calm (the launcher's Hold the frame rate; off by default). Each frame's work is measured either way, so COLO_TASK_TIMES=1 logs XD's work and retrace waits per frame every 600 frames too. Colosseum and other platforms are unchanged.
 diff --git a/host/sdk.c b/host/sdk.c
 index 85d31cd..80555da 100644
 --- a/host/sdk.c

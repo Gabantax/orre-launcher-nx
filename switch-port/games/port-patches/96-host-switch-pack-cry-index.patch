@@ -1,4 +1,3 @@
-# Each frame make_row looked up every pack species's cry by searching all cries (~480 x ~450 compares): ~9 % of the game thread on the console, and the party menu's frames ran over 16.7 ms (50-67 ms frames). On the Switch an index by species, made once. Same answers. Switch only.
 diff --git a/host/packcries.c b/host/packcries.c
 --- a/host/packcries.c
 +++ b/host/packcries.c

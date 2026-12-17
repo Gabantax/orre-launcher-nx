@@ -1,5 +1,3 @@
-# Switch port: the build tools (befix, cc_unit, cflags, link) for the Switch target.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/tools/befix.py b/tools/befix.py
 --- a/tools/befix.py
 +++ b/tools/befix.py

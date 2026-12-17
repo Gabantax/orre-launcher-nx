@@ -1,9 +1,3 @@
-# The vertex shader reads a matrix row of the XF block as one uvec4 load: every R4 starts at a multiple of 4 words
-# (position rows pm*4, texture rows n*4, post rows 352 + n*4). Picked word by word (W, the workaround for nouveau
-# reading a component chosen by a variable as 0) a row was four loads and four select chains, about 40 loads a vertex:
-# the vertex shaders held the GPU at Colosseum's building site (2026-11-24, stock clocks: frame 20.0 ms, 19.2 with every
-# draw's pixels cut to 8x8 by the scissor, 33.9 with the opaque draws drawn twice). Same values, same picture. Every
-# program's source changes, so the first start compiles all of them again. Switch only.
 diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
 index 8453927..280b99d 100644
 --- a/ext/sms_gx/src/gx_shader.cpp

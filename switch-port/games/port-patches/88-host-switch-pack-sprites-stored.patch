@@ -1,4 +1,3 @@
-# why: the battle's first look into poke_face.fsys made its 721 pack faces LZSS-compressed on the game thread, a ~600 ms freeze (audio gap) before the Pokémon are sent out on the console; on the Switch the pack sprites go in as LZSS of literals only, which the game reads the same way. Switch only.
 diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 --- a/host/pokemonpacks.c
 +++ b/host/pokemonpacks.c

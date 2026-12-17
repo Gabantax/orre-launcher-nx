@@ -812,11 +812,7 @@ void tb_new_party_id(const TbOnline* o, char* out, size_t n)
 }
 
 /* ------------------------------------------------------------------ a party's problems (formats.js problems) */
-static const int RESTRICTED[] = {150, 249, 250, 404, 405, 406, 509, 510, 513, 669, 670, 672, 742, 743, 744, 758, 764, 765, 859, 860, 861, 862, 870, 884, 885, 886};
-static const int MYTHICAL[] = {151, 251, 409, 410, 515, 516, 517, 518, 519, 520, 673, 674, 675, 745, 746, 747, 748, 749, 750, 759, 773, 871, 872, 877};
-static const int LEGENDARY[] = {144, 145, 146, 243, 244, 245, 401, 402, 403, 407, 408, 506, 507, 508, 511, 512, 514, 664, 665, 666, 667, 668, 671, 761, 762, 763,
-    842, 843, 855, 856, 857, 858, 863, 864, 865, 866, 867, 868, 869, 873, 874, 875, 876};
-static const int UBERS[] = {150, 151, 249, 250, 404, 405, 406, 407, 408, 410, 202, 360, 748, 749, 750};
+#include "launcher_tables.h"   /* RESTRICTED, MYTHICAL, LEGENDARY, UBERS (gen.js from formats.js) */
 #define IN(list, v) in_list(list, (int)(sizeof list / sizeof list[0]), v)
 static int in_list(const int* l, int n, int v) { for (int i = 0; i < n; i++) if (l[i] == v) return 1; return 0; }
 static int banned(int pool, int id)
@@ -1483,15 +1479,7 @@ int tb_story_read(const char* dat_path, int xd, TbStory* s, char* why, size_t wh
     return r;
 }
 
-/* crossplay.js: what both games make alike (host/crossplay.c) */
-static const int16_t CROSS_ITEMS[][2] = { {1, 51}, {63, 71}, {73, 81}, {83, 86}, {93, 98}, {103, 104}, {106, 111}, {133, 174}, {179, 225}, {254, 258} };
-static const int16_t SECOND_ABILITY[] = {
-  19, 20, 23, 24, 50, 51, 54, 55, 58, 59, 60, 61, 62, 63, 64, 65, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
-  85, 88, 89, 95, 98, 99, 100, 101, 104, 105, 108, 111, 112, 113, 118, 119, 120, 121, 131, 138, 139, 140, 141, 142,
-  143, 161, 162, 163, 164, 165, 166, 167, 168, 170, 171, 175, 176, 177, 178, 183, 184, 185, 186, 190, 193, 194, 195,
-  199, 203, 206, 207, 208, 209, 210, 211, 214, 215, 218, 219, 222, 225, 226, 227, 228, 229, 242, 295, 296, 297, 298,
-  299, 300, 313, 314, 320, 326, 327, 332, 333, 334, 335, 336, 337, 338, 350, 351, 352, 355, 363, 367, 368, 381, 382,
-  383, 384, 386, 392, 393, 394 };
+/* crossplay.js: what both games make alike (host/crossplay.c): CROSS_ITEMS and SECOND_ABILITY are in launcher_tables.h */
 static int cross_letter(int c) { return (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0x17f) || c == 0x2640 || c == 0x2642 || (c >= 0x3041 && c <= 0x30fe); }
 static int species_has_slot(const TbData* d, int g, int species, int slot)
 {

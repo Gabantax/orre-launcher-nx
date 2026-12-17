@@ -1,5 +1,3 @@
-# The port's panels (Settings screen, arrival, quit menu, save slots, EXP panel) draw faster on the Switch: whole-covered pixels blend in integers, (a rounded rectangle's inside: the PC port's own, since 00ce997), glyphs are rasterised once (same character, size and sub-pixel place), and the Settings screen's panel is drawn once a size. The same pixels (compared on the PC); each redraw of the Settings screen had taken ~125 ms on the console, a stall at every press. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/panelkit.h b/host/panelkit.h
 --- a/host/panelkit.h
 +++ b/host/panelkit.h

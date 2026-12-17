@@ -1,5 +1,3 @@
-# Online battles as a player on the Switch: COLO_ONLINE_JOIN=<room code> (settings.txt, launcher.env) joins that room right after the settings are read, before the game boots (host/swonline.c, a Switch file: the PC launcher's part of an online battle, the room server's WebSocket and the local port the game's online code connects to). Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/main.c b/host/main.c
 --- a/host/main.c
 +++ b/host/main.c

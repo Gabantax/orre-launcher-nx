@@ -1,4 +1,3 @@
-# Performance (Switch): the books of the display-list copies (patches 74/79) without an allocation per call: the copies still to be made are their ring heads (clock 0, the list's address in the head, checked against the ring's own record), found by the calls' bytes as each stretch runs, as patch 79 already did for stretches put together. A map node per call and per place cost XD's game thread ~13 % of a 740-draw field frame in malloc, free and their locks (COLO_PROFILE on the console, 2026-12-13); a sorted vector of the places instead grew with calls never run (49 -> 38 fps). Switch only (inside patch 74's __SWITCH__ section).
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 --- a/ext/sms_gx/src/gx_fifo.cpp
 +++ b/ext/sms_gx/src/gx_fifo.cpp

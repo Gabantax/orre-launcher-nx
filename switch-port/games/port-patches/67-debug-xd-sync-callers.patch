@@ -1,5 +1,3 @@
-# DEBUG, removable (named 67 to apply after 65, which changes the same file): COLO_SYNC_CALLERS=1 logs every 10 s which XD game code waited in GXReadDrawSync (game addresses for build/link/game.elf) and how many ms per second; to find what holds the reflection room's frame. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/xd/gxfifo.c b/host/xd/gxfifo.c
 index 071d30b..6651fb8 100644
 --- a/host/xd/gxfifo.c

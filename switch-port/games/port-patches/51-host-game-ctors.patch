@@ -1,4 +1,3 @@
-# The game image's C++ static constructors run on the Switch (Pokémon XD's: Colosseum is C and has none). tools/link_switch.py passes the colo_ctors section's place in the image, host/horizon.c moves it with the image, and main.c's run_ctors reads 8-byte entries there (the Switch's COLO_BASE is a variable, which the preprocessor takes as 0). Without them XD's first frame waited forever for its copy token.
 diff --git a/host/main.c b/host/main.c
 index ac32b0c..93a676b 100644
 --- a/host/main.c

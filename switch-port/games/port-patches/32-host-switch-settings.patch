@@ -1,5 +1,3 @@
-# The Switch's settings: sdmc:/switch/colosseum/settings.txt, and defaults chosen for the console (resolution by docked or handheld, shader preparation, smaller GPU buffers, frame pacing).
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/main.c b/host/main.c
 index 23df1cd..6d07dcc 100644
 --- a/host/main.c

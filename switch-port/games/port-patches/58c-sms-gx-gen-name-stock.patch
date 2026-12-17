@@ -1,7 +1,3 @@
-# glGen* without a wait: a name made from the drawing thread waited for the GL thread to run everything queued
-# (textures, samplers, vertex arrays while playing: a stop of the whole pipeline each, XD's field on the console,
-# 2026-11-22). Names the GL thread made beforehand are handed out at once and made again, queued, when they run low.
-# Switch only.
 diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
 --- a/ext/sms_gx/src/gl_loader.cpp
 +++ b/ext/sms_gx/src/gl_loader.cpp

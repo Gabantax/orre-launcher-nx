@@ -1,5 +1,3 @@
-# The disc image read from the SD card (the first .iso or .gcm in sdmc:/switch/colosseum/), and the disc id the build's addresses come from (COLO_DISC_ID).
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/dvd.c b/host/dvd.c
 index 774ba31..e66c9d9 100644
 --- a/host/dvd.c

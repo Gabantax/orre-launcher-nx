@@ -1,5 +1,3 @@
-# Pokemon XD waits for its draw sync tokens (a model's display list is reused once its token has passed, GSgfxTokenCleared and the render waits): the game's thread slept 5-6 ms of a 23 ms frame at Gateon Port for the GX thread to get there (frame trace, 2026-12-15). The game's token reads now answer with the last token it put into a FIFO, so the waits end at once: 43 -> 55 fps there, no flicker in the field, battles and the lab (HW, handheld). The lists are safe because the FIFO's calls carry copies of them (patches 79, 97). COLO_XD_TOKEN_AHEAD=0 turns it off. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 --- a/host/xd/gxfifo.c	2026-12-15 14:58:02.847709501 +0100
 +++ b/host/xd/gxfifo.c	2026-12-15 15:12:16.429838415 +0100
 @@ -307,8 +307,20 @@

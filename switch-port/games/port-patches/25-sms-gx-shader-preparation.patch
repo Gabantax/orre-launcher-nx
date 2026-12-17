@@ -1,5 +1,3 @@
-# No shader compiled while playing: the programs a console has drawn are kept as keys and made behind a loading screen at start (from the driver's shader cache once it has them, switch/mesa-shader-cache.patch), line programs too; a program missing even so is made in the background (SMS_GX_ASYNC_SHADERS); generic programs as an optional fallback.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gl_funcs.h b/ext/sms_gx/src/gl_funcs.h
 --- a/ext/sms_gx/src/gl_funcs.h
 +++ b/ext/sms_gx/src/gl_funcs.h

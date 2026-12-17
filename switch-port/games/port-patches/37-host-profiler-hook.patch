@@ -1,4 +1,3 @@
-# COLO_PROFILE=1: the game's thread made known to the sampling profiler (horizon.c, switch/profile_report.py), at its first retrace wait (both games call it; XD never calls Colosseum's frame-rate hook).
 diff --git a/host/vi.c b/host/vi.c
 index 384faa6..92ab5eb 100644
 --- a/host/vi.c

@@ -1,5 +1,3 @@
-# The stream ring is 64 MiB on the Switch (was 32): Gateon Port's ~860 batches a frame came round to a segment before its fence was four presents old, and the GX thread waited for the whole pipeline through the GL thread (10-20 ms, every few seconds). SMS_GX_STATS logs the GPU waits by kind (stream segment, texture write-back). Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index e92537c..5057dc6 100644
 --- a/ext/sms_gx/src/gx_render.cpp

@@ -1,4 +1,3 @@
-# why: split-screen co-op crashed Colosseum on the Switch at its first split frame (HW, 2026-12-13: the GL thread jumped through a torn command). host/coop.c's GXPC_SetSplitView/SetSplitFrameHeight/SetViewFix ran on the game's thread and flushed batches beside the GX thread (two writers of the GL ring); XD's split (host/xd/coop.c) also saves/restores the GX state and sets its replay and projection scale there, out of order with the FIFO runs the GX thread plays. They go through the GX thread's queue now, in order; SetViewFix as a copy of the caller's matrix, SaveState waits only the first time (it makes the buffer). gx_gxthread.cpp is the Switch's own GX thread.
 diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
 --- a/ext/sms_gx/src/gx_gxthread.cpp
 +++ b/ext/sms_gx/src/gx_gxthread.cpp

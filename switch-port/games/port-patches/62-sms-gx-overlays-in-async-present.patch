@@ -1,5 +1,3 @@
-# The overlays (the game's status and board panels, the mod layer, the GBA screen, menus) in the queued present (patch 58a): they run on the GL thread while the drawing thread goes on with the next frame, and drawOverlayPanel's flushBatch drew that thread's half-made batch from the GL thread (a data abort in nvc0_draw_vbo, Phenac, 2026-12-05). There they leave the drawing thread's batch and GL state cache alone (presentPrepare flushed the frame) and keep texture unit 0 free of the game's sampler. Switch only.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
 index bb283d2..f5fcd75 100644
 --- a/ext/sms_gx/src/gx_internal.h

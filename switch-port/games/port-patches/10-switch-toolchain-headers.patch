@@ -1,5 +1,3 @@
-# Switch port: the port's own headers (dolphin/types.h, execinfo.h) for devkitPro's AArch64 toolchain.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/port_headers/port_include/dolphin/types.h b/ext/port_headers/port_include/dolphin/types.h
 --- a/ext/port_headers/port_include/dolphin/types.h
 +++ b/ext/port_headers/port_include/dolphin/types.h

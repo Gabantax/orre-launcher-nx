@@ -1,5 +1,3 @@
-# The host on Horizon (horizon.c): libnx's types, the game's window placed at run time, game code's variadic arguments, threads and their cores, the fixups in the image, the log over nxlink or to the SD card.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/audio.c b/host/audio.c
 index ee2a55c..4169092 100644
 --- a/host/audio.c

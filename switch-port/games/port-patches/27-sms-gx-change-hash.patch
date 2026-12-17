@@ -1,5 +1,3 @@
-# A faster hash for the run-time checks of whether memory changed (EFB copies, textures, display lists) on the Switch, CRC32C instead of hashBytes' multiplies, and an EFB copy's bytes hashed once instead of twice: hashBytes was 3% of the game thread in Phenac. Off the Switch the same hash as before.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
 index e6cb686..bf37b2c 100644
 --- a/ext/sms_gx/src/gx_fifo.cpp

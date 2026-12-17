@@ -1,7 +1,3 @@
-# Merged batches write only the slots they use: patch 57's matrix block (6 KiB) and 58e's texture block (12 KiB) went
-# whole into the stream for every batch with a slot, though most hold two or three: memcpy was the GX thread's largest
-# item in Pokemon XD's field (2026-11-22). The binding still covers the whole block (its unused slots are never read),
-# up to the stream's end. Switch only.
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 index 97fe9d8..2202a30 100644
 --- a/ext/sms_gx/src/gx_render.cpp

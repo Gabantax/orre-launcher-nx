@@ -1,5 +1,3 @@
-# The sound goes on while the game's thread waits for its renderer (a shader compiled, a texture uploaded): the DSP's part is mixed on from the voices as last set, and when the game falls behind anyway the sound fades out and in instead of clicking. The AI interrupt runs once when queued twice, and a full interrupt queue drops its oldest entry.
-# Applied by switch/prepare.py to a copy of the port (switch/work/tree); the port itself stays unchanged.
 diff --git a/host/audio.c b/host/audio.c
 index 4169092..dba16b4 100644
 --- a/host/audio.c

@@ -1,9 +1,3 @@
-# CMPR textures go to the GPU as BC1 (DXT1), which it reads as they are, instead of decoded to RGBA8: an eighth of the
-# memory and texture traffic. Colosseum's building site is held by the GPU at the handheld clock (60 fps at GPU 614.4
-# MHz with the CPU at stock, 48 at 460.8 with the CPU at 1785, 2026-11-24), its costliest draws reading CMPR
-# textures. Textures with a transparent texel (index 3 of a three-colour block) stay RGBA8: the decoder keeps that
-# texel's colour for materials that ignore texture alpha, BC1 would make it black. SMS_GX_CMPR_BC1=0: all RGBA8.
-# Switch only.
 diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
 index 0efeafb..c4292ea 100644
 --- a/ext/sms_gx/src/gx_texture.cpp

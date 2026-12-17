@@ -1,4 +1,3 @@
-# why: Colosseum's field menu (pause) runs inside heroMoveMain and draws its own frames there; with split-screen co-op on, the Switch showed its picture as four copies side by side (the user, 2026-12-13). While heroMoveMain runs (host/cheathooks.c sets colo_coop_in_hero_move) host/coop.c's splitting() says no: the menu is shown whole, the hero's, as XD's menus are. Switch only.
 diff --git a/host/cheathooks.c b/host/cheathooks.c
 --- a/host/cheathooks.c
 +++ b/host/cheathooks.c

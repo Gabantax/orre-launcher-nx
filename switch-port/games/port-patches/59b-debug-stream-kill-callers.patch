@@ -1,7 +1,3 @@
-# DEBUG, removable (with host/streamdebug.c in both ports' src): wraps MusyX's streamKill to log who kills a stream
-# voice. XD's music restarted or jumped on the console; its log showed "--- Drop Stream Voice!! ---" (sndStream.cpp:
-# MusyX killed the stream's voice, XD starts the song again). The hook logs the voice and the game-code return
-# addresses (resolve with link/game.elf). Switch only (the Switch link).
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py

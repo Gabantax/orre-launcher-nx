@@ -1,4 +1,3 @@
-# Recolors the selected story hero from the launcher and applies it to base and replacement textures.
 diff --git a/ext/sms_gx/src/gx_hires.cpp b/ext/sms_gx/src/gx_hires.cpp
 --- a/ext/sms_gx/src/gx_hires.cpp
 +++ b/ext/sms_gx/src/gx_hires.cpp

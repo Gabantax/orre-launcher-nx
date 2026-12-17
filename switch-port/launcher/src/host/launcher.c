@@ -4278,24 +4278,33 @@ static void video_down(void)
     SDL_Quit();
 }
 
+int colo_switch_session;
+
+/* The lines of launcher.env that are for one start: the room joined or hosted, the co-op, the replay. A game started on its own
+ * (host/main.c switch_settings) leaves them out and plays the single player with the settings made so far. */
+int colo_switch_session_key(const char* l)
+{
+    static const char* const keys[] = {"COLO_ONLINE_", "COLO_COOP_HOST=", "COLO_COOP_JOIN=", "COLO_COOP_LISTED=", "COLO_COOP_PACKS=", "COLO_REPLAY"};
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (!strncmp(l, keys[i], strlen(keys[i]))) return 1;
+    return 0;
+}
+
 int colo_switch_launcher(void)
 {
     games_init();
+#ifndef ORRE_LAUNCHER
+    /* A game's own NRO starts the game at once: the menu is the Orre Launcher's, which wrote this game's launcher.env (the
+     * game reads it) and, when it started the game, launcher.go (taken away here: that start may play a room). */
+    colo_switch_session = access(gpath("/launcher.go"), F_OK) == 0;
+    remove(gpath("/launcher.go"));
+    return 1;
+#endif
 #ifdef ORRE_LAUNCHER
     {   /* the game shown last time */
         char l[64] = "";
         FILE* f = fopen(ORRE_DIR "/orre.txt", "r");
         if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
         for (int i = 0; i < ngctx; i++) if (!strncmp(l, "game=", 5) && !strncmp(l + 5, gctx[i].id, strlen(gctx[i].id))) { gm = &gctx[i]; ld = &gm->d; }
-    }
-#else
-    {   /* started by the Orre Launcher (switch-port/orre): it showed this game's settings and wrote its launcher.env */
-        struct stat st;
-        if (stat(gpath("/launcher.go"), &st) == 0) {
-            remove(gpath("/launcher.go"));
-            colo_log("launcher: started by the Orre Launcher\n");
-            return 1;
-        }
     }
 #endif
     mkdir(DIR_, 0755);

@@ -1,4 +1,3 @@
-# why: launcher.c includes the launcher's own headers (storypage.h, ui.h, gen.js's launcher_text.h); an edit to one alone left the old launcher.c.o linked. Switch only.
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
