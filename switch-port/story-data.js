@@ -3,23 +3,30 @@
 // launcher's own code at the game's pin: story/data.txt (storyDataText) and versions (versionsText).
 const fs = require('node:fs');
 const path = require('node:path');
-const PINNED = path.join(__dirname, 'work', 'launcher-src', 'src');
-const SRC = fs.existsSync(PINNED) ? PINNED : path.join(__dirname, '..', 'src');
+const { launcherSrc, clean, row } = require('./lib/data-common.js');
+const SRC = launcherSrc();
 const generations = require(path.join(SRC, 'generations.js'));
 const pokemonPacks = require(path.join(SRC, 'pokemon-packs.js'));
-const storyEdits = require(path.join(SRC, 'story-edits.js'));
+// The Story editor's own file comes from the newest launcher source that has the quotes, shiny, chests, TMs and Poké Spots
+// (the fork's src/: past LAUNCHER_COMMIT's pin, which the game's pin doesn't take yet: SE_GAME_EXTRAS in storyedit.h); the
+// rest stays at the pin.
+const EXTRAS_SRC = path.join(__dirname, '..', 'src');
+const storyEdits = (() => {
+  const own = path.join(EXTRAS_SRC, 'story-edits.js');
+  try { const newer = require(own); if (typeof newer.cornerItems === 'function') return newer; } catch (_) { /* the pin's */ }
+  return require(path.join(SRC, 'story-edits.js'));
+})();
 const tradeConvert = require(path.join(SRC, 'trade-convert.js'));
 const pokedex = require(path.join(SRC, 'pokedex.js'));
 const MEMBER_NONE = '-';
 // a member as storyedit.c reads it: species level item 4 moves ability nature gender, 6 IVs or -, 6 EVs, shadow row shared,
-// 4 Shadow moves or -, addShadow (null ability/nature/gender: -1)
+// 4 Shadow moves or -, addShadow, shiny when it is (null ability/nature/gender: -1)
 function memberText(m) {
   if (!m || !m.species) return MEMBER_NONE;
   const n = v => v === null || v === undefined ? -1 : v;
   return [m.species, m.level, m.item || 0, ...m.moves, n(m.ability), n(m.nature), n(m.gender), ...(m.ivs ? m.ivs : ['-']), ...m.evs,
-    m.shadow || 0, m.row || 0, m.shared ? 1 : 0, ...(m.shadowMoves ? m.shadowMoves : ['-']), m.addShadow ? 1 : 0].join(' ');
+    m.shadow || 0, m.row || 0, m.shared ? 1 : 0, ...(m.shadowMoves ? m.shadowMoves : ['-']), m.addShadow ? 1 : 0, ...(m.shiny ? [1] : [])].join(' ');
 }
-const tabless = text => String(text ?? '').replace(/[\t\r\n]/g, ' ');
 function storyLaterLists(discData, tables) {
   const game = discData.game, own = new Set(discData.species.map(each => each.id));
   const speciesId = id => game !== 'xd' ? id : id === 464 ? 413 : id === 472 ? 414 : id >= 413 ? id + 2 : id;
@@ -68,32 +75,46 @@ function storyLaterLists(discData, tables) {
     }
   return { species, moves, items, choices };
 }
+// The Game Corner's TMs and Poké Balls (story-edits.js cornerItems) as I lines. cornerItems finds a TM's move by id: asked
+// once with every move named by its own number, the number is each TM's move (the C editor then needs no table of them).
+function cornerLines(data, later) {
+  if (typeof storyEdits.cornerItems !== 'function') return [];
+  const named = storyEdits.cornerItems(data, later.moves, true);
+  const ids = storyEdits.cornerItems({ game: data.game, items: data.items, moves: Array.from({ length: 2000 }, (_, id) => ({ id, name: String(id) })) }, [], true);
+  return named.map((item, k) => ['I', item.id, item.price, item.coupons, item.group, item.name, item.group === 'machines' ? Number(ids[k].name.split(' · ')[1]) || 0 : 0, 0]);
+}
 function storyDataText(data, later) {
   const L = [`storydata\t1\t${data.game}`, `F\t${data.ivRandom ? 1 : 0}\t${data.abilityRandom ? 1 : 0}\t${data.evMax}`];
   const learn = list => list.map(([level, move]) => `${level}:${move}`).join(',');
-  for (const s of data.species) L.push(['S', s.id, s.national || 0, 0, s.nameId || 0, s.name, s.abilities[0] || '', s.abilities[1] || '', learn(s.learnset)].map(tabless).join('\t'));
-  for (const s of later.species) L.push(['S', s.id, s.national, s.generation, 0, s.name, s.abilities[0] || '', s.abilities[1] || '', learn(s.learnset)].map(tabless).join('\t'));
-  for (const m of data.moves) L.push(['M', m.id, m.shadow ? 1 : 0, 0, m.name].map(tabless).join('\t'));
-  for (const m of later.moves) L.push(['M', m.id, 0, 1, m.name].map(tabless).join('\t'));
-  for (const i of data.items) L.push(['I', i.id, i.price || 0, i.coupons || 0, '', i.name].map(tabless).join('\t'));
-  for (const i of later.items) L.push(['I', i.id, i.price, i.coupons, i.group, i.name].map(tabless).join('\t'));
+  for (const s of data.species) L.push(row('S', s.id, s.national || 0, 0, s.nameId || 0, s.name, s.abilities[0] || '', s.abilities[1] || '', learn(s.learnset)));
+  for (const s of later.species) L.push(row('S', s.id, s.national, s.generation, 0, s.name, s.abilities[0] || '', s.abilities[1] || '', learn(s.learnset)));
+  for (const m of data.moves) L.push(row('M', m.id, m.shadow ? 1 : 0, 0, m.name));
+  for (const m of later.moves) L.push(row('M', m.id, 0, 1, m.name));
+  // I: id price coupons group name move kind (move: the Game Corner TM's; kind: the disc's item type, which says what a chest may hold)
+  for (const i of data.items) L.push(row('I', i.id, i.price || 0, i.coupons || 0, '', i.name, 0, i.kind || 0));
+  for (const i of later.items) L.push(row('I', i.id, i.price, i.coupons, i.group, i.name, 0, 0));
+  for (const i of cornerLines(data, later)) L.push(row(...i));
   const sharedText = names => { const u = [...new Set(names || [])]; return !u.length ? '' : u.length <= 3 ? u.join(', ').replace(/, ([^,]*)$/, ' and $1') : `${u.slice(0, 3).join(', ')} and ${u.length - 3} more trainers`; };
   for (const t of data.trainers) {
     if (t.group === 'Unused') continue;   // (the editor never shows them: placeTrainers leaves them out)
-    L.push(['T', t.key, t.deck, t.index, t.first || 0, storyEdits.takesAddedShadow(t, data) ? 1 : 0, t.className, t.name, sharedText(t.sharedWith)].map(tabless).join('\t'));
+    L.push(row('T', t.key, t.deck, t.index, t.first || 0, storyEdits.takesAddedShadow(t, data) ? 1 : 0, t.className, t.name, sharedText(t.sharedWith), t.model || 0));
     t.team.forEach((m, k) => L.push(`P\t${k}\t${memberText(m)}`));
   }
-  for (const [id, s] of Object.entries(data.shadows)) L.push(['H', id, s.fixed ? 1 : 0, s.rows.join(','), memberText(s.member), s.fixed || ''].map(tabless).join('\t'));
-  for (const s of data.shops) L.push(['SHOP', s.id, s.kind, s.locked ? 1 : 0, s.name, s.items.join(',')].map(tabless).join('\t'));
+  for (const [id, s] of Object.entries(data.shadows)) L.push(row('H', id, s.fixed ? 1 : 0, s.rows.join(','), memberText(s.member), s.fixed || ''));
+  for (const s of data.shops) L.push(row('SHOP', s.id, s.kind, s.locked ? 1 : 0, s.name, s.items.join(',')));
   for (const [kind, deck] of Object.entries(data.decks || {})) L.push(`D\t${kind}\t${deck.count}`);
   for (const [key, bytes] of data.raw) L.push(`W\t${key}\t${Buffer.from(bytes).toString('hex')}`);
+  // the field: unopened item chests (id room item count), TM01-50 (id name move), XD's Poké Spots (id name species,...)
+  for (const c of data.chests || []) L.push(row('CHEST', c.id, c.name, c.item, c.count));
+  for (const m of data.tms || []) L.push(row('TMS', m.id, m.name, m.move));
+  for (const s of data.spots || []) L.push(row('SPOT', s.id, s.name, s.species.join(',')));
   for (const area of data.places || []) {
-    L.push(['A', area.name, area.other ? 1 : 0].map(tabless).join('\t'));
+    L.push(row('A', area.name, area.other ? 1 : 0));
     for (const room of area.rooms) {
-      L.push(['R', room.name].map(tabless).join('\t'));
+      L.push(row('R', room.name));
       for (const card of room.cards) {
-        L.push(['C', card.name, card.className].map(tabless).join('\t'));
-        for (const stage of card.stages) L.push(['G', stage.keys[0], stage.keys[1] || '-', (stage.with || []).join(' and ')].map(tabless).join('\t'));
+        L.push(row('C', card.name, card.className));
+        for (const stage of card.stages) L.push(row('G', stage.keys[0], stage.keys[1] || '-', (stage.with || []).join(' and ')));
       }
     }
   }
@@ -105,12 +126,17 @@ function storyDataText(data, later) {
 function versionsText(entry) {
   const L = ['storyversions\t1', `active\t${entry.active || '-'}`];
   for (const v of entry.versions) {
-    L.push(['V', v.id, v.created, v.updated, v.name].map(tabless).join('\t'));
+    L.push(row('V', v.id, v.created, v.updated, v.name));
     for (const [key, team] of Object.entries(v.trainers)) team.forEach((m, k) => L.push(`t\t${key}\t${k}\t${m?.shadow && !m.species ? `shadow ${m.shadow}` : memberText(m)}`));
     for (const [id, m] of Object.entries(v.shadows)) L.push(`s\t${id}\t${memberText(m)}`);
     for (const [id, list] of Object.entries(v.shops)) L.push(`p\t${id}\t${list.join(',')}`);
     for (const [id, p] of Object.entries(v.prices || {})) L.push(`c\t${id}\t${p.price}\t${p.coupons}`);
+    // the field edits: battle quotes (q key slot text), Poké Spot visitors (o id species,...), chests (h id item count), TMs (m id move)
+    for (const [key, lines] of Object.entries(v.quotes || {})) lines.forEach((line, slot) => { if (line) L.push(`q\t${key}\t${slot}\t${clean(line)}`); });
+    for (const [id, picks] of Object.entries(v.spots || {})) L.push(`o\t${id}\t${picks.map(pick => pick.species).join(',')}`);
+    for (const [id, c] of Object.entries(v.chests || {})) L.push(`h\t${id}\t${c.item}\t${c.count}`);
+    for (const [id, move] of Object.entries(v.tms || {})) L.push(`m\t${id}\t${move}`);
   }
   return L.join('\n') + '\n';
 }
-module.exports = { storyDataText, versionsText, storyLaterLists, memberText };
+module.exports = { storyDataText, versionsText, storyLaterLists, memberText, storyEdits, cornerLines };

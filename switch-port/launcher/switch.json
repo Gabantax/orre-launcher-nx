@@ -10,8 +10,8 @@
   "_stage": "The Play page on the Switch's 1280x720 screen, for src/play-stage.js (gen.js): the top bar's height (pageTop), the Play panel (launcher.c draws it here too) and the headline's line height (the 18 px body font).",
   "stage": { "pageTop": 64, "play": { "left": 330, "right": 950, "top": 554, "height": 126 }, "headlineHeight": 25 },
 
-  "_panes": "The tabs, in the PC launcher's order (gen.js layoutPanes: its current layout). Left out: Sound (the pinned game reads no volume), Game Boy Advance (GBA games are set up by the launcher on a PC) and Manage game (where a PC gets the port's source).",
-  "panes": ["gameplay", "battles", "randomizer", "generations", "coop", "display", "graphics", "controls", "launcher"],
+  "_panes": "The tabs, in the PC launcher's order (gen.js layoutPanes: its current layout). Sound is in (volumes, cries, lab alarm: the game reads COLO_VOLUME, COLO_MUSIC_VOLUME, COLO_SFX_VOLUME, COLO_CRY_VOLUME, COLO_MUTE_ALARM). Game Boy Advance has the PC's rows, its files chosen from folders on the SD card (switchRows.gba, files); left out of it: Receive Jirachi and the saves found on the computer (PC-only). Left out: Manage game as a settings tab (where a PC updates, rebuilds and gets the port's source: the Switch gets a finished NRO). Its Switch-sensible parts are the last Settings category, Manage game (src/host/ui/managepage.h: your disc file, SD space, deleting logs, crash reports, shader cache and launcher pictures; save backups are the Saves page). Left out of it: Update/Rebuild game, Setup files, Build tools, Game source, Copy crash report and Open folder (no clipboard or file manager), Send logs and Auto-update (nothing is sent, updates come as a new NRO).",
+  "panes": ["gameplay", "battles", "randomizer", "generations", "coop", "display", "graphics", "sound", "controls", "gba", "launcher"],
 
   "hidden": {
     "coopPads": "the Switch has no keyboard: its own row (switch.coopPads) sets who player 1 is",
@@ -57,7 +57,11 @@
     "sharpen": "{v}%|0=Off",
     "stickDeadzone": "{v}%",
     "rumbleStrength": "{v}%",
-    "gbaVolume": "{v}%"
+    "gbaVolume": "{v}%|0=Off",
+    "volumeMaster": "{v}%",
+    "volumeMusic": "{v}%",
+    "volumeEffects": "{v}%",
+    "volumeCries": "{v}%"
   },
 
   "_locked": "The Graphics tab is tuned for the Switch: its settings stay at these values (the others at their Switch default) and are shown greyed out, until the player turns on the override row, which then comes first on the tab. Measured in Phenac, handheld (ms a frame): HD textures off 34.6, on 38.2 (and a 0.3 s stall on entering); anisotropic 4x 34.6, off 35.0 (the game waits on the CPU there).",
@@ -76,8 +80,35 @@
     }
   },
 
+  "_rowEnv": "Rows whose variable the launcher sets outside port.js buildEnvironment (main.js adds gba.js environment): the GBA's power and sound.",
+  "rowEnv": {
+    "gbaAutoPower": { "key": "COLO_GBA_POWER", "values": { "true": "auto", "false": "manual" } },
+    "gbaVolume": { "key": "COLO_GBA_VOLUME" }
+  },
+
+  "_gbaFiles": "The GBA tab's files, as the PC launcher's Choose save / Game Pak / BIOS, from folders on the SD card (a Switch has no file dialog): the player copies them to switch/orre-launcher/gba/saves, games and bios, one set for both games. Each row lists its folder (launcher.c files_scan) and sets its variable to the chosen file (host/gba.c: COLO_GBA<socket>_SAVE, COLO_GBA<socket>, COLO_GBA_BIOS). check: save (a Gen 3 save's size), rom (a GBA header), bios (16 KB).",
   "_switchRows": "Rows of the Switch's own, after the launcher's: settings only the console has.",
   "switchRows": {
+    "gba": [
+      { "id": "switch.gbaSave2", "group": "Game Boy Advance", "before": "gbaTradeAnytime", "label": "Your save",
+        "help": "The Pokémon Ruby, Sapphire, Emerald, FireRed or LeafGreen save your emulator keeps (.sav or .srm): the game reads it, and writes trades and prizes back into it, with a backup first (gba/backups on the SD card). Copy it to switch/orre-launcher/gba/saves, then choose it here. Until then the game sees no GBA, as with no cable.",
+        "files": { "dir": "gba/saves", "exts": ["sav", "srm"], "key": "COLO_GBA2_SAVE", "check": "save", "need": "COLO_GBA_POWER", "none": "None" } },
+      { "id": "switch.gbaPak2", "group": "If linking doesn't work: run the GBA itself (Advanced)", "label": "Socket 2 Game Pak",
+        "help": "Linking from the save alone has been checked with Emerald. If it doesn't work with your game, choose a dump of the Game Pak your save belongs to (.gba, in gba/games): the GBA then runs inside the game (mGBA) and the Game Pak does the linking itself, as on a console. This is also how to choose moves on a GBA's screen in Colosseum Battle, or to scan e-Reader cards.",
+        "files": { "dir": "gba/games", "exts": ["gba", "agb", "bin"], "key": "COLO_GBA2", "check": "rom", "need": "COLO_GBA_POWER", "none": "None: the game answers from the save" } },
+      { "id": "switch.gbaBios", "group": "If linking doesn't work: run the GBA itself (Advanced)", "label": "GBA BIOS",
+        "help": "Optional: a dump of a Game Boy Advance's own BIOS (16 KB, in gba/bios). mGBA has its own, which starts a Game Pak and takes the link too.",
+        "files": { "dir": "gba/bios", "exts": ["bin", "rom", "gba", "bios"], "key": "COLO_GBA_BIOS", "check": "bios", "need": "COLO_GBA_BIOS", "none": "None: mGBA's own BIOS" } },
+      { "id": "switch.gbaSave3", "group": "More Game Boy Advances (sockets 3 and 4)", "label": "Socket 3 save",
+        "help": "The game asks for the GBA on socket 2. Sockets 3 and 4 are for linking three GBAs at once, and need no controller there. Each takes a save (gba/saves), and a Game Pak beside it if you like.",
+        "files": { "dir": "gba/saves", "exts": ["sav", "srm"], "key": "COLO_GBA3_SAVE", "check": "save", "need": "COLO_GBA_POWER", "none": "None" } },
+      { "id": "switch.gbaPak3", "group": "More Game Boy Advances (sockets 3 and 4)", "label": "Socket 3 Game Pak", "help": "",
+        "files": { "dir": "gba/games", "exts": ["gba", "agb", "bin"], "key": "COLO_GBA3", "check": "rom", "need": "COLO_GBA_POWER", "none": "None: the game answers from the save" } },
+      { "id": "switch.gbaSave4", "group": "More Game Boy Advances (sockets 3 and 4)", "label": "Socket 4 save", "help": "",
+        "files": { "dir": "gba/saves", "exts": ["sav", "srm"], "key": "COLO_GBA4_SAVE", "check": "save", "need": "COLO_GBA_POWER", "none": "None" } },
+      { "id": "switch.gbaPak4", "group": "More Game Boy Advances (sockets 3 and 4)", "label": "Socket 4 Game Pak", "help": "",
+        "files": { "dir": "gba/games", "exts": ["gba", "agb", "bin"], "key": "COLO_GBA4", "check": "rom", "need": "COLO_GBA_POWER", "none": "None: the game answers from the save" } }
+    ],
     "coop": [
       { "id": "switch.coopPads", "group": "Split-screen co-op", "after": "coopSplit", "label": "Player 2 plays on",
         "help": "With a controller beside the console's own controls (a Pro Controller with a Switch Lite, or Joy-Cons off a console held in hand): choose the controller, and the console is player 1, menus included, and the controller player 2. Otherwise the console reads the two as one player. Docked, the controllers are players 1 and 2 as always.",

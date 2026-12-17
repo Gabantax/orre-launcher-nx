@@ -12,27 +12,28 @@ CC="$DKP/devkitA64/bin/aarch64-none-elf-gcc"
 OBJCOPY="$DKP/devkitA64/bin/aarch64-none-elf-objcopy"
 ARCH="-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE"
 TREE=$H/games/work/colosseum/tree
-CFLAGS="$ARCH -O2 -g -std=gnu11 -ffunction-sections -fdata-sections -D__SWITCH__ -I$DKP/libnx/include -I$PORTLIBS/include -I$PORTLIBS/include/SDL2 -I$TREE/host"
+# (the launcher's sources include each other by bare name, from whatever folder: -I for host/ and each of its launcher folders; -I $TREE
+# for "ext/..." includes of the port's files)
+INC="-I$TREE -I$TREE/host"
+for d in "$H"/launcher/src/host/*/; do [ -d "$d" ] && INC="$INC -I$TREE/host/$(basename "$d")"; done
+CFLAGS="$ARCH -O2 -g -std=gnu11 -ffunction-sections -fdata-sections -D__SWITCH__ -I$DKP/libnx/include -I$PORTLIBS/include -I$PORTLIBS/include/SDL2 $INC"
 for f in "$TREE/host/launcher.c" "$H/games/work/colosseum/launcher/launcher_data.c" "$H/games/work/xd/launcher/launcher_data.c"; do
     [ -f "$f" ] || { echo "launcher/orre/build.sh: $f is missing: build both games first (setup.sh build, COLO_GAME=xd setup.sh build)" >&2; exit 1; }
 done
-$CC $CFLAGS -DORRE_LAUNCHER -c "$TREE/host/launcher.c" -o "$O/launcher.o"
-# (the Online page's rooms: swonline.c's room server part, without the game's)
-$CC $CFLAGS -DORRE_LAUNCHER -c "$TREE/host/swonline.c" -o "$O/swonline.o"
-# (the Pokédex's 3D models)
-$CC $CFLAGS -c "$TREE/host/dexmodel.c" -o "$O/dexmodel.o"
-# (the Pokédex, read from the disc on the Switch: dexdisc.c its Pokémon, dexhsd.c their models)
-$CC $CFLAGS -c "$TREE/host/dexdisc.c" -o "$O/dexdisc.o"
-$CC $CFLAGS -c "$TREE/host/dexhsd.c" -o "$O/dexhsd.o"
-# (the Story editor: its data, versions and compiling)
-$CC $CFLAGS -c "$TREE/host/storyedit.c" -o "$O/storyedit.o"
-# (the Battles tab's parties and rooms' rules: formats.js and team-sets.js in C)
-$CC $CFLAGS -c "$TREE/host/teambuild.c" -o "$O/teambuild.o"
-# (the Jukebox: the songs from the disc)
-$CC $CFLAGS -c "$TREE/host/jukebox.c" -o "$O/jukebox.o"
-# (the Play page: each game's logo and backdrop, read from its disc)
-"$DKP/devkitA64/bin/aarch64-none-elf-g++" $ARCH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ -I$TREE/host \
-    -c "$TREE/host/title_logo.cpp" -o "$O/title_logo.o"
+# Every source of the launcher (launcher/src/host and its folders: core/, net/, ui/ ...), built from its copy in the tree (prepare.py puts
+# them there, with the generated launcher_text.h beside). A new file needs no line here; its object is named for it, so file names stay
+# unique across the folders. launcher.c and swonline.c get ORRE_LAUNCHER (the room server without the game's part); .cpp go through g++.
+SRC=$H/launcher/src/host
+OBJS=
+for s in $(cd "$SRC" && find . \( -name '*.c' -o -name '*.cpp' \) | sed 's#^\./##' | sort); do
+    n=$(basename "$s"); n=${n%.*}
+    case "$s" in
+        *.cpp) "$DKP/devkitA64/bin/aarch64-none-elf-g++" $ARCH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ $INC -c "$TREE/host/$s" -o "$O/$n.o" ;;
+        *) case $n in launcher|swonline) def=-DORRE_LAUNCHER ;; *) def= ;; esac
+           $CC $CFLAGS $def -c "$TREE/host/$s" -o "$O/$n.o" ;;
+    esac
+    OBJS="$OBJS $O/$n.o"
+done
 $CC $CFLAGS -DINTER_TTF="\"$TREE/ext/inter/Inter-SemiBold.ttf\"" -c "$H/launcher/orre/main.c" -o "$O/main.o"
 $CC $CFLAGS -c "$H/games/work/colosseum/launcher/launcher_data.c" -o "$O/data-colo.o"
 $CC $CFLAGS -c "$H/games/work/xd/launcher/launcher_data.c" -o "$O/data-xd.o"
@@ -41,7 +42,7 @@ $OBJCOPY --prefix-symbols=xd_ "$O/data-xd.o" "$O/data-xd-p.o"
 LIBS=$("$PORTLIBS/bin/aarch64-none-elf-pkg-config" --libs --static sdl2 egl glapi 2>/dev/null || echo "-lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx")
 # (devkitPro's Mesa: the launcher's few shaders need no cache of their own; Mesa is C++, so g++ links)
 "$DKP/devkitA64/bin/aarch64-none-elf-g++" -specs=$DKP/libnx/switch.specs -g $ARCH -Wl,--gc-sections -o "$O/orre-launcher.elf" \
-    "$O/main.o" "$O/launcher.o" "$O/swonline.o" "$O/jukebox.o" "$O/storyedit.o" "$O/teambuild.o" "$O/dexmodel.o" "$O/dexdisc.o" "$O/dexhsd.o" "$O/title_logo.o" "$O/data-colo-p.o" "$O/data-xd-p.o" -L$PORTLIBS/lib -L$DKP/libnx/lib $LIBS -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm
+    "$O/main.o"$OBJS "$O/data-colo-p.o" "$O/data-xd-p.o" -L$PORTLIBS/lib -L$DKP/libnx/lib $LIBS -lmbedtls -lmbedx509 -lmbedcrypto -lz -lnx -lm
 VERSION=$(cat "$H/games/work/colosseum/launcher/version.txt" 2>/dev/null || echo 0.1.0)
 "$DKP/tools/bin/nacptool" --create "Orre Launcher" "Colosseum + XD" "$VERSION" "$O/orre-launcher.nacp"
 ICON=$H/games/work/colosseum/launcher/icon.jpg

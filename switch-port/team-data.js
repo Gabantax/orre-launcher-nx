@@ -9,15 +9,16 @@
 // Tab-separated lines. Nothing here goes into the repository: the data is made from the player's disc.
 const fs = require('node:fs');
 const path = require('node:path');
-const PINNED = path.join(__dirname, 'work', 'launcher-src', 'src');
-const SRC = fs.existsSync(PINNED) ? PINNED : path.join(__dirname, '..', 'src');
+const { launcherSrc, clean: tabless } = require('./lib/data-common.js');
+const SRC = launcherSrc({ repo: process.env.LAUNCHER_REPO });   // (LAUNCHER_REPO: teambuild-test.js)
 const battleDataLib = require(path.join(SRC, 'battle-data.js'));
 const generations = require(path.join(SRC, 'generations.js'));
 const pokemonPacks = require(path.join(SRC, 'pokemon-packs.js'));
 const pokedex = require(path.join(SRC, 'pokedex.js'));
 const parties = require(path.join(SRC, 'parties.js'));
+const savePokemonEdit = require(path.join(SRC, 'save-pokemon-edit.js'));   // (its growth rates: what a level needs, when a Pokémon in a save is edited)
 
-const clean = text => String(text ?? '').replace(/[\t\r\n|]/g, ' ').trim();
+const clean = text => tabless(text, '|').trim();   // ('|' separates a cell's own list)
 const word = text => clean(text).replace(/ /g, '_') || '-';
 
 function speciesLine(id, entry, dex) {
@@ -25,7 +26,8 @@ function speciesLine(id, entry, dex) {
   const learnset = (entry.learnset || []).map(([move, how]) => `${move}:${clean(how)}`).join('|') || '-';
   const types = (dex?.types || []).map(word).join(',') || '-';
   const stats = (dex?.stats || [0, 0, 0, 0, 0, 0]).join(',');
-  return ['S', id, entry.national || dex?.national || 0, entry.gender ?? 255, clean(entry.name || dex?.name || `#${id}`), types, stats, abilities, learnset].join('\t');
+  const growth = savePokemonEdit.defaultSpeciesInfo(id)?.growthRate || '-';
+  return ['S', id, entry.national || dex?.national || 0, entry.gender ?? 255, clean(entry.name || dex?.name || `#${id}`), types, stats, abilities, learnset, growth].join('\t');
 }
 const moveLine = m => ['M', m.id, word(m.type), m.power || 0, m.accuracy || 0, m.pp || 0, word(m.category), clean(m.name)].join('\t');
 const itemLine = i => ['I', i.id, i.berry ? 1 : 0, i.generation || 3, clean(i.name)].join('\t');
