@@ -33,7 +33,7 @@ Texture g_black;
 Mem g_qmem;
 std::vector<uint32_t> g_qfree;
 std::map<std::string, int> g_smpIds;
-constexpr uint32_t kHeapMiB = 384;
+constexpr uint32_t kHeapMiB = 1024;  // why: the texture pack (SMS_TEXTURE_PACK_MB 640) + texture cache + render targets; 384 filled up after 5 minutes (HW log 2026-12-17: black textures)
 constexpr uint32_t kQueries = 4096;
 constexpr uint32_t kSubmitDraws = 256;  // a segment is sent after this many draws or kMaxSplits full barriers (400 and 150 failed when uploads piled up gpfifo entries)
 

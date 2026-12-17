@@ -1,0 +1,16 @@
+# why: a room that changes its battle rules' mechanics (src/mechanics.js, formats.js `mechanics`) plays them as the PC does, but a Switch can't make the packs file the PC makes for each such room. The room's file holds the rules' own tables (stats, hidden abilities, Gen 6 types, categories) and the Switch launcher puts the room's features bits in COLO_MECHANICS_FEATURES, which replace the file's (every bit mechanic is only a bit the battle code tests).
+diff --git a/host/mechanics.c b/host/mechanics.c
+--- a/host/mechanics.c
++++ b/host/mechanics.c
+@@ -62,6 +62,11 @@
+     if (table + count * (4 + MOVE_ROW) > n) { colo_log("mechanics: the rules are cut short\n"); return; }
+     generation = d[0];
+     features = be32(d + 4);
++#ifdef __SWITCH__
++    /* a room's own mechanics (the launcher worked them out, teambuild.c tb_mech): they replace the file's features */
++    const char* room = getenv("COLO_MECHANICS_FEATURES");
++    if (room && *room) features = (u32)strtoul(room, NULL, 0);
++#endif
+     categories = malloc(moves);
+     memcpy(categories, d + 12, moves);
+     ncategories = moves;

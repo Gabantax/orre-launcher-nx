@@ -1,0 +1,29 @@
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -89,11 +89,17 @@
+         os.remove(B + '/unit-cache.log')
+ 
+ # ---- host objects
++LAUNCHER_INC = []
+ HOST_C = sorted(glob.glob(P + '/host/*.c'))
+ HOST_CXX = sorted(glob.glob(P + '/host/*.cpp'))
+ if game.XD:
+     HOST_C = [f for f in HOST_C if os.path.basename(f) not in game.COLOSSEUM_ONLY] + sorted(glob.glob(P + '/host/xd/*.c'))
+     HOST_CXX = [f for f in HOST_CXX if os.path.basename(f) not in game.COLOSSEUM_ONLY] + sorted(glob.glob(P + '/host/xd/*.cpp'))
++if SWITCH:   # the launcher's sources (switch-port/launcher/src/host) sit in folders of host/ (core/, net/, ui/ ...): built too, and found by bare name
++    for _d in sorted(d for d in glob.glob(P + '/host/*/') if os.path.basename(os.path.dirname(d)) != 'xd'):
++        HOST_C += sorted(glob.glob(_d + '*.c'))
++        HOST_CXX += sorted(glob.glob(_d + '*.cpp'))
++        LAUNCHER_INC.append('-I' + _d.rstrip('/'))
+ SMSGX = P + '/ext/sms_gx'
+ SDK_INC = P + '/ext/dolphin_sdk/include'
+ PORT_HEADERS = P + '/ext/port_headers'
+@@ -102,6 +108,7 @@
+ INC = ['-I' + P + '/host', '-I' + SMSGX + '/include', '-I' + SMSGX + '/src', '-I' + SMSGX + '/port_include',
+        '-I' + PORT_HEADERS + '/port_include', '-I' + SDK_INC, '-I' + PORT_HEADERS, '-I' + SDL_INC,
+        '-Wa,-I' + P + '/ext/inter']   # .incbin of the font host/hdfont.c builds in
++if SWITCH: INC += LAUNCHER_INC + ['-I' + P]   # the launcher's folders by bare name, and the port's own ext/ as "ext/..." from whatever folder
+ # Windows: localtime_r and friends, 64-bit file offsets
+ HOST_FLAGS = ['-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'] if WIN else \
+     ['-F' + os.path.dirname(SDL_FW), '-Wno-deprecated-declarations'] + (['-ffp-contract=off'] if ARM64 else []) if MAC else \

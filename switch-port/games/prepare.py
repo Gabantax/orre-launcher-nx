@@ -102,6 +102,10 @@ def main():
         if f and f not in keep and os.path.isfile(os.path.join(W, f)):
             os.remove(os.path.join(W, f))
             removed += 1
+            d = os.path.dirname(os.path.join(W, f))   # (a moved file's old folder: empty now)
+            try:
+                while d != W: os.rmdir(d); d = os.path.dirname(d)
+            except OSError: pass
     with open(LIST, 'w') as out: out.write('\n'.join(sorted(staged)))
     shutil.rmtree(STAGE)
     print('prepare.py: %s: %d files, %d written, %d removed' % (os.path.relpath(W, R), len(staged), written, removed))

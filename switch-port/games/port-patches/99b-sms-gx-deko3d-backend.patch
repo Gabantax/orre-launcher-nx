@@ -146,5 +146,6 @@ diff --git a/host/main.c b/host/main.c
 -        {"SMS_GX_BACKEND", "opengl"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
 +        {"SMS_GX_BACKEND", "deko3d"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
          {"SMS_FULLSCREEN", "0"},   /* the window is the screen; desktop fullscreen took a 1080p mode in handheld too, cut off */
-         {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
+-        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
++        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "640"}, {"SMS_MSAA", "0"},   /* the pack lives in gldk's image heap (1 GiB), beside the render targets and the texture cache */
          /* the warm-up's list is another game's (sms_gx came from the Super Mario Sunshine port): this

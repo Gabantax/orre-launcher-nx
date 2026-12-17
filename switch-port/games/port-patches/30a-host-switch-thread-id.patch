@@ -1,0 +1,13 @@
+# why: upstream's stuck check notes each game thread's system id (os.c colo_os_thread_id, 2026-12-17) with Linux's syscall(SYS_gettid); libnx has neither, so a pthread's own handle is the id there
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -254,6 +254,8 @@ extern unsigned long colo_os_thread_id(void);   /* win32.c */
+ #elif defined(__APPLE__)
+ static unsigned long colo_os_thread_id(void) { uint64_t id = 0; pthread_threadid_np(NULL, &id); return (unsigned long)id; }
++#elif defined(__SWITCH__)
++static unsigned long colo_os_thread_id(void) { return (unsigned long)(uintptr_t)pthread_self(); }
+ #else
+ #include <sys/syscall.h>
+ static unsigned long colo_os_thread_id(void) { return (unsigned long)syscall(SYS_gettid); }
+ #endif

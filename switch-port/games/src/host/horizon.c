@@ -1281,6 +1281,20 @@ void colo_hang_write(const char* s)
     if (hang_f) { fputs(s, hang_f); fflush(hang_f); }
     pthread_mutex_unlock(&hang_lock);
 }
+/* What host/os.c's stuck check (2026-12-17) takes from host/crash.c, which the Switch does not link: a note's text, the hang
+ * file opened ahead (colo_hang_write opens it at the first note), a raw note and the crash report's state */
+size_t colo_rawfmt(char* o, size_t n, const char* fmt, ...)
+{
+    if (!n) return 0;
+    va_list ap; va_start(ap, fmt);
+    const int r = vsnprintf(o, n, fmt, ap);
+    va_end(ap);
+    return r < 0 ? 0 : (size_t)r < n ? (size_t)r : n - 1;
+}
+void colo_hang_open(void) {}
+int colo_hang_raw(const char* s) { colo_hang_write(s); return 1; }
+int colo_crash_reporting(unsigned long* thread, unsigned* ms) { (void)thread; (void)ms; return 0; }
+void colo_test_hold_log_locks(void) {}
 /* the last `lines` lines logged (the ring's lines end in their own newline) */
 void colo_hang_recent(unsigned lines)
 {

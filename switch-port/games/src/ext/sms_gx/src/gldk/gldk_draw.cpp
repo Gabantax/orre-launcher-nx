@@ -637,3 +637,6 @@ const char* failure() { return failureText(); }
 const Stats& stats() { return g_stats; }
 
 }  // namespace gldk
+
+// gx_hires.cpp asks glvk (the Vulkan backend) for the device's video-memory budget; deko3d has no such heap query, the image heap has its own size (gldk_device.cpp kHeapMiB)
+namespace glvk { bool videoMemory(uint64_t*, uint64_t*) { return false; } }
