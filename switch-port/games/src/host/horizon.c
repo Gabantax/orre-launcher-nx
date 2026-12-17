@@ -1315,7 +1315,7 @@ void colo_crash_message(const char* what)
         fclose(f);
     }
     show_error(what, f ? path : NULL);
-    exit(1);
+    svcExitProcess();   /* not exit(1): its handlers wait for threads, and the caller may be one of them (the GL thread) */
 }
 
 void colo_print_addr(void* a) { describe(stderr, (u64)(uintptr_t)a); }

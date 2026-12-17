@@ -180,11 +180,17 @@ void waitSerial(uint64_t serial) {
     collectGarbage();
 }
 
+extern "C" void colo_crash_message(const char* what);  // host/horizon.c: report, on-screen error, exit
+
 void gpuDied(const char* where) {
     if (g_dead) return;
     g_dead = true;
     logmsg("gldk: the GPU failed (%s) at draw %u, program %u, framebuffer %u: nothing is sent to it from here", where,
            g_stats.draws, S.prog, S.drawFbo);
+    // a frozen picture with no word is worse than a stop: the player restarts the game
+    char msg[200];
+    snprintf(msg, sizeof msg, "The graphics chip stopped answering (%s). Please start the game again.", where);
+    colo_crash_message(msg);
 }
 
 void submit() {
