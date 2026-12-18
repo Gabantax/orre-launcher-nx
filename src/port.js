@@ -301,6 +301,7 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     hdText: choiceSetting(input.hdText, ['on', 'upscaled', 'off'], 'on'),
     // The game's language: English, or a language pack's code (language-packs.js).
     language: languagePacks.normalizeLanguage(input.language),
+    pronouns: choiceSetting(input.pronouns, ['he', 'she', 'they'], 'he'),
     // Controllers keep playing while another window has focus; off unless chosen.
     backgroundInput: Boolean(input.backgroundInput),
     // Each controller its own player (Battle Mode), or every controller player 1.
@@ -784,8 +785,13 @@ function buildCommand(root, platform = process.platform, base = process.env, gam
   const script = launcherScript('build-colosseum.sh');
   if (platform !== 'win32') return { command: '/bin/sh', args: [script, root], cwd: root, env: environment };
   const { msys, bash } = msysBash(environment);
+  const env = msysEnvironment(msys, environment);
+  // The port's tools/link.py sizes its host compiler and objcopy pools with os.cpu_count(), ignoring Ninja's JOBS.
+  // Its tools/env.sh reads PYTHON as a command. Use the bundled Python 3.14's command-line override because the
+  // port runs it with -I, which ignores PYTHON_CPU_COUNT. Recompute this for each retry, including a single job.
+  if (/^[1-9]\d*$/.test(env.JOBS)) env.PYTHON = `${env.PYTHON || 'python3 -X utf8'} -X cpu_count=${env.JOBS}`;
   return { command: bash, args: ['-c', 'exec sh "$(cygpath -u "$1")" "$(cygpath -u "$2")"', 'colosseum-launcher', script, root],
-    cwd: root, env: msysEnvironment(msys, environment) };
+    cwd: root, env };
 }
 
 // How many build jobs run at once: one a core, but no more than the memory holds, about 1.5 GB each, as compiling
@@ -905,9 +911,18 @@ function pbrModelsCommand(root, disc, work, numbers, platform = process.platform
 // Nintendo 3DS Pokémon models (scripts/3ds2pkx, for Generations 5 and 6): directly from a decrypted Ultra Sun / Ultra
 // Moon / Sun / Moon .3ds ROM, using the same build tools' Python.
 function usumModelsScript() { return launcherScript(path.join('3ds2pkx', 'make_models.py')); }
-function usumOutdated(models, numbers) {
+// With `sunMoon` (the ROM is Sun or Moon), also those remade.json's sunMoon lists: made wrong only from those ROMs.
+function usumOutdated(models, numbers, { sunMoon = false } = {}) {
   let remade;
-  try { remade = JSON.parse(fs.readFileSync(launcherScript(path.join('3ds2pkx', 'remade.json')), 'utf8')).remade; } catch { return new Set(); }
+  try {
+    const listed = JSON.parse(fs.readFileSync(launcherScript(path.join('3ds2pkx', 'remade.json')), 'utf8'));
+    remade = listed.remade;
+    if (sunMoon && remade && typeof remade === 'object' && listed.sunMoon && typeof listed.sunMoon === 'object') {
+      remade = { ...remade };
+      for (const [version, changed] of Object.entries(listed.sunMoon))
+        remade[version] = [...(Array.isArray(remade[version]) ? remade[version] : []), ...(Array.isArray(changed) ? changed : [])];
+    }
+  } catch { return new Set(); }
   if (!remade || typeof remade !== 'object') return new Set();
   const outdated = new Set();
   for (const number of numbers) {

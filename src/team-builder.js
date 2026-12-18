@@ -799,6 +799,9 @@
   document.addEventListener('mousedown', event => {
     if (list && !$('tb-list').contains(event.target) && event.target !== list.input) closeList();
   });
+  // A press anywhere in the list (its scrollbar, a group's heading, the gap around the rows) keeps focus in the field, so
+  // the list stays open to drag its scrollbar: else the field's blur closed it (Discord report, Dec 14)
+  $('tb-list').addEventListener('mousedown', event => { if (event.button === 0) event.preventDefault(); });
 
   window.coloTeamBuilder = { open, load, sprite: (id, size) => sprite(id, size), speciesName, data: () => data };
 })();

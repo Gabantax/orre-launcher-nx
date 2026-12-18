@@ -32,15 +32,23 @@ def _norm(v):
 
 LIGHT = _norm(LIGHT)
 _LX, _LY, _LZ = LIGHT
-_CY, _SY, _CP, _SP = math.cos(YAW), math.sin(YAW), math.cos(PITCH), math.sin(PITCH)
 
 
-def _view(p):
-    """Model space (Y up, the Pokémon facing +Z) to view space: X right, Y up, Z towards the viewer."""
-    x, y, z = p
-    nx = x * _CY + z * _SY
-    nz = -x * _SY + z * _CY
-    return nx, y * _CP - nz * _SP, y * _SP + nz * _CP
+def _viewed(turned=0.0, tilted=0.0):
+    """Model space (Y up, the Pokémon facing +Z) to view space: X right, Y up, Z towards the viewer. `turned` and
+    `tilted` (towards the viewer) are degrees more than the usual view's."""
+    yaw, pitch = YAW + math.radians(turned), PITCH + math.radians(tilted)
+    cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
+
+    def view(p):
+        x, y, z = p
+        nx = x * cy + z * sy
+        nz = -x * sy + z * cy
+        return nx, y * cp - nz * sp, y * sp + nz * cp
+    return view
+
+
+_view = _viewed()
 
 
 def _wrap(t, mode):
@@ -670,11 +678,13 @@ def _unblocked(parts, eyes, window):
     return out, hidden_map
 
 
-def render(parts, has_head=True, layout_cache=None):
-    """(body PNG, face PNG) of the model's parts.
+def render(parts, has_head=True, layout_cache=None, turned=0.0, tilted=0.0, crop=None, mirror=False, only=None):
+    """(body PNG, face PNG) of the model's parts; `only` ('body' or 'face') draws just that one, None for the other.
 
     If `layout_cache` is a dict, view-space vertices/normals, camera windows, and limb-unblocking
     decisions are computed once and reused for the matching shiny variant (same geometry).
+    `turned`, `tilted`: the view's (_viewed). `crop`: (size, right, up) moves the face picture's frame: its size times this, its middle moved by
+    these shares of it. `mirror`: the face picture the other way round. (A filled `layout_cache` keeps its own view and crop.)
     """
     if layout_cache and 'vpts' in layout_cache and len(layout_cache['vpts']) == len(parts):
         work_parts = [dict(p, _vpts=vp, _vnrm=vn) for p, vp, vn in zip(parts, layout_cache['vpts'], layout_cache['vnrm'])]
@@ -686,8 +696,9 @@ def render(parts, has_head=True, layout_cache=None):
         else:
             face_parts = work_parts
     else:
-        vpts_list = [[_view(v) for v in p['vertices']] for p in parts]
-        vnrm_list = [[_view(n) for n in p['normals']] for p in parts]
+        view = _viewed(turned, tilted)
+        vpts_list = [[view(v) for v in p['vertices']] for p in parts]
+        vnrm_list = [[view(n) for n in p['normals']] for p in parts]
         work_parts = [dict(p, _vpts=vp, _vnrm=vn) for p, vp, vn in zip(parts, vpts_list, vnrm_list)]
 
         framed = [p for p in work_parts if p['kind'] != 'add'] or work_parts
@@ -719,6 +730,9 @@ def render(parts, has_head=True, layout_cache=None):
             fside = max(x1 - x0, y1 - y0) * 0.7
             face_window = ((x0 + x1 - fside) / 2, (y0 + y1 - fside) / 2, fside)
 
+        if crop:
+            (fx, fy, fside), (size, right, up) = face_window, crop
+            face_window = (fx + fside * (0.5 + right - size / 2), fy + fside * (0.5 + up - size / 2), fside * size)
         face_parts, hidden_map = _unblocked(work_parts, eyes, face_window)
         if layout_cache is not None:
             layout_cache['vpts'] = vpts_list
@@ -727,6 +741,13 @@ def render(parts, has_head=True, layout_cache=None):
             layout_cache['face_window'] = face_window
             layout_cache['hidden_map'] = hidden_map
 
-    body = _down(_draw(work_parts, BODY * SUPER, body_window), BODY * SUPER, SUPER)
+    body = None
+    if only != 'face':
+        body = _down(_draw(work_parts, BODY * SUPER, body_window), BODY * SUPER, SUPER)
+        body = gftexture.encode_png(BODY, BODY, bytes(body))
+    if only == 'body':
+        return body, None
     face = _down(_draw(face_parts, FACE * SUPER, face_window), FACE * SUPER, SUPER, background=(0, 0, 0))
-    return gftexture.encode_png(BODY, BODY, bytes(body)), gftexture.encode_png(FACE, FACE, bytes(face))
+    if mirror:
+        face = b''.join(face[i:i + 4] for row in range(0, len(face), FACE * 4) for i in range(row + FACE * 4 - 4, row - 1, -4))
+    return body, gftexture.encode_png(FACE, FACE, bytes(face))

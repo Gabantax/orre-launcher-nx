@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { Worker } = require('node:worker_threads');
 
 const CATALOG = require('./language-packs.json');
 const GAMES = {
@@ -98,6 +99,20 @@ function environment(settings, dir) {
   return target ? { COLO_LANGUAGE: target } : {};
 }
 
+// A missing translation can fall back to English, but the pronoun choice only
+// applies when the player actually selected English. Online battles keep their usual text.
+async function playEnvironment(settings, dir, { rom, game, cacheFolder, battle }) {
+  const { language, pronouns } = settings;
+  if (language !== 'en' || battle || !['she', 'they'].includes(pronouns)) return environment(settings, dir);
+  const folder = await new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'hero-pronouns-worker.js'), { workerData: { rom, game, pronouns, cacheFolder } });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => reject(new Error('Could not prepare the English dialogue.')));
+  });
+  return { COLO_LANGUAGE: folder };
+}
+
 // Whether the chosen language still has to be downloaded before playing.
 function needsInstall(settings, dir, catalog = CATALOG) {
   const pack = catalogPack(normalizeLanguage(settings.language), catalog);
@@ -166,25 +181,62 @@ async function download(url, size, { fetchImpl = fetch, onProgress = () => {} } 
   return Buffer.concat(chunks);
 }
 
+// Windows: antivirus and the search indexer open newly written files for a moment, and a folder that was just removed
+// stays "delete pending" while anything holds a file in it, so writing there fails with EPERM, EACCES or EBUSY for a
+// while (a player's portable launcher in Downloads, Dec 17: mkdir of .es-new was refused). Each step is tried again
+// for about half a minute, the staging folder has a name of its own each time, and a write that never goes through
+// says what blocks it instead of blaming the connection.
+const WRITE_BUSY = new Set(['EPERM', 'EACCES', 'EBUSY']);
+async function retryingWrite(step, { platform = process.platform, attempts = 25, delayMs = 250,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try { return step(); }
+    catch (error) {
+      if (platform !== 'win32' || !WRITE_BUSY.has(error.code) || attempt >= attempts) throw error;
+      await sleep(Math.min(delayMs * attempt, 2000));
+    }
+  }
+}
+
+function writeError(error, dir) {
+  if (!WRITE_BUSY.has(error.code)) return error;
+  const blocked = new Error(`Windows didn't let the launcher write the pack to ${dir} (${error.code}). Antivirus, or Windows ` +
+    'Security\'s Controlled folder access, can block it: allow the launcher there, or move the launcher to a folder such as ' +
+    `C:\\Games, then try again (${error.message})`);
+  blocked.code = error.code;
+  blocked.writeBlocked = true;
+  return blocked;
+}
+
 // Download a catalog pack, check it, and put it in place of any earlier copy.
 async function install(dir, pack, options = {}) {
   const data = await download(pack.url, pack.size, options);
   if (data.length !== pack.size || crypto.createHash('sha256').update(data).digest('hex') !== pack.sha256)
     throw new Error(`The ${pack.name} language pack download was incomplete or changed. Try again.`);
   const files = packFiles(unzip(data), pack.code);
-  fs.mkdirSync(dir, { recursive: true });
-  const target = path.join(dir, pack.code), staging = path.join(dir, `.${pack.code}-new`);
-  fs.rmSync(staging, { recursive: true, force: true });
-  for (const file of files) {
-    const out = path.join(staging, ...file.name.split('/'));
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, file.data);
+  const retry = options.retry || {};
+  const target = path.join(dir, pack.code);
+  const staging = path.join(dir, `.${pack.code}-new-${process.pid}-${Date.now().toString(36)}`);
+  try {
+    await retryingWrite(() => fs.mkdirSync(dir, { recursive: true }), retry);
+    // earlier attempts' staging folders, where they can go now (one Windows still holds stays for next time)
+    for (const name of fs.readdirSync(dir))
+      if (name === `.${pack.code}-new` || name.startsWith(`.${pack.code}-new-`))
+        try { fs.rmSync(path.join(dir, name), { recursive: true, force: true }); } catch (_) {}
+    for (const file of files) {
+      const out = path.join(staging, ...file.name.split('/'));
+      await retryingWrite(() => fs.mkdirSync(path.dirname(out), { recursive: true }), retry);
+      await retryingWrite(() => fs.writeFileSync(out, file.data), retry);
+    }
+    await retryingWrite(() => fs.writeFileSync(path.join(staging, MARKER), JSON.stringify({ version: pack.version, sha256: pack.sha256 }) + '\n'), retry);
+    await retryingWrite(() => fs.rmSync(target, { recursive: true, force: true }), retry);
+    await retryingWrite(() => fs.renameSync(staging, target), retry);
+  } catch (error) {
+    try { fs.rmSync(staging, { recursive: true, force: true }); } catch (_) {}
+    throw writeError(error, dir);
   }
-  fs.writeFileSync(path.join(staging, MARKER), JSON.stringify({ version: pack.version, sha256: pack.sha256 }) + '\n');
-  fs.rmSync(target, { recursive: true, force: true });
-  fs.renameSync(staging, target);
   return target;
 }
 
-module.exports = { CATALOG, folder, catalogFor, catalogPack, installed, localPacks, choices, normalizeLanguage, chosenFolder, environment,
+module.exports = { CATALOG, folder, catalogFor, catalogPack, installed, localPacks, choices, normalizeLanguage, chosenFolder, environment, playEnvironment,
   needsInstall, unzip, packFiles, install };

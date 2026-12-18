@@ -59,7 +59,8 @@ ARCHIVES = ('/a/0/8/7',)
 #   1  Primal Reversion, Kyogre's (ee027: the Blue Orb's jewel with the Alpha mark, which cracks and breaks)
 #   2  Primal Reversion, Groudon's (ee028: the Red Orb's, with the Omega mark)
 SETS = [
-    dict(name='Mega Evolution', guess=4646, cover=150, swap=230, reveal=240, parts=[
+    # The shell swells until frame 258. Its pieces fly apart from 260 and clear the centre at 266.
+    dict(name='Mega Evolution', guess=4646, cover=150, swap=230, reveal=266, parts=[
         ('em000_c01_aurastart01_root', 0, 0, 0, None),
         ('em000_c02_lineroll01_in', 30, 0, 0, None),
         ('em000_c02_bg_wind01_in', 40, 1, 1, None),
@@ -71,7 +72,8 @@ SETS = [
 for _code, _guess in (('027', 4305), ('028', 4317)):
     _jewel = 'jewel03' if _code == '027' else 'jewel02'
     _colour = 'blue' if _code == '027' else 'red'
-    SETS.append(dict(name='Primal Reversion ' + _code, guess=_guess, cover=115, swap=250, reveal=275, parts=[
+    # Both jewels stay solid until about 314. Show the new form as the pieces move apart.
+    SETS.append(dict(name='Primal Reversion ' + _code, guess=_guess, cover=115, swap=250, reveal=324, parts=[
         ('ee%s_under02' % _code, 0, 0, 0, 400),
         ('ee%s_cyclon01' % _code, 0, 0, 0, None),
         ('ee%s_ghater01' % _code, 30, 1, 1, 150),

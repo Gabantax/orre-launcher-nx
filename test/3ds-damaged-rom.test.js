@@ -107,3 +107,65 @@ print(make_pack.numbers_listed([700]))
   // what the launcher says, from the run's last line: the whole of it, as it's short enough
   assert.equal(failureReason([out[0]]), out[0].replace(/\.$/, ''));
 });
+
+// A real spawned child exits without returning a Python exception, as on Windows
+// at 467/468. Use a script so the worker can import the same stub modules.
+test('3DS models: a worker crash retries separately and a second crash still names the Pokémon', { skip: !python }, () => {
+  const out = run(`
+import subprocess, tempfile
+from pathlib import Path
+with tempfile.TemporaryDirectory() as temp:
+    script = Path(temp, 'worker.py')
+    script.write_text("""
+import multiprocessing, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+${PACK}
+class Source:
+    def __init__(self, path): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def model_index(self): return [range(807)]
+    def variations(self, n): return []
+    def read_pokemon_slot(self, n, form): return n
+    def pokemon_damaged(self, *args): return []
+class Game:
+    def __init__(self, rom): pass
+    def species(self, n): return {'name': str(n)}
+    def icon_pngs(self, n): return [b'body', b'rare', b'face', b'other']
+def pair(n, *args, **kwargs):
+    if n in (708, 709): os._exit(17)
+    return b'pair', b'pair'
+def single(n, name, shiny, **kwargs):
+    if n == 709: os._exit(18)
+    return b'shiny' if shiny else b'normal'
+make_pack.rom3ds.Rom3DS = Source
+make_pack.usumdata.USUMData = Game
+make_pack.pokemon_json = lambda game, n, folders: {'name': str(n), 'base': 'Test'}
+make_pack.cries.build_cry_map = lambda rom: {}
+make_pack.cries.cry_entry_for_species = lambda *args: None
+make_pack.convert.convert_pair = pair
+make_pack.convert.convert = single
+if __name__ == '__main__':
+    multiprocessing.set_start_method('spawn')
+    root = Path(sys.argv[2])
+    os.environ['USUM2PKX_JOBS'] = '2'
+    sys.argv[1:] = ['--by-number', 'rom', str(root), 'test', '708', '709', '710']
+    try:
+        make_pack.main()
+    except SystemExit as error:
+        print(error)
+    assert (root/'708/model.pkx').read_bytes() == b'normal'
+    assert (root/'708/model-shiny.pkx').read_bytes() == b'shiny'
+    assert (root/'708/face-shiny.png').read_bytes() == b'other'
+    assert (root/'708'/make_pack.STAMP).exists()
+    assert not (root/'709'/make_pack.STAMP).exists()
+    assert (root/'710/model.pkx').read_bytes() == b'pair'
+""", encoding='utf8')
+    subprocess.run([sys.executable, '-I', '-X', 'utf8', str(script), sys.argv[1], temp], check=True, timeout=40)
+`);
+  assert.match(out, /#708: the model worker stopped/);
+  assert.match(out, /#709: the model worker stopped again/);
+  assert.match(out, /Made 2 of 3 Pokémon/);
+  assert.match(out, /1 Pokémon couldn't be made \(#709\)/);
+});

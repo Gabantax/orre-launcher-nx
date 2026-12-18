@@ -311,14 +311,14 @@ function failedStep(error) {
 const CRASHED = /\[code=(?:3221225477|-1073741819|139)\]|\b0xC0000005\b|STATUS_ACCESS_VIOLATION|Segmentation fault|failed due to signal|Illegal instruction|internal compiler error/i;
 
 function buildCrashed(error) {
-  return Boolean(saidLine(CRASHED, error));
+  return Boolean(error?.crashSites?.length || saidLine(CRASHED, error));
 }
 
-// How many jobs to build with after a build that crashed partway with `jobs`: a quarter (at least 2), then 2, then
-// none (null). A PC that becomes unstable under full load often gets through with fewer jobs, and Ninja carries on
-// from where the build stopped.
-function fewerJobs(jobs) {
+// Reduce parallelism in stages. Give a crash at two jobs one serial try, even on a small PC that started at two.
+// A regular error at two jobs still goes straight to the existing cache fallback.
+function fewerJobs(jobs, error) {
   const now = Math.max(1, Math.floor(Number(jobs)) || 1);
+  if (now === 2 && buildCrashed(error)) return 1;
   if (now <= 2) return null;
   return now > 8 ? Math.max(2, Math.ceil(now / 4)) : 2;
 }
@@ -330,9 +330,8 @@ function errorSummary(error) {
 
 // Whether a build that failed again failed the way a real error does: at the same step, with no crash; or, where no step
 // failed (the build stopped before Ninja got to one, or never started, as when moving the old build aside fails), with
-// the same error both times. A build that stopped at another step each time, or crashed, failed at random, as on a PC
-// whose processor or memory isn't stable. (Player report 7a003e33, Dec 9: three tries that never logged a step were
-// called an unstable PC, and what they said never reached the log.)
+// the same error both times. (Player report 7a003e33, Dec 9: three tries that never logged a step were called an
+// unstable PC, and what they said never reached the log.)
 function failedTheSameWay(previous, error) {
   if (buildCrashed(error)) return false;
   const step = failedStep(error);
@@ -384,8 +383,7 @@ function compilerCrashSites(error) {
 }
 
 // Whether the compiler crashed in both failed builds, at mostly the same places (with fewer jobs, a build can stop
-// before reaching all of them). A PC that isn't stable crashes it at other places each time; the same ones mean the
-// compiler itself is broken: a damaged file of its own, or a program that breaks it from the inside. (Player report
+// before reaching all of them). This is when we try repairing the compiler. (Player report
 // 8241827d, Dec 11: GCC crashed at the same 11 places in three tries, and was called an unstable PC.)
 function sameCompilerCrash(previous, error) {
   const before = compilerCrashSites(previous), now = compilerCrashSites(error);
@@ -483,27 +481,25 @@ function damagedPythonError(said, { repaired = false, failed = '', own = false, 
   return Object.assign(new Error(message), { buildHint: 'damaged-python' });
 }
 
-// The error to show for a build that kept failing at random steps, even with fewer jobs at once (fewerJobs).
-function unstableBuildError(errors, jobs) {
-  const last = errors[errors.length - 1];
-  const steps = [...new Set(errors.map(failedStep).filter(Boolean))].length;
-  const said = saidLine(/\bFAILED: |\w+Error: |Segmentation fault|failed due to signal|exited with code/, last);
-  return Object.assign(new Error(`The build kept stopping at a different step each time (${errors.length} tries` +
-    (steps > 1 ? `, ${steps} different steps` : '') + `, down to ${jobs} jobs at once${said ? `; last: ${said}` : ''}). ` +
-    'A build stops at random like this when the computer itself isn\'t stable under full load, not because of the game: ' +
-    'its programs crash or report errors that can\'t happen. Update your motherboard\'s BIOS (Intel 13th and 14th ' +
-    'generation Core processors need Intel\'s 2024 fix), turn off any overclock or XMP/EXPO memory profile, and test ' +
-    'the memory (such as with MemTest86). Then press Install again: the build carries on from where it stopped.'),
-  { buildHint: 'unstable-pc', output: last?.output });
+// A compiler crash can happen outside Ninja, with no failed step at all. Keep the diagnostic visible even
+// when the full path to a header would use up the entire message.
+function repeatedBuildError(errors, jobs) {
+  const last = errors.at(-1);
+  const steps = new Set(errors.map(failedStep).filter(Boolean)).size;
+  const crash = errorLines(last).reverse().find(line => compilerCrashSite(line));
+  const site = compilerCrashSite(crash);
+  const said = site ? crash.trim().replace(site, path.win32.basename(site)).slice(0, 200)
+    : saidLine(/\bFAILED: |\w+Error: |Segmentation fault|failed due to signal|internal compiler error|exited with code/i, last);
+  const limit = jobs === 1 ? 'one job at a time' : `${jobs} jobs at once`;
+  return Object.assign(new Error(`The build failed after ${errors.length} tries` +
+    (steps > 1 ? ` at ${steps} different steps` : '') + `, even with ${limit}.` +
+    (said ? ` Last error: ${said}.` : '') +
+    ' Close other programs and press Install again. If it keeps failing, choose Send logs under Settings → Launcher.'),
+  { buildHint: 'repeated-build-failure', output: last?.output });
 }
 
-// Runs compile(jobs) until it builds. Windows failing to start one of the build's programs (dllInitFailedError) runs
-// it again with two jobs, up to `dllRetries` times. A build that fails at random (another step each time, or a crash)
-// runs again with fewer jobs (fewerJobs), carrying on where it stopped, until it fails the same way twice (a real
-// error, thrown as it is) or there are no fewer jobs to try (unstableBuildError). A compiler that crashes at the same
-// places twice is damaged: repairTools(error) sets the build tools up again, once, and the build starts over with them
-// (compilerCrashError when it crashes there again). `state` ({ jobs, failures }) carries over to a second call, as when
-// the build runs again without the compiler cache.
+// Retry crashes with fewer jobs. Stop on a repeated build error, or repair the tools once if the compiler
+// crashes at the same locations. Keep the retry state across a second call without the compiler cache.
 async function buildSteadily(compile, state, { stopped = () => false, toolsMissing = () => false, log = () => {}, dllRetries = 2,
   repairTools = null, folder = '' } = {}) {
   state.failures = state.failures || [];
@@ -516,14 +512,13 @@ async function buildSteadily(compile, state, { stopped = () => false, toolsMissi
       if (error?.buildHint === 'dll-init-failed') {
         if (attempt > dllRetries) throw error;
         log('Windows could not start one of the build\'s programs (0xC0000142). Building again with fewer programs at once…');
-        state.jobs = 2;
+        state.jobs = Math.min(state.jobs, 2);
         continue;
       }
       if (error?.buildHint) throw error;
       if ([state.repairedAfter, ...state.failures].some(earlier => sameCompilerCrash(earlier, error))) {
         if (!repairTools || state.repairedAfter) throw compilerCrashError(error, { repaired: Boolean(state.repairedAfter), folder });
-        log(`The compiler crashed at the same places again (${crashSiteNames(error)}). A computer that isn't stable crashes ` +
-          'at other places each time, so the compiler itself is most likely damaged. Setting the build tools up again…');
+        log(`The compiler crashed at the same places again (${crashSiteNames(error)}). Setting the build tools up again…`);
         await repairTools(error);
         Object.assign(state, { repairedAfter: error, failures: [], jobs: state.fullJobs });
         attempt = 0;
@@ -532,12 +527,12 @@ async function buildSteadily(compile, state, { stopped = () => false, toolsMissi
       const previous = state.failures[state.failures.length - 1];
       if (previous && (failedTheSameWay(previous, error) || sameToolException(previous, error))) throw error;
       state.failures.push(error);
-      const fewer = fewerJobs(state.jobs);
-      if (!fewer) throw state.failures.length > 1 ? unstableBuildError(state.failures, state.jobs) : error;
+      const fewer = fewerJobs(state.jobs, error);
+      if (!fewer) throw state.failures.length > 1 ? repeatedBuildError(state.failures, state.jobs) : error;
       const step = failedStep(error);
       // without a step, what it said: the log has nothing else to tell a real error from a random one
       log(`The build ${buildCrashed(error) ? 'crashed' : 'stopped'}${step ? ` at ${step.split(/[\\/]/).pop()}` : ` (${errorSummary(error)})`} with ` +
-        `${state.jobs} jobs at once. Building again with ${fewer}, carrying on from where it stopped…`);
+        `${state.jobs} jobs at once. Building again with ${fewer === 1 ? 'one job at a time' : fewer}…`);
       state.jobs = fewer;
       attempt = 0;
     }
@@ -1078,7 +1073,7 @@ async function pruneToolsets(userData, keep = [], { platform = process.platform,
 
 module.exports = { TOOLSET, toolsetFor, platformId, rootFor, legacyRootFor, privateReady, missingTools, deletedToolsError, blockedToolError,
   outOfSpace, freeSpace, toolsSpaceNeeded, spaceShortage, forkFailed, outOfSpaceError, forkFailedError, dllInitFailed, dllInitFailedError, hintedError,
-  failedStep, buildCrashed, fewerJobs, failedTheSameWay, errorSummary, toolException, sameToolException, unstableBuildError,
+  failedStep, buildCrashed, fewerJobs, failedTheSameWay, errorSummary, toolException, sameToolException, repeatedBuildError,
   compilerCrashSite, compilerCrashSites, sameCompilerCrash, compilerCrashError, changedPrograms, PYTHON_CHECK, toolPythonProblem, brokenPython,
   damagedPythonError, buildSteadily, builtUnsteadily, status, environment, environmentAtRoot, check,
   fetchVerified, hashFile, assetFor, prepare, pruneToolsets, nativeTarPath, unpackNative, nativeUnpackArgs, renameRetrying, hardLinksWork, unpackScript };

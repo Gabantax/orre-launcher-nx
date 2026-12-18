@@ -446,6 +446,29 @@ test('a player who has seen the setup guide goes straight to setup, and can open
   assert.equal(ui.elements.get('guide-summary').textContent.includes('Choose your hero'), true);
 });
 
+test('Customize saves pronouns, disables them outside English and restores the choice on return', async () => {
+  const ui = await renderer();
+  const pronouns = ui.elements.get('pronouns'), language = ui.elements.get('language');
+  assert.equal(pronouns.value, 'he');
+  assert.equal(pronouns.disabled, false);
+  pronouns.value = 'they';
+  pronouns.dispatch('change');
+  await new Promise(setImmediate);
+  assert.equal(ui.calls.find(call => call[0] === 'saveSettings')[1].pronouns, 'they');
+  language.value = 'fr';
+  language.dispatch('change');
+  await new Promise(setImmediate);
+  assert.equal(pronouns.disabled, true);
+  assert.match(ui.elements.get('pronouns-note').textContent, /Disabled.*English/);
+  language.value = 'en';
+  language.dispatch('change');
+  await new Promise(setImmediate);
+  assert.equal(pronouns.disabled, false);
+  assert.equal(pronouns.value, 'they');
+  const busy = await renderer({ ...state(), active: { label: 'Playing' } });
+  assert.equal(busy.elements.get('pronouns').disabled, true);
+});
+
 test('a waiting update makes Update & play the default, with Update only and Play now under ▾', async () => {
   const ui = await renderer();
   assert.equal(ui.elements.get('play-more').hidden, false);
@@ -532,6 +555,24 @@ test('Update & play shows the newly built game version once the game starts', as
   await ui.emitActivity({ label: 'Play Pokémon Colosseum', startedAt, canStop: true });
   assert.match(ui.elements.get('version-summary').textContent, /Game newer/);
   assert.equal(ui.elements.get('installed-game-version').textContent, 'newer');
+});
+
+test('the header copies its version line and says so', async () => {
+  const ui = await renderer();
+  assert.equal(ui.elements.get('copy-versions').disabled, false);
+  ui.run('setTimeout = () => {}; clearTimeout = () => {}; navigator.clipboard = { writeText: async text => { globalThis.copiedText = text; } };');
+  await ui.click('copy-versions');
+  assert.equal(ui.run('copiedText'), ui.elements.get('version-summary').textContent);
+  assert.equal(ui.elements.get('copy-versions-result').textContent, 'Copied.');
+});
+
+test('a failed version copy shows a message without marking the activity log failed', async () => {
+  const ui = await renderer();
+  ui.run(`navigator.clipboard = { writeText: async () => { throw new Error('clipboard unavailable'); } };`);
+  await ui.click('copy-versions');
+  assert.match(ui.elements.get('message-text').textContent, /clipboard unavailable/);
+  assert.equal(ui.elements.get('message-view-log').hidden, true);
+  assert.equal(ui.run('consoleFailed'), false);
 });
 
 test('skipping battle animations, or a running task, greys out their speed', async () => {

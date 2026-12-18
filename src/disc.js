@@ -28,8 +28,17 @@ class Disc {
 
   readRaw(offset, length) {
     const out = Buffer.alloc(length);
-    const got = fs.readSync(this.fd, out, 0, length, offset);
-    if (got !== length) throw new Error('The game disc file ended early.');
+    // Windows can time out fetching a large archive while preparing models.
+    // Retry from the same disc offset in smaller requests, once per archive.
+    const read = (at, size) => {
+      if (fs.readSync(this.fd, out, at, size, offset + at) !== size) throw new Error('The game disc file ended early.');
+    };
+    try { read(0, length); }
+    catch (error) {
+      if (error.code !== 'ETIMEDOUT') throw error;
+      const chunk = 1024 * 1024;
+      for (let at = 0; at < length; at += chunk) read(at, Math.min(chunk, length - at));
+    }
     return out;
   }
 
