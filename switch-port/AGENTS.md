@@ -77,7 +77,7 @@ Read [README.md](README.md) first ("What is where", "Changing the Switch port", 
 ## Updating to a newer PC port
 
 1. Back up `switch-port/` (without `work/`) before you start.
-2. Set the commits in `pins.env`, then `./setup.sh fetch` and build both games. The pins belong together: `LAUNCHER_COMMIT` is the PC launcher release whose games are `PORT_COMMIT`/`XD_PORT_COMMIT` (since 2026-12-17: upstream main `0f56f98` with port `5ffb052`, the Beta line; 0.7.1 was `7cae8a1` with `efbf022`), so the Switch plays online with that line's players. Syncing the fork's `main` with upstream changes nothing in a Switch build until these pins move.
+2. The game pins are never typed by hand: `./setup.sh fetch` (`pins.js`) sets them to what the newest stable launcher release (`v*.*.*` upstream) builds, so the Switch plays online with its players; then build both games. Patches follow the pins: redo those that stop applying. `LAUNCHER_COMMIT` (set by hand) is the launcher sources the features come from and may be ahead: what the pinned game can't do is gated off at build time (`gen.js`, `LNC_GAME_*`, from `src/main.js` `onlineFeatures`' markers). Gate a new feature that needs the game with those.
 3. A patch that no longer applies stops `prepare.py`. Redo that patch against the new code, keeping its purpose and `# why:`. Don't merge it into another patch.
 4. Port new PC launcher rows that make sense on the Switch, or list them with a reason in `switch.json`, so `gen.js`'s report stays meaningful. Then update `launcher/pc-ids.txt`.
 5. Build all three NROs and test on hardware: boot, a field, a battle, saving, the launcher's pages.

@@ -1,5 +1,12 @@
 /* Online battles' parties and rooms (teambuild.h): src/team-sets.js, src/parties.js and src/formats.js in C. */
 #include "teambuild.h"
+#ifdef __SWITCH__
+#include "launcher_text.h"   /* (LNC_GAME_*: what the pinned game can do, gen.js) */
+#else                        /* (the PC tests: everything on) */
+#define LNC_GAME_BALLS 16
+#define LNC_GAME_PICKTIME 1
+#define LNC_GAME_MOVECOMBOS 1
+#endif
 #include "bytes.h"
 #include "fsutil.h"
 #include "gamenums.h"
@@ -125,7 +132,7 @@ int tb_load(TbData* d, const char* path, char* why, size_t why_n)
             TbItem* it = &g->it[g->nit];
             it->id = atoi(w[1]); it->berry = atoi(w[2]); it->gen = atoi(w[3]); copy(it->name, sizeof it->name, w[4]);
             if (it->id > 0 && it->id < TB_IDS) { g->it_index[it->id] = (int16_t)g->nit; g->nit++; }
-        } else if (!strcmp(w[0], "B") && n >= 3 && d->nballs < 16) {
+        } else if (!strcmp(w[0], "B") && n >= 3 && d->nballs < 16 && atoi(w[1]) <= LNC_GAME_BALLS) {
             d->balls[d->nballs].id = atoi(w[1]); copy(d->balls[d->nballs].name, sizeof d->balls[0].name, w[2]); d->nballs++;
         } else if (!strcmp(w[0], "R")) {
             for (int i = 1; i < n && d->nretyped < 32; i++) d->retyped[d->nretyped++] = atoi(w[i]);
@@ -208,7 +215,7 @@ static const int NATURE_STATS[5] = {1, 2, 5, 3, 4};
 #define EV_TOTAL 510
 #define IV_MAX 31
 #define MOVE_LAST 0x162
-#define BALLS 16
+#define BALLS LNC_GAME_BALLS
 #define BALL 4
 #define TRAINER 0u
 #define PP_UPS 3
@@ -512,7 +519,7 @@ void tb_rules_normalize(TbRules* r)
     }
     if (!timer_ok(r->turn, 10, 99)) r->turn = base.turn;
     if (!timer_ok(r->battle, 1, 99)) r->battle = base.battle;
-    if (!timer_ok(r->pick, 10, 600)) r->pick = base.pick;
+    if (!LNC_GAME_PICKTIME || !timer_ok(r->pick, 10, 600)) r->pick = base.pick;   /* (an older game always gives 90 s) */
     if (r->rules != 3 && r->rules != 4 && r->rules != 6 && r->rules != 7) r->rules = 3;
     r->fairy = r->fairy < 0 ? r->rules >= 6 : r->fairy != 0;   /* unset (-1): with X and Y's rules */
     if (r->stage < 0) r->stage = 0;
@@ -1676,7 +1683,7 @@ static int cross_problem(const TbData* d, const TbRules* r, const TbStory* s, in
     if (ability && !(ability == 1 && second) && !(ability == 2 && hidden)) {
         snprintf(out, n, ability == 2 ? "%s doesn't have that hidden ability in this room." : "%s has a second ability its species doesn't have.", name); return 1;
     }
-    if (!(w[3] >= 1 && w[3] <= CROSS_BALLS)) { snprintf(out, n, "%s is in a ball the other game doesn't have.", name); return 1; }
+    if (!(w[3] >= 1 && w[3] <= CROSS_BALLS && w[3] <= BALLS)) { snprintf(out, n, "%s is in a ball the other game doesn't have.", name); return 1; }
     long long total = 0; int ev_bad = 0, iv_bad = 0, ups_bad = 0;
     for (int v = 0; v < 6; v++) { total += w[21 + v]; ev_bad |= w[21 + v] < 0 || w[21 + v] > 255; iv_bad |= w[15 + v] < 0 || w[15 + v] > 31; }
     if (ev_bad || total > 510) { snprintf(out, n, "%s has more EVs than a Pokémon can have (255 in a stat, 510 in all).", name); return 1; }

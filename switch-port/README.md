@@ -109,7 +109,7 @@ Settings are in the Orre Launcher, and a few more in each game's `settings.txt`.
 
 ## What the PC launcher makes from your disc
 
-Some settings need files made from your own disc: later generations (battle rules and Pokémon of Generations 4, 6 and 7, and the randomizer's Gen 4), the Story editor's and team builder's data, and the language packs. [`sd-extras.js`](sd-extras.js) makes them on a PC with the PC launcher's own code. It needs [Node.js](https://nodejs.org) and runs the same on Linux, macOS and Windows. In the folder holding `switch-port/` (this repository), run:
+Some settings need files made from your own disc: later generations (battle rules and Pokémon of Generations 4, 6 and 7, and the randomizer's Gen 4), the Story editor's and team builder's data, the She/They dialogue (Pronouns), and the language packs. [`sd-extras.js`](sd-extras.js) makes them on a PC with the PC launcher's own code. It needs [Node.js](https://nodejs.org) and runs the same on Linux, macOS and Windows. In the folder holding `switch-port/` (this repository), run:
 
 ```sh
 node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso"
@@ -215,6 +215,6 @@ For game code, edit the file under `games/work/colosseum/tree/build/mirror`, the
 
 ## Moving to a newer PC port
 
-1. Set `PORT_COMMIT` and `XD_PORT_COMMIT` (and the decomp commits, if the port's `tools/ci/linux-build.sh` moved them) in `pins.env`.
+1. The pins follow the newest stable PC release by themselves: `./setup.sh fetch` writes `PORT_COMMIT`, `XD_PORT_COMMIT` and the decomp commits into `pins.env` (`pins.js`); `./setup.sh build` warns when they are behind.
 2. Run `./setup.sh fetch`, then `./setup.sh` and `COLO_GAME=xd ./setup.sh build`.
 3. If a patch no longer applies, `prepare.py` names it and builds nothing. Redo that patch against the new port, then build again.

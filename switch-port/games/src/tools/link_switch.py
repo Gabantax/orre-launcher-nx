@@ -27,6 +27,11 @@ def link(g):
     objs, host_objs, gen_objs = g['objs'], g['host_objs'], g['gen_objs']
     hd, hu, hwhere, gwhere = g['hd'], g['hu'], g['hwhere'], g['gwhere']
     libc, stub_funcs = g['libc'], set(g['stub_funcs'])
+    # A stubbed __wrap_ means an object from another pin or patch set: it was renamed in place (below) for a wrap the
+    # host no longer has, ninja does not rebuild it, and the game calls nothing there (models unseen, black screens).
+    stale = sorted(n for n in stub_funcs if n.startswith('__wrap_'))
+    if stale:
+        raise SystemExit('stale game objects call wraps that are gone: %s\nDelete games/work/<game>/tree/build and build again.' % ', '.join(stale))
     OBJCOPY, NM, LLD, sh = g['OBJCOPY'], g['NM'], g['LLD'], g['sh']
     wrapped = re.findall(r'--wrap=(\w+)', g['WRAP'])
     DKP, PORTLIBS = g['DKP'], g['PORTLIBS']

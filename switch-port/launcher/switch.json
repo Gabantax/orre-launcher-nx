@@ -31,6 +31,8 @@
     "discordPresence": "no Discord on the Switch"
   },
 
+  "_leftOut": "PC controls that are not settings rows and have no Switch counterpart. copy-versions: no clipboard. message-close-game: a PC process left running; a Switch game ends the whole process. follower-progress and Pokémon follow you, online-music (battle music), online-choose-time (team preview timer), replays-step and replays-spoilers: the pinned stable game has none of them (no host/follower.c, host/onlinemusic.c, pick timer, or turn-at-a-time / hidden-turn replays). The Story editor's searchable move list is the Switch picker's own search.",
+
   "launcherOnly": ["darkMode", "autoBackups"],
 
   "_defaults_battleSpeed": "Battle speed is the PC launcher's own default (1.5x, src/port.js battleSpeedSetting): the user, 2026-12-09, so that a Switch in a co-op story keeps up with a PC's battles (co-op doesn't send it).",
@@ -128,7 +130,9 @@
           { "value": "may", "label": "May", "env": "COLO_PLAYER=may" },
           { "value": "red", "label": "Red", "env": "COLO_PLAYER=red" },
           { "value": "leaf", "label": "Leaf", "env": "COLO_PLAYER=leaf" }
-        ], "default": "auto" }
+        ], "default": "auto" },
+      { "id": "switch.pronouns", "pc": "pronouns", "group": "Story", "after": "switch.storyHero", "enabledWhen": { "language": "en" }, "default": "he",
+        "helpAfter": "Only with the game in English; online battles keep their usual text. She and They need the dialogue switch-port/sd-extras.js makes on a PC from your disc." }
     ],
     "graphics": [
       { "id": "switch.hdToggle", "label": "HD textures shortcut", "help": "A button (or two) that turns the HD textures off and on while you play, to compare them with the original ones; a note in the middle of the screen says which. Needs HD textures turned on above. Choose one that the game does not use: the stick click is free. Off: no shortcut.",

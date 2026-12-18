@@ -19,12 +19,13 @@
 #define SE_MAX_VISITORS 32
 #define SE_QUOTE 88        /* a battle quote's line: 28 letters, up to 3 bytes each, UTF-8 */
 
-/* Whether the game takes battle quotes, shiny opponents, chests, TMs and Poké Spots (the PC launcher looks for "story
- * edits: encounters:" in the game's binary, main.js onlineFeatures storyExtras). The game at PORT_COMMIT efbf022 doesn't:
- * its host/storyedits.c reads row, team, dark, shadow, addshadow, shop and price lines only. The editor keeps these edits
- * either way; set this to 1 when the pin moves to a game that reads them (and the quote, spot, chest, tm lines and a
- * row's shiny word). se_load starts SeData.extras with it. */
-#ifndef SE_GAME_EXTRAS
+/* Whether the game takes battle quotes, shiny opponents, chests, TMs and Poké Spots (main.js onlineFeatures storyExtras).
+ * A game without them reads row, team, dark, shadow, addshadow, shop and price lines only; the editor keeps the other
+ * edits either way. se_load starts SeData.extras with it. */
+#ifdef __SWITCH__
+#include "launcher_text.h"   /* (LNC_GAME_*: what the pinned game can do, gen.js) */
+#define SE_GAME_EXTRAS LNC_GAME_STORYEXTRAS
+#else                        /* (the PC tests: everything on) */
 #define SE_GAME_EXTRAS 1
 #endif
 

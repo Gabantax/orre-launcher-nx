@@ -1,0 +1,88 @@
+diff --git a/host/packcries.c b/host/packcries.c
+--- a/host/packcries.c
++++ b/host/packcries.c
+@@ -76,11 +76,40 @@
+ /* What ARAM needs past the game's 16 MiB: the cries' places, when there are any */
+ u32 colo_pack_cries_aram(void) { return ncries ? SLOTS * SLOT_BYTES : 0; }
+ 
++#ifdef __SWITCH__
++/* Switch: an index by species and form, made once (searching every cry for each species each frame, from make_row, was
++ * ~9 % of the game thread on the console: the party menu's frames ran over 16.7 ms) */
+ static int cry_of(u32 species, u32 form)
+ {
++    enum { HASH = 4096 };   /* a power of two; the table is used when it holds less than half full */
++    static s16 at[HASH];    /* the cry's index at its key's place, -1 free */
++    static u32 made;        /* ncries + 1 once made */
++    if (ncries < HASH / 2) {
++        if (made != ncries + 1) {
++            for (u32 i = 0; i < HASH; i++) at[i] = -1;
++            for (u32 i = 0; i < ncries; i++) {
++                u32 h = (cries[i].species * 0x9E37u ^ cries[i].form * 0x85EBu) & (HASH - 1);
++                for (;; h = (h + 1) & (HASH - 1)) {
++                    if (at[h] < 0) { at[h] = (s16)i; break; }
++                    if (cries[at[h]].species == cries[i].species && cries[at[h]].form == cries[i].form) break;   /* (the first one wins, as the search had it) */
++                }
++            }
++            made = ncries + 1;
++        }
++        for (u32 h = (species * 0x9E37u ^ form * 0x85EBu) & (HASH - 1); at[h] >= 0; h = (h + 1) & (HASH - 1))
++            if (cries[at[h]].species == species && cries[at[h]].form == form) return at[h];
++        return -1;
++    }
+     for (u32 i = 0; i < ncries; i++) if (cries[i].species == species && cries[i].form == form) return (int)i;
+     return -1;
+ }
++#else
++static int cry_of(u32 species, u32 form)
++{
++    for (u32 i = 0; i < ncries; i++) if (cries[i].species == species && cries[i].form == form) return (int)i;
++    return -1;
++}
++#endif
+ 
+ u16 colo_pack_form_voice(u32 species, u32 form)
+ {
+diff --git a/host/xd/cries.c b/host/xd/cries.c
+--- a/host/xd/cries.c
++++ b/host/xd/cries.c
+@@ -262,11 +262,40 @@
+ 
+ /* ---- the tables ---- */
+ 
++#ifdef __SWITCH__
++/* Switch: an index by species and form, made once (searching every cry for each species each frame, from make_row, was
++ * ~9 % of the game thread on the console: the party menu's frames ran over 16.7 ms) */
+ static int cry_of(u32 species, u32 form)
+ {
++    enum { HASH = 4096 };   /* a power of two; the table is used when it holds less than half full */
++    static s16 at[HASH];    /* the cry's index at its key's place, -1 free */
++    static u32 made;        /* ncries + 1 once made */
++    if (ncries < HASH / 2) {
++        if (made != ncries + 1) {
++            for (u32 i = 0; i < HASH; i++) at[i] = -1;
++            for (u32 i = 0; i < ncries; i++) {
++                u32 h = (cries[i].species * 0x9E37u ^ cries[i].form * 0x85EBu) & (HASH - 1);
++                for (;; h = (h + 1) & (HASH - 1)) {
++                    if (at[h] < 0) { at[h] = (s16)i; break; }
++                    if (cries[at[h]].species == cries[i].species && cries[at[h]].form == cries[i].form) break;   /* (the first one wins, as the search had it) */
++                }
++            }
++            made = ncries + 1;
++        }
++        for (u32 h = (species * 0x9E37u ^ form * 0x85EBu) & (HASH - 1); at[h] >= 0; h = (h + 1) & (HASH - 1))
++            if (cries[at[h]].species == species && cries[at[h]].form == form) return at[h];
++        return -1;
++    }
+     for (u32 i = 0; i < ncries; i++) if (cries[i].species == species && cries[i].form == form) return (int)i;
+     return -1;
+ }
++#else
++static int cry_of(u32 species, u32 form)
++{
++    for (u32 i = 0; i < ncries; i++) if (cries[i].species == species && cries[i].form == form) return (int)i;
++    return -1;
++}
++#endif
+ 
+ /* A species' voice: our row of the sound table, or 0 */
+ u16 colo_pack_form_voice(u32 species, u32 form)

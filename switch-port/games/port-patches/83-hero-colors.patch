@@ -1,11 +1,10 @@
 diff --git a/ext/sms_gx/src/gx_hires.cpp b/ext/sms_gx/src/gx_hires.cpp
 --- a/ext/sms_gx/src/gx_hires.cpp
 +++ b/ext/sms_gx/src/gx_hires.cpp
-@@ -30,12 +30,14 @@
+@@ -28,11 +28,13 @@
+ #include "gx_glcache.h"
+ #include "gx_glthread.h"
  #include "gx_path.h"
- #ifdef SMS_GX_HAVE_VULKAN
- #include "vk/glvk.h"
- #endif
 +#include "../../../host/hero-colors-data.h"
  
  #include <math.h>

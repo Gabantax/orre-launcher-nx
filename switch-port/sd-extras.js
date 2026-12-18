@@ -27,6 +27,7 @@
 //                                 generation's Pokémon, moves, items and learnsets, read from Colosseum's disc (team-data.js,
 //                                 the launcher's battle-data.js). battle/import.txt: the PC launcher's parties and room options
 //                                 (--online, its preferences.json), added on the Switch at its next start.
+//   orre-launcher/pronouns/<colosseum|xd>/<she|they>/text.txt   the English dialogue for the Pronouns row (src/hero-pronouns.js).
 //   orre-launcher/colosseum/languages/<code>/   the launcher's language packs (src/language-packs.js), downloaded and checked.
 //   orre-launcher/pokemon-xd/hero-field/        with --xd: the heroes' field models for XD (src/hero-field-worker.js), so a New
 //                                 Game asks who to play as and Play the story as can be Wes, Brendan, May, Red or Leaf.
@@ -110,6 +111,10 @@ function makeGenerations() {
   const colo = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'colo.h');
   const m = fs.existsSync(colo) && /^#define COLO_PACKS_FILE_MIB (\d+)\b/m.exec(fs.readFileSync(colo, 'utf8'));
   const limit = m ? Number(m[1]) << 20 : Infinity;
+  // Mega Evolutions' own cries go into CRYS with their form number; a game whose host/packcries.c doesn't read it (the
+  // stable one) would take such an entry for the species' cry, so those files are made without them
+  const cries = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'packcries.c');
+  const formCries = fs.existsSync(cries) && fs.readFileSync(cries, 'utf8').includes('u16 species, u16 form');
   const made = new Set(), lines = [];
   for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
   if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
@@ -130,6 +135,7 @@ function makeGenerations() {
         const { pokemon, problems } = pokemonPacks.generationPokemon(tables, built, looks);
         // (female models: the later generations' only, the game's own Pokémon keep the disc's as ownSource original does)
         const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds: national => national > 386 }) : [];
+        if (!formCries) for (const form of forms) form.cry = null;
         for (const p of problems) console.log(`  ${name}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
         const own = pokemonPacks.ownRows(tables, built, pokemon, []);
         // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off); its file alone
@@ -259,6 +265,17 @@ function makeWalks(game, rom) {
   console.log(`  ${made.count} Pokémon (${made.shared} share a walk), ${(made.bytes.length / 1048576).toFixed(1)} MiB, ${fs.existsSync(motions) ? "from the 3DS games' motions" : 'made up (no 3DS walks read by the PC launcher yet)'}${made.failed.length ? `; none for ${made.failed.join(', ')}` : ''}`);
 }
 
+// ---- pronouns (launcher.c pronouns_folder): the launcher's own English text pack for She and They
+// (the repository's src: newer than the pinned launcher, which may have no hero-pronouns.js; the game reads it as a language pack)
+function makePronouns() {
+  const { makePack } = require(path.join(__dirname, '..', 'src', 'hero-pronouns.js'));
+  for (const [game, iso] of [['colosseum', args.colosseum], ['xd', args.xd]]) {
+    if (!iso) continue;
+    console.log(`== ${game}: the dialogue for She and They`);
+    for (const pronouns of ['she', 'they']) makePack(iso, game, pronouns, path.join(args.sd, 'orre-launcher'));
+  }
+}
+
 // ---- language packs: the launcher's catalog, downloaded and checked as the launcher installs them
 async function makeLanguages() {
   if (args.languages === 'none') return;
@@ -284,6 +301,7 @@ async function makeLanguages() {
   await makeHeroModels('hero-vehicle-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-vehicles'), "the heroes' rides between places for XD");
   makeWalks('colosseum', args.colosseum);
   makeWalks('xd', args.xd);
+  makePronouns();
   await makeLanguages();
   console.log(`Done. Copy the folder ${args.sd} onto your SD card's root (it merges with the switch folder there).`);
 })().catch(error => { console.error(`sd-extras.js: ${error.message}`); process.exit(1); });

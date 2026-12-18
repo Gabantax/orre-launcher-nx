@@ -68,6 +68,17 @@ const byId = (id, tag = '[a-z0-9]+') => {
   return m ? clean(m[2]) : null;
 };
 
+// A switch row that is one of the PC's selects outside its settings panes (switch.json "pc": its id, e.g. pronouns):
+// label and options from index.html, help from the note renderer.js writes under <id>-note, then the row's helpAfter.
+function pcSelect(id, helpAfter) {
+  const gone = () => die(`switch.json: index.html or renderer.js has no select, label or note for ${id} any more`);
+  const label = (html.match(new RegExp(`<label[^>]*\\bfor="${id}"[^>]*>([\\s\\S]*?)</label>`)) || gone())[1];
+  const select = (html.match(new RegExp(`<select[^>]*\\bid="${id}"[^>]*>([\\s\\S]*?)</select>`)) || gone())[1];
+  const note = (rendererJs.match(new RegExp(`\\$\\('${id}-note'\\)\\.textContent = \\w+\\s*\\? '([^']*)'`)) || gone())[1];
+  const options = [...select.matchAll(/<option value="([^"]*)"[^>]*>([\s\S]*?)<\/option>/g)].map(m => ({ value: m[1], label: clean(m[2]), env: '' }));
+  return { label: clean(label), options, help: `${note} ${helpAfter}` };
+}
+
 // ---------------------------------------------------------------- texts by id
 // launcher.c writes T_<id> (its dashes as _) for a text index.html has under that id: launcher_text.h defines them, so
 // a text changed on the PC comes over with the next build, and one gone from index.html stops the build here.
@@ -93,8 +104,47 @@ function textHeader() {
   const protocol = /^const PROTOCOL = (\d+);/m.exec(fs.readFileSync(path.join(SRC, 'online.js'), 'utf8'));
   if (!protocol) die('src/online.js has no `const PROTOCOL = <n>;` any more: swonline.c needs the room protocol');
   out.push(`#define LNC_ONLINE_PROTOCOL ${protocol[1]}`);
+  const defines = gameDefines();
+  for (const [name] of src.matchAll(/\bLNC_GAME_[A-Z0-9_]+/g))
+    if (!defines.some(d => d.startsWith(`#define ${name} `))) die(`the launcher uses ${name}, but gen.js makes no such define (gameDefines)`);
+  out.push(...defines);
   return out.join('\n') + '\n';
 }
+
+// ---------------------------------------------------------------- what the pinned game can do
+// The launcher's sources are newer than the pinned stable game. As the PC launcher does (src/main.js onlineFeatures), a
+// feature is there when the game has its marker string; the PC reads the built binary, here the game's sources are read.
+// LNC_GAME_<KEY> 0/1 for each of main.js's one-marker features, and what the game's own code limits (balls, battle version).
+function gameSource(dirs) {
+  const walk = d => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name))
+    : /\.(c|cc|cpp|h|hpp|inc)$/.test(e.name) ? [fs.readFileSync(path.join(d, e.name), 'latin1')] : []) : [];
+  return dirs.flatMap(d => walk(path.join(GAME, d))).join('\n');
+}
+let battleVersion = 0;
+function gameDefines() {
+  const src = gameSource(['host', 'port_src', 'ext']);
+  const main = fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
+  const body = (main.match(/function onlineFeatures\([\s\S]*?\n\}\n/) || die('no onlineFeatures in src/main.js'))[0];
+  const flags = {};
+  for (const m of body.matchAll(/^\s*(\w+): bytes\.includes\('((?:\\.|[^'\\])*)'\)/gm))
+    flags[m[1]] = src.includes(m[2].replace(/\\(.)/g, '$1')) ? 1 : 0;
+  for (const k of ['pickTime', 'storyExtras']) if (!(k in flags)) die(`src/main.js onlineFeatures has no ${k} marker any more`);
+  const num = (re, what) => Number((src.match(re) || die(`the game has no ${what}`))[1]);
+  battleVersion = num(/#define COLO_BATTLE_VERSION (\d+)/, 'COLO_BATTLE_VERSION (host/battleversion.h)');
+  return [...Object.entries(flags).map(([k, v]) => `#define LNC_GAME_${k.toUpperCase()} ${v}`),
+    `#define LNC_GAME_BALLS ${num(/\bBALLS = (\d+),/, 'BALLS (host/crossplay.c)')}`,
+    `#define LNC_GAME_MOVECOMBOS ${stableHas('src/formats.js', 'moveSourceProblems')}`];
+}
+// whether the stable release's launcher has a rule of its own (not the game's): where the sources are ahead of it, the Switch
+// enforces a rule only once stable players have it too. 0 when its source can't be read.
+function stableHas(file, marker) {
+  try {
+    return require('node:child_process').execFileSync('git', ['-C', path.dirname(SP), 'show', `${pins.STABLE_COMMIT}:${file}`],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes(marker) ? 1 : 0;
+  } catch { return 0; }
+}
+// the launcher's version as shown: with its commit when its sources are ahead of the stable release's
+const aheadOfStable = () => pins.LAUNCHER_COMMIT && pins.LAUNCHER_COMMIT !== pins.STABLE_COMMIT ? pins.LAUNCHER_COMMIT.slice(0, 7) : '';
 
 // Ids index.html has that launcher/pc-ids.txt doesn't: new on the PC since the Switch was last brought up to it, to
 // port or leave out. The list as it is now goes to OUT/pc-ids.txt: copied over launcher/pc-ids.txt, it's taken as seen.
@@ -441,6 +491,7 @@ function build() {
         s.options = [{ value: '', label: s.files.none, env: `@FILES:${s.files.dir}:${s.files.exts.join(',')}:${s.files.key}:${s.files.check}@` }];
         s.default = '';
       }
+      if (s.pc) Object.assign(s, pcSelect(s.pc, s.helpAfter));
       // (an option only one game has: games; a row under the launcher's own heading, after or before one of its rows: group, after, before)
       const opts = s.options.filter(o => !o.games || o.games.includes(GAME_ID)).map(o => ({ value: o.value, label: o.label, env: o.env }));
       const row = { id: s.id, label: s.label, help: s.help, group: s.group || 'Nintendo Switch', kind: 'select', opts, def: opts.findIndex(o => o.value === (s.defaults && s.defaults[GAME_ID] != null ? s.defaults[GAME_ID] : s.default)), launcherOnly: false };   // (a game's own default: defaults.<game>)
@@ -450,6 +501,8 @@ function build() {
       const bt = s.before ? tab.rows.findIndex(r => r.id === s.before) : -1;
       if (s.before && bt < 0) die(`${s.id}: no row ${s.before} on ${pane.id} to go before`);
       if (s.files) row.keys = [s.files.key];
+      // (greyed out unless another row has this value: enabledWhen { row: value }, as renderDependents does for the PC's)
+      for (const [parent, value] of Object.entries(s.enabledWhen || {})) Object.assign(row, { keys: [], depOn: { parent, on: v => v === value } });
       if (at >= 0) tab.rows.splice(at + 1, 0, row); else if (bt >= 0) tab.rows.splice(bt, 0, row); else tab.rows.push(row);
     }
     // the tab tuned for the Switch: each setting held at its Switch value, until the override row (first) is on
@@ -700,8 +753,10 @@ function main() {
   const ready = (rendererJs.match(/needsUpdate \? `[^`]*` : '([^']+)'/) || [])[1] || 'Ready when you are.';
   const play = (rendererJs.match(/: '▶ +(Play)'/) || [])[1] || 'Play';
   const eyebrow = require(path.join(SRC, 'games.js')).GAMES.colosseum.title;   /* (launcher.c shows the game's own) */
+  const header = textHeader();   // (first: it reads the game's battle version)
   const s = {
-    launcher_version: 'v' + pkg.version, game_pin: (pins.PORT_COMMIT || '').slice(0, 7), decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
+    launcher_version: 'v' + pkg.version,   /* (sent to rooms: as the PC sends it) */
+    shown_version: 'v' + pkg.version + (aheadOfStable() && ` +git ${aheadOfStable()}`), game_pin: `${(pins.PORT_COMMIT || '').slice(0, 7)} (battle ${battleVersion})`, decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
     // the games' commits as co-op matches them (src/together.js coopBuild: the game's id and 16 of its commit)
     colosseum_commit: (pins.PORT_COMMIT || '').slice(0, 16), xd_commit: (pins.XD_PORT_COMMIT || pins.PORT_COMMIT || '').slice(0, 16),
     eyebrow: clean(eyebrow), home_title: homeTitle, ready, play,
@@ -769,11 +824,11 @@ function main() {
   }
   c.push('#endif', '');
   // the NRO's version, as the launcher's (link_switch.py reads it)
-  fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + '\n');
+  fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + (aheadOfStable() && `+${aheadOfStable()}`) + '\n');   // (15 letters at most)
   const text = c.join('\n');
   const file = path.join(OUT, 'launcher_data.c');
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
-  for (const [name, body] of [['launcher_text.h', textHeader()]]) {
+  for (const [name, body] of [['launcher_text.h', header]]) {
     const f = path.join(OUT, name);
     if (!fs.existsSync(f) || fs.readFileSync(f, 'utf8') !== body) fs.writeFileSync(f, body);
   }

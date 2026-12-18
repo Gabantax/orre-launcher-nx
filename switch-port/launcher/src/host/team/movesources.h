@@ -501,6 +501,7 @@ static void ms_describe(const MsList* sources, int before, int rules, char* out,
  * 0 when it can. hidden: it has its hidden ability (ability slot 2). Only for a Pokémon each of whose moves it can learn. */
 static int ms_problem(const MsNames* nm, int rules, int species, int hidden, const int* moves, int nmoves, char* out, size_t cap)
 {
+    if (!LNC_GAME_MOVECOMBOS) return 0;   /* (the stable PC doesn't check moves together: refuse no team it takes) */
     const MsRec* record = ms_rec(rules, species);
     if (!record || nmoves > MS_MAXMOVES) return 0;
     MsSet* set = calloc(1, sizeof *set);

@@ -29,7 +29,7 @@ typedef struct { const char* id; unsigned bit; int generation; } LRandBit;
 /* a game of the launcher's (src/games.js), its picker tab's lines (src/index.html) and its NRO on the SD card (switch.json) */
 typedef struct { const char *id, *name, *short_name, *title, *disc_id, *tab_small, *tab_strong, *tab_subtitle, *nro; } LGame;
 typedef struct {
-    const char *launcher_version, *game_pin, *decomp_pin, *colosseum_commit, *xd_commit, *eyebrow, *home_title, *ready, *play, *settings, *saves_title, *saves_intro,
+    const char *launcher_version, *shown_version, *game_pin, *decomp_pin, *colosseum_commit, *xd_commit, *eyebrow, *home_title, *ready, *play, *settings, *saves_title, *saves_intro,
         *saved_games, *backup_saves, *restore_saves, *restore_pick, *changelog_title, *changelog_subtitle, *brand, *about;
 } LStrings;
 typedef struct { unsigned sheet, group, group_line, row_line, text, label, muted, title, tab, tab_active, tab_active_bg, nav, toggle_on, toggle_off, focus; } LColors;

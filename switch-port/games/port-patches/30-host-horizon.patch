@@ -195,8 +195,8 @@ index 94284fd..1776b8f 100644
  #include <sys/mman.h>
  #include <fcntl.h>
 @@ -263,6 +268,8 @@ static void map_memory(void)
-     if (!colo_win32_fixed_page(0xCC000000u)) colo_log("warning: no hardware registers' page at 0xCC000000\n");
-     if (!colo_win32_fixed_page(0xE0000000u)) colo_fatal("cannot map the locked cache at 0xE0000000: something else has its addresses");
+     VirtualAlloc(G(0xCC000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+     VirtualAlloc(G(0xE0000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
  }
 +#elif defined(__SWITCH__)
 +/* colo_print_addr, colo_backtrace: horizon.c */
@@ -222,9 +222,9 @@ index 94284fd..1776b8f 100644
      struct sigaction sa = {0}; sa.sa_sigaction = on_signal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
      sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
 @@ -374,7 +383,7 @@ int colo_host_main(int argc, char** argv)
-         colo_log("warning: no hardware registers' page at 0xCC000000\n");
-     if (mmap(G(0xE0000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != G(0xE0000000))
-         colo_fatal("cannot map the locked cache at 0xE0000000: something else has its addresses");
+     if (want > base) map_more(memfd, base, want);
+     mmap(G(0xCC000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+     mmap(G(0xE0000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 -#if COLO_BASE
 +#if COLO_WINDOW
      /* On the console a pointer wraps at 4 GiB; here game code's arithmetic does not, so a file

@@ -522,7 +522,7 @@ static void tp_draw_settings(float x, float y, float w)
     const int* battle = tpo.format == TBF_CASUAL ? &tpo.battle : &tpo.custom[tpo.format].battle;
     tp_row(I_TB_SET, RS_TURN, x, &y, w, rh, gap, "Turn timer", tp_seconds(*turn, v, sizeof v), 1);
     tp_row(I_TB_SET, RS_BATTLE, x, &y, w, rh, gap, "Battle timer", tp_minutes(*battle, v, sizeof v), 1);
-    if (r.preview) {   /* the time to choose (formats.js pickTime): only a room with team preview has one */
+    if (r.preview && LNC_GAME_PICKTIME) {   /* the time to choose (formats.js pickTime): only a room with team preview has one */
         const int pick = tpo.custom[tpo.format].pick;
         if (pick) snprintf(v, sizeof v, "%d s to choose", pick); else snprintf(v, sizeof v, "No limit");
         tp_row(I_TB_SET, RS_PICK, x, &y, w, rh, gap, "Team preview timer", v, 1);

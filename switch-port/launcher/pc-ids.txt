@@ -73,6 +73,8 @@ coopSplit
 copy-activity-log
 copy-crash-report
 copy-log-result
+copy-versions
+copy-versions-result
 crash-report-result
 crash-reports-note
 cryVolumeOwn
@@ -154,6 +156,7 @@ fastForward
 fastForwardSounds
 fastForwardSpeed
 follow-activity-log
+follower-progress
 frameRate
 fsr-hint
 fsrMode
@@ -406,6 +409,7 @@ menu-update-play
 menu-update-play-detail
 message
 message-close
+message-close-game
 message-opengl
 message-text
 message-view-log
@@ -430,6 +434,7 @@ online-banner-title
 online-battle-time
 online-best-of
 online-blocked
+online-choose-time
 online-code
 online-code-form
 online-code-join
@@ -458,6 +463,8 @@ online-mode-battles-badge
 online-mode-coop
 online-mode-coop-badge
 online-mode-replays
+online-music
+online-music-note
 online-panel-battles
 online-panel-coop
 online-panel-replays
@@ -696,6 +703,8 @@ progress-track
 prompt-preview
 promptPad
 promptPad-field
+pronouns
+pronouns-note
 quickMoves
 quickStatus
 randomizer
@@ -766,6 +775,8 @@ replays-empty
 replays-folder
 replays-list
 replays-open
+replays-spoilers
+replays-step
 repo-location
 repo-path
 report-logs

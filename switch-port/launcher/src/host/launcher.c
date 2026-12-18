@@ -623,6 +623,20 @@ static int online_mode;          /* the Online page's tab, as the PC's: 0 Co-op 
 static char replay_file[320];    /* the replay to watch at this Play (COLO_REPLAY, host/swonline.c replay_play); never kept */
 static int ncoops = -2, coops_fetch;   /* the public co-op rooms, as nrooms and rooms_fetch */
 
+/* The hero's pronouns (switch.pronouns, the PC's src/language-packs.js playEnvironment): a text pack of the English dialogue,
+ * made from the disc by sd-extras.js (src/hero-pronouns.js). Only with the game in English and not in an online battle or a
+ * replay. 0: not wanted; 1: there; -1: wanted, but not on the SD card. */
+static int pronouns_folder(char* out, size_t n)
+{
+    const char *p = row_value("switch.pronouns"), *lang = row_value("language");
+    if ((strcmp(p, "she") && strcmp(p, "they")) || (*lang && strcmp(lang, "en"))) return 0;
+    if (join_code[0] || battle_hosting || watch_code[0] || replay_file[0]) return 0;
+    snprintf(out, n, ORRE_DIR "/pronouns/%s/%s", gm->id, p);
+    char f[600];
+    snprintf(f, sizeof f, "%s/text.txt", out);
+    return file_there(f) ? 1 : -1;
+}
+
 /* ---------------------------------------------------------------- launcher.env: the game's variables */
 /* what the game reads: as the launcher starts it */
 static void hero_textures_make(char* path, size_t n);
@@ -658,6 +672,10 @@ static void env_save(void)
         n += snprintf(t + n, sizeof t - n, "%s=", merged[m].key);
         for (int k = 0; k < merged[m].n && n < sizeof t; k++) n += snprintf(t + n, sizeof t - n, "%s%s", k ? ":" : "", merged[m].f[k]);
         if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "\n");
+    }
+    {
+        char d[512];
+        if (pronouns_folder(d, sizeof d) == 1 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_LANGUAGE=%s\n", d);
     }
     if (prompts_ready && n < sizeof t) n += snprintf(t + n, sizeof t - n, "SMS_BUTTON_PROMPT_DIR=%s\n", PROMPTS);   /* (prompts_make) */
     {   /* a trade's arrivals waiting for this game (the Pokémon page's trade): the game shows them, with their trade evolution (patch 99i) */
@@ -1811,7 +1829,7 @@ static float text_wrap(int fi, float x, float y, float w, unsigned c, int a, con
 
 /* ---------------------------------------------------------------- what can be chosen: built while drawing */
 static const char* page_name(int p) { return PAGES[p].name(); }   /* (PAGES, "the pages", below) */
-enum { I_NAV, I_SUBTAB, I_ROW, I_PLAY, I_BACKUP, I_PICK, I_RESTORE, I_AUTOBK, I_RELEASE, I_YES, I_NO, I_GAME, I_ROOM, I_REFRESH, I_CODE, I_NAME, I_TRACK, I_JBPLAY, I_JBSTOP, I_JBLOOP, I_OMODE, I_COOPCODE, I_COOPROOM, I_COOPREFRESH, I_COOPHOST, I_COOPLIST, I_JBTAB, I_JBFAV, I_REPLAY, I_RPKEEP, I_RPDEL, I_DEX, I_DEXTAB, I_JBPREV, I_JBNEXT, I_JBVIZ, I_HERO_COLOR_HERO, I_HERO_COLOR_REGION, I_HERO_COLOR_EDIT, I_HERO_COLOR_RESET, I_HERO_COLOR_RESET_ALL, I_HERO_COLOR_ONLINE, I_HERO_COLOR_STORY, I_HERO_COLOR_STORY_CLEAR, I_HERO_COLOR_SLIDER, I_HERO_ANIM, I_HERO_MOTION, I_HERO_MOTION_OPEN, I_HERO_MOTION_PICK, I_DEX_MOTION,
+enum { I_NAV, I_SUBTAB, I_ROW, I_PLAY, I_BACKUP, I_PICK, I_RESTORE, I_AUTOBK, I_RELEASE, I_YES, I_NO, I_GAME, I_ROOM, I_REFRESH, I_CODE, I_NAME, I_TRACK, I_JBPLAY, I_JBSTOP, I_JBLOOP, I_OMODE, I_COOPCODE, I_COOPROOM, I_COOPREFRESH, I_COOPHOST, I_COOPLIST, I_JBTAB, I_JBFAV, I_REPLAY, I_RPKEEP, I_RPDEL, I_DEX, I_DEXTAB, I_JBPREV, I_JBNEXT, I_JBVIZ, I_HERO_COLOR_HERO, I_HERO_COLOR_REGION, I_HERO_COLOR_EDIT, I_HERO_COLOR_RESET, I_HERO_COLOR_RESET_ALL, I_HERO_COLOR_ONLINE, I_HERO_COLOR_STORY, I_HERO_COLOR_STORY_CLEAR, I_HERO_COLOR_SLIDER, I_HERO_ANIM, I_HERO_MOTION, I_HERO_MOTION_OPEN, I_HERO_MOTION_PICK, I_WHATSNEW, I_DEX_MOTION,
        /* the Story editor's (storypage.h) */
        I_SE_VERSION, I_SE_VBUTTON, I_SE_PLAY, I_SE_VIEW, I_SE_SEARCH, I_SE_NAV, I_SE_CARD, I_SE_STAGE, I_SE_AFTER, I_SE_UNLINK, I_SE_RESET, I_SE_TILE, I_SE_ADD,
        I_SE_FIELD, I_SE_PICK, I_SE_PSEARCH, I_SE_SHOPROW, I_SE_SHOPMENU, I_SE_SHOPADD, I_SE_SHOPRESET, I_HOST, I_HOSTLIST,
@@ -1824,12 +1842,14 @@ enum { I_NAV, I_SUBTAB, I_ROW, I_PLAY, I_BACKUP, I_PICK, I_RESTORE, I_AUTOBK, I_
 static Item items[256];
 static int nitems;
 /* the top bar's tabs in order; L and R step through them (page_adjacent) */
-static const int TOPBAR_ORDER[NPAGES] = {P_PLAY, P_SAVES, P_POKEMON, P_POKEDEX, P_CUSTOMIZE, P_STORY, P_JUKEBOX, P_ONLINE, P_SETTINGS, P_NEWS};
+/* (What's new is not a tab: its button is on the Play page, top right under the bar) */
+static const int TOPBAR_ORDER[] = {P_PLAY, P_SAVES, P_POKEMON, P_POKEDEX, P_CUSTOMIZE, P_STORY, P_JUKEBOX, P_ONLINE, P_SETTINGS};
+#define NTABS ((int)(sizeof TOPBAR_ORDER / sizeof *TOPBAR_ORDER))
 static int page_adjacent(int current, int direction)
 {
-    for (int i = 0; i < NPAGES; i++)
+    for (int i = 0; i < NTABS; i++)
         if (TOPBAR_ORDER[i] == current)
-            return TOPBAR_ORDER[(i + (direction < 0 ? NPAGES - 1 : 1)) % NPAGES];
+            return TOPBAR_ORDER[(i + (direction < 0 ? NTABS - 1 : 1)) % NTABS];
     return P_PLAY;
 }
 /* The top bar is one strip of every page (TOPBAR_ORDER), the way game menus with shoulder-button tabs do it: it scrolls so the open
@@ -1892,13 +1912,13 @@ static void draw_topbar(void)
     fill(0, 64, 1280, 1, 0xffffff, 0x2a);
     if (mark_tex) SDL_RenderCopyF(ren, mark_tex, NULL, &(SDL_FRect){22, 12, 40, 40});
     text(F_LABEL, 74, 10, 0xffffff, 255, LEFT, ld->str->brand);
-    char v[128]; snprintf(v, sizeof v, "Launcher %s · Game %s · Nintendo Switch", ld->str->launcher_version, ld->str->game_pin);
-    text(F_TINY, 75, 38, 0xeacbe2, 255, LEFT, v);
     const float vx0 = 74 + text_width(F_LABEL, ld->str->brand) + 24, vx1 = 1258, pad = 32;   /* the strip's window */
-    float w[NPAGES], at[NPAGES], all = 0;
-    for (int i = 0; i < NPAGES; i++) { w[i] = text_width(F_BODY, page_name(TOPBAR_ORDER[i])) + pad; at[i] = all; all += w[i] + 6; }
+    char v[128]; snprintf(v, sizeof v, "%s · Game %s", ld->str->shown_version, ld->str->game_pin);
+    text(F_TINY, 75, 38, 0xeacbe2, 255, LEFT, fit(F_TINY, v, vx0 - 75 - 8));   /* (never under the tabs) */
+    float w[NTABS], at[NTABS], all = 0;
+    for (int i = 0; i < NTABS; i++) { w[i] = text_width(F_BODY, page_name(TOPBAR_ORDER[i])) + pad; at[i] = all; all += w[i] + 6; }
     float want = tab_scroll;
-    for (int i = 0; i < NPAGES; i++) if (TOPBAR_ORDER[i] == page) {
+    for (int i = 0; i < NTABS; i++) if (TOPBAR_ORDER[i] == page) {
         if (at[i] < want) want = at[i];
         if (at[i] + w[i] > want + (vx1 - vx0)) want = at[i] + w[i] - (vx1 - vx0);
     }
@@ -1908,7 +1928,7 @@ static void draw_topbar(void)
     const float left = all - 6 <= vx1 - vx0 ? vx1 - (all - 6) : vx0;   /* (all of them fit: right-aligned as before) */
     SDL_Rect clip = {(int)vx0, 0, (int)(vx1 - vx0), 64};
     SDL_RenderSetClipRect(ren, &clip);
-    for (int i = 0; i < NPAGES; i++) {
+    for (int i = 0; i < NTABS; i++) {
         const int t = TOPBAR_ORDER[i], here = t == page;
         const float x = left + at[i] - (all - 6 <= vx1 - vx0 ? 0 : tab_scroll);
         if (x + w[i] < vx0 || x > vx1) continue;
@@ -2260,6 +2280,7 @@ static void draw_play(void)
     else draw_games(1240 - ld->ngames * 244 + 14, 84, split);
     text(F_TINY, 640, y + ph - 26, 0xecd1e6, 255, CENTER,
          save_files ? (auto_backups ? "Your saves are backed up before each start." : "Back up automatically is off (Saves).") : "No saved game yet.");
+    button(I_WHATSNEW, 0, 1280 - 16 - 190, 76, 190, 40, page_name(P_NEWS), 1);   /* (last: Play keeps the first focus) */
 }
 
 /* ---------------------------------------------------------------- the sheet pages */
@@ -4167,6 +4188,7 @@ static void play(void)
         say("Downloading the %s language pack (%.1f MB)...", k->name, k->size / 1048576.0);
         return;
     }
+    if (pronouns_folder(f, sizeof f) < 0) { say("The dialogue for your pronouns isn't on the SD card: make it with switch-port/sd-extras.js on a PC from your disc."); return; }
     if (generations_file(f, sizeof f) < 0) { say("Those later generations aren't on the SD card: make them with switch-port/sd-extras.js on a PC from your disc."); return; }
 #ifdef ORRE_LAUNCHER
     {   /* the game's NRO, started by the Homebrew loader as this one exits */
@@ -4941,6 +4963,7 @@ static void activate(int kind, int arg, int dir)
 {
     switch (kind) {
     case I_NAV: go(arg); break;
+    case I_WHATSNEW: go(P_NEWS); break;
     case I_SET_SEARCH: search_edit(); break;
     case I_SUBTAB: set_search[0] = 0; subtab = arg; settings_scroll = 0; focus[P_SETTINGS] = 0; in_nav = 1; break;
     case I_PLAY: play(); break;

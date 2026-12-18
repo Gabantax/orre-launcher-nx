@@ -69,6 +69,11 @@
 
 #include "netparse.h"   /* (the JSON reader, the HTTP head and the WebSocket framing: tested on a PC) */
 #include "launcher_text.h"
+#if LNC_GAME_PICKTIME   /* (the hello says it only when the game has a time to choose, as src/online.js) */
+#define PICK_TIMER "\"pickTimer\":true,"
+#else
+#define PICK_TIMER ""
+#endif
 #define PROTOCOL LNC_ONLINE_PROTOCOL   /* src/online.js PROTOCOL of the launcher the port is pinned with (gen.js) */
 #define DEFAULT_SERVER "https://colosseum-launcher-telemetry.chasemdev.workers.dev"
 #define REPLY_WAIT_MS 8000       /* src/online.js REPLY_WAIT */
@@ -1735,7 +1740,7 @@ static void host_begin(void)
     colo_log("online: hosting a room as %s (build %s, protocol %d, launcher %s, %s), best of %d, party %s, rules %s\n", name, build, PROTOCOL,
              launcher ? launcher : "?", pub ? "public" : "by code only", best_of, party, rules);
     if (!ws_open(&R.ws, "/v1/rooms/new", why, sizeof why)) colo_fatal("online: the room server: %s\n", why);
-    room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d,\"pickTimer\":true,"
+    room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d," PICK_TIMER ""
               "\"rules\":%s,\"bestOf\":%d,\"party\":%s%s%s,\"public\":%s,\"gamePicks\":true}",
               esc_name, build, version, launcher ? launcher : "", PROTOCOL, rules, best_of, party, members_text(), look, pub ? "true" : "false");
     for (const u64 until = now_ms() + REPLY_WAIT_MS; !R.code[0] && now_ms() < until;) {
@@ -2076,10 +2081,10 @@ static void room_join(void)
     if (!ws_open(&R.ws, path, why, sizeof why)) colo_fatal("online: room %.3s-%.3s: %s\n", R.code, R.code + 3, why);
     const char* look_hero = getenv("COLO_ONLINE_HERO");
     if (online_hero_number(look_hero) >= 0)
-        room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d,\"pickTimer\":true,\"party\":%s%s,\"look\":{\"hero\":\"%s\",\"colors\":{}}}",
+        room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d," PICK_TIMER "\"party\":%s%s,\"look\":{\"hero\":\"%s\",\"colors\":{}}}",
                   esc_name, build, version, launcher ? launcher : "", PROTOCOL, party_json, members_text(), look_hero);
     else
-        room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d,\"pickTimer\":true,\"party\":%s%s}",
+        room_send("{\"type\":\"hello\",\"name\":\"%s\",\"build\":\"%s\",\"version\":\"%s\",\"launcher\":\"%s\",\"protocol\":%d," PICK_TIMER "\"party\":%s%s}",
                   esc_name, build, version, launcher ? launcher : "", PROTOCOL, party_json, members_text());
 
     /* the room's first answer: the battle's start (a room with team preview whose host's launcher picks sends its

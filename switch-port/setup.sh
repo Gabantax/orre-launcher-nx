@@ -3,7 +3,7 @@
 # files are read by launcher/gen.js, as the launcher reads them), and ImageMagick for the NRO's icon.
 #
 #   ./setup.sh            all of it: fetch, image, mesa, build
-#   ./setup.sh fetch      the PC port and the decomp at their pins (pins.env), into work/
+#   ./setup.sh fetch      pins.env moved to the newest stable release (pins.js), then the PC port and the decomp at those pins, into work/
 #   ./setup.sh image      the build container (localhost/colo-switch-build, or COLO_IMAGE) from games/Containerfile
 #   ./setup.sh mesa       Mesa 20.1 with the port's shader cache patch, into work/deps/mesa
 #   ./setup.sh build      the launcher's data (launcher/gen.js), then the port: games/work/colosseum/tree/build/colosseum.nro
@@ -16,8 +16,14 @@
 # disc image is only needed on the Switch, to play.
 set -e
 H=$(cd "$(dirname "$0")" && pwd)
-. "$H/pins.env"
 W=$H/work
+STEP=${1:-all}
+# the game pins follow the launcher's newest stable release (pins.js): written at fetch, checked at build
+case $STEP in
+    all|fetch) node "$H/pins.js" ;;
+    build|orre) node "$H/pins.js" --check ;;
+esac
+. "$H/pins.env"
 # Colosseum: the PC port at PORT_COMMIT; XD (COLO_GAME=xd): its own checkout at XD_PORT_COMMIT; games/ serves both
 if [ "$COLO_GAME" = xd ]; then
     PORT=$W/pokemon-colosseum-xd GAME=xd PIN=$XD_PORT_COMMIT
@@ -26,7 +32,6 @@ else
 fi
 export COLO_MOUNT=$H   # (the container mounts this folder, so that the switch/ link resolves in it)
 export COLO_IMAGE=${COLO_IMAGE:-localhost/colo-switch-build}
-STEP=${1:-all}
 
 fetch_repo() {   # dir repo commit
     [ -d "$1/.git" ] || git clone -q "$2" "$1"
