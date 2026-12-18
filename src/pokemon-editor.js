@@ -870,6 +870,9 @@
   document.addEventListener('mousedown', event => {
     if (list && !$('pe-list').contains(event.target) && event.target !== list.input) closeList();
   });
+  // A press anywhere in the list (its scrollbar, a group's heading, the gap around the rows) keeps focus in the field, so
+  // the list stays open to drag its scrollbar: else the field's blur closed it (Discord report, Dec 14)
+  $('pe-list').addEventListener('mousedown', event => { if (event.button === 0) event.preventDefault(); });
 
   window.coloPokemonEditor = { open, setGameRunning };
 })();

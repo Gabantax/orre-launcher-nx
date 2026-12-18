@@ -109,6 +109,31 @@ test('a download that does not match the catalog is refused and changes nothing'
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('install tries again while Windows holds the folder, and says what blocks a write that never goes through', async () => {
+  const dir = tempDir();
+  const mkdir = fs.mkdirSync;
+  try {
+    const data = zip([['fr/pack.json', '{}'], ['fr/text.txt', '04e25\tBonjour\n']]);
+    fs.mkdirSync(path.join(dir, '.fr-new', 'old'), { recursive: true });   // an earlier attempt's staging folder
+    let refused = 0;
+    fs.mkdirSync = (where, ...rest) => {
+      if (path.basename(path.dirname(where)).startsWith('.fr-new-') || path.basename(where).startsWith('.fr-new-'))
+        if (refused++ < 2) throw Object.assign(new Error(`EPERM: operation not permitted, mkdir '${where}'`), { code: 'EPERM' });
+      return mkdir(where, ...rest);
+    };
+    const retry = { platform: 'win32', sleep: async () => {} };
+    const target = await languagePacks.install(dir, packFor(data), { fetchImpl: fakeFetch(data), retry });
+    assert.ok(refused > 2);   // two refused, then written
+    assert.equal(fs.readFileSync(path.join(target, 'text.txt'), 'utf8'), '04e25\tBonjour\n');
+    assert.deepEqual(fs.readdirSync(dir).filter(name => name.startsWith('.')), []);
+    fs.mkdirSync = where => { if (path.basename(where).startsWith('.fr-new-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); return mkdir(where, { recursive: true }); };
+    const error = await languagePacks.install(dir, packFor(data), { fetchImpl: fakeFetch(data), retry }).then(() => null, e => e);
+    assert.equal(error.writeBlocked, true);
+    assert.match(error.message, /didn't let the launcher write the pack to .*Controlled folder access.*C:\\Games/);
+    assert.equal(fs.readFileSync(path.join(target, 'text.txt'), 'utf8'), '04e25\tBonjour\n');   // the copy there stays
+  } finally { fs.mkdirSync = mkdir; fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a folder with a pack.json is a language too: a fan translation', () => {
   const dir = tempDir();
   try {

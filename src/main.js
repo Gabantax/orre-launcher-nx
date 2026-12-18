@@ -1209,10 +1209,8 @@ async function build(forceFresh = false) {
           }),
         { source, toolFolder: toolsStatus().mode === 'own' ? null : buildTools.rootFor(app.getPath('userData')) });
     };
-    // Windows failing to start one of the build's programs (0xC0000142), and a build that stops at random steps, as
-    // on a PC that isn't stable under full load, run again with fewer jobs (build-tools.js buildSteadily), and with the
-    // build tools set up again when the compiler crashes at the same places twice; the compiler cache keeps what each
-    // try compiled, and Ninja carries on where it stopped.
+    // Build again with fewer jobs after crashes. Recreate the command each time so the Windows host compiler
+    // pool gets the new job count too. The compiler cache can reuse work across attempts.
     const steady = { jobs: Number(env.JOBS) || 2, failures: [] };
     const compileSteadily = buildEnv => buildTools.buildSteadily(jobs => compile({ ...buildEnv, JOBS: String(jobs) }), steady,
       { stopped: wasStopped, toolsMissing: () => Boolean(buildTools.missingTools(app.getPath('userData'))?.length), log, dllRetries: DLL_INIT_RETRIES,
@@ -1232,9 +1230,8 @@ async function build(forceFresh = false) {
         log('The build got through without the compiler cache, so the cache of compiled game code starts again empty: something in it was damaged.');
       }
     }
-    if (buildTools.builtUnsteadily(steady)) log(`The build got through with ${steady.jobs} jobs at once after stopping partway ` +
-      `${steady.failures.length === 1 ? 'once' : `${steady.failures.length} times`}. If it keeps doing that, the computer may not be stable under full ` +
-      'load: updating the motherboard\'s BIOS or turning off an overclock or XMP/EXPO memory profile usually helps.');
+    if (buildTools.builtUnsteadily(steady)) log(`The build finished with ${steady.jobs === 1 ? 'one job at a time' : `${steady.jobs} jobs at once`} ` +
+      `after stopping partway ${steady.failures.length === 1 ? 'once' : `${steady.failures.length} times`}.`);
     // Preferences switch only after a successful build. Closing the app or a
     // failed download/build leaves the last installation selected and playable.
     const earlier = { ...config };
@@ -1625,14 +1622,16 @@ function usumRomLast() {
 }
 function usumState() {
   const wanted = usumWanted(), present = wanted.filter(n => fs.existsSync(path.join(usumModels(), String(n), pokemonPacks.FILES.model)));
-  const outdated = port.usumOutdated(usumModels(), present);
+  // (a Sun or Moon ROM's: also what only that ROM's text made wrong, remade.json's sunMoon)
+  const sunMoon = { sunMoon: usumRomLast() === usumRom.LAST_SPECIES.sunMoon };
+  const outdated = port.usumOutdated(usumModels(), present, sunMoon);
   const noCry = present.filter(n => !outdated.has(n) && !fs.existsSync(path.join(usumModels(), String(n), pokemonPacks.FILES.cry))).length;
   // the game's own Pokémon's forms (their folders hold only forms/: Alolan Exeggutor's, Primal Kyogre's) that a newer
   // converter changed: made again with the rest (make_models.py makes every form below 494), which a change to only
   // those never started before
   const formsOnly = Array.from({ length: modelSourcesLib.GEN4_LAST }, (_, i) => i + 1).filter(n => !present.includes(n)
     && fs.existsSync(path.join(usumModels(), String(n), 'forms', 'forms.json')));
-  const outdatedForms = port.usumOutdated(usumModels(), formsOnly).size;
+  const outdatedForms = port.usumOutdated(usumModels(), formsOnly, sunMoon).size;
   return { rom: config.usumRom || null, romFound: Boolean(config.usumRom && fs.existsSync(config.usumRom)),
     romProblem: usumRomProblem(), choice: usumRomChoice,
     wanted: wanted.length, made: present.length - outdated.size - noCry, outdated: outdated.size, noCry, outdatedForms, cries: true,
@@ -2544,6 +2543,7 @@ async function ensureLanguage(settings) {
       }
     });
   } catch (error) {
+    if (error.writeBlocked) throw new Error(`Couldn't install the ${pack.name} language pack. ${error.message}. Or choose English under Settings → Gameplay.`);
     throw new Error(`Couldn't download the ${pack.name} language pack (${error.message}). Check your connection, or choose English under Settings → Gameplay.`);
   }
   log(`The ${pack.name} language pack is ready.`);
@@ -3155,6 +3155,8 @@ async function playGame(installation = null, battle = null, { restarted = false 
   if (!battle) writeSlotInfos(chosen.id);   // what the game's list of saves shows (New Game, Continue)
   const cacheFolder = path.join(app.getPath('userData'), 'game-cache');
   fs.mkdirSync(cacheFolder, { recursive: true });
+  const languageEnv = supports('languagePacks')
+    ? await languagePacks.playEnvironment(settings, languageFolder(), { rom, game: chosen.id, cacheFolder, battle: Boolean(battle) }) : {};
   const { file: packsFile, own: packPokemon } = preparePlayPacks(rom, cacheFolder, battle, settings);
   // its Pokémon's faces and sprites in HD, with the HD textures on
   const spriteFolder = packsFile && settings.textures && supports('hdTextures') ? makeHdSprites(packsFile, path.join(cacheFolder, `hd-sprites-${chosen.id}`), chosen.id) : null;
@@ -3199,7 +3201,7 @@ async function playGame(installation = null, battle = null, { restarted = false 
     noRepeats: onlineFeatures(root).randomizerNoRepeats, baseForms: onlineFeatures(root).randomizerBaseForms,
     spread: onlineFeatures(root).randomizerSpread, game: chosen.id }),
     ...saves.gameDataEnvironment(), ...bindingsEnvironment(settings),
-    ...(supports('languagePacks') ? languagePacks.environment(settings, languageFolder()) : {}),
+    ...languageEnv,
     ...(supports('gbaLink') ? gbaLink.environment(config.gba, settings, gbaBackupFolder()) : {}),
     ...(supports('quickMoves') ? { SMS_BUTTON_PROMPT_DIR: promptDirectory() } : {}),
     // e-Reader cards (host/ecard.c): the player's folder, and the card the Pokémon page chose for the next scan

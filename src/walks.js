@@ -22,7 +22,7 @@ const { VERSION: MOTIONS_VERSION } = require('./walk-motions');
 const HINTS = require('./walk-hints.json');
 
 // Raise it whenever what's made changes (pokemon-walk.js, own-walk.js or walk-file.js): made again
-const VERSION = 1;
+const VERSION = 2;
 // A walk that doesn't follow the 3DS games' Pokémon, or pulls the model out of shape, isn't that Pokémon's: a pack's
 // Pokémon based on another
 const UNLIKE = 0.26, TORN = 0.08, ADRIFT = 0.07, EITHER = 0.28;

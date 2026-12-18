@@ -553,10 +553,10 @@ test('a build that stops at random steps runs again with fewer jobs, and a real 
   assert.equal(tools.failedTheSameWay(real, { message: 'y', output: [] }), false);
   assert.equal(tools.failedTheSameWay(real, crashed), false);
 
-  const hint = tools.unstableBuildError([python, ownTool, crashed], 2);
-  assert.equal(hint.buildHint, 'unstable-pc');
-  assert.match(hint.message, /^The build kept stopping at a different step each time \(3 tries, 3 different steps, down to 2 jobs at once; last: FAILED: \[code=3221225477\] .+menuPokemonOpen_exact\.be\.ll\)\. /);
-  assert.match(hint.message, /BIOS .+ XMP\/EXPO .+ MemTest86\)\. Then press Install again/);
+  const hint = tools.repeatedBuildError([python, ownTool, crashed], 2);
+  assert.equal(hint.buildHint, 'repeated-build-failure');
+  assert.match(hint.message, /^The build failed after 3 tries at 3 different steps, even with 2 jobs at once\. Last error: FAILED: \[code=3221225477\] .+menuPokemonOpen_exact\.be\.ll\. /);
+  assert.match(hint.message, /press Install again.+Send logs/);
   assert.deepEqual(hint.output, crashed.output);
   // Errors that already say what's wrong are left as they are.
   assert.equal(tools.hintedError(hint, { dataFolder: 'C:\\x', platform: 'win32' }), null);
@@ -576,14 +576,19 @@ test('buildSteadily: fewer jobs after random failures, the real error after the 
   let r = await run([fail('wazaViewer_candidate_801D5A94'), fail('memo_candidate_8025FF18'), 'built']);
   assert.equal(r.result, 'built');
   assert.deepEqual(r.tried, [21, 6, 2]);
-  assert.match(r.said[0], /^The build stopped at wazaViewer_candidate_801D5A94\.be\.ll with 21 jobs at once\. Building again with 6, carrying on from where it stopped…$/);
+  assert.match(r.said[0], /^The build stopped at wazaViewer_candidate_801D5A94\.be\.ll with 21 jobs at once\. Building again with 6…$/);
   assert.equal(tools.builtUnsteadily(r.state), true);
 
-  // Still random at 2 jobs: the player is told the PC looks unstable.
-  r = await run([fail('a'), fail('b'), Object.assign(fail('c'), { output: ['FAILED: [code=3221225477] build/obj/game/c.be.ll'] })]);
+  // A crash with two jobs gets a single-job retry. Regular errors still stop at two.
+  const crash = Object.assign(fail('c'), { output: ['FAILED: [code=3221225477] build/obj/game/c.be.ll'] });
+  r = await run([fail('a'), fail('b'), crash, 'built']);
+  assert.deepEqual(r.tried, [21, 6, 2, 1]);
+  assert.equal(r.result, 'built');
+  assert.match(r.said.at(-1), /Building again with one job at a time/);
+  r = await run([fail('a'), fail('b'), fail('c')]);
   assert.deepEqual(r.tried, [21, 6, 2]);
-  assert.equal(r.error.buildHint, 'unstable-pc');
-  assert.match(r.error.message, /^The build kept stopping at a different step each time \(3 tries, 3 different steps, down to 2 jobs at once; /);
+  assert.equal(r.error.buildHint, 'repeated-build-failure');
+  assert.match(r.error.message, /^The build failed after 3 tries at 3 different steps, even with 2 jobs at once/);
 
   // A real error: the same step twice. One try with fewer jobs, then that error as it is.
   const real = fail('menuShop_exact_80029AC8', "menuShop.c:12:3: error: expected ';'");
@@ -603,7 +608,7 @@ test('buildSteadily: fewer jobs after random failures, the real error after the 
   // Different early errors are still random.
   r = await run([new Error('one'), new Error('two'), new Error('three')], 12);
   assert.deepEqual(r.tried, [12, 3, 2]);
-  assert.equal(r.error.buildHint, 'unstable-pc');
+  assert.equal(r.error.buildHint, 'repeated-build-failure');
 
   // One random failure, then through: no word about the PC; a 2-job build has no fewer jobs and shows its error.
   r = await run([fail('a'), 'built']);
@@ -618,6 +623,8 @@ test('buildSteadily: fewer jobs after random failures, the real error after the 
   r = await run([dll(), dll(), dll()]);
   assert.deepEqual(r.tried, [21, 2, 2]);
   assert.equal(r.error.buildHint, 'dll-init-failed');
+  r = await run([crash, dll(), 'built'], 2);
+  assert.deepEqual(r.tried, [2, 1, 1]);
   r = await run([Object.assign(new Error('full'), { buildHint: 'disk-full' })]);
   assert.deepEqual(r.tried, [21]);
   const state = { jobs: 21 };
@@ -863,7 +870,7 @@ const DAMAGED = [
 const UNSTABLE = [['avx10_2minmaxintrin.h:35:58', 'avx512fintrin.h:15180:29'],
   ['avx512fp16vlintrin.h:129:1', 'avx512fp16intrin.h:5524:1', 'avx512dqintrin.h:1167:1'], ['avx512fp16vlintrin.h:2345:1']];
 
-test('a compiler that crashes at the same places each time is damaged; at other places, the PC is unstable', () => {
+test('compiler crash sites distinguish repeat failures from crashes at different locations', () => {
   assert.equal(tools.compilerCrashSite('C:/x/host/card.c:477:5: internal compiler error: Segmentation fault'), 'C:/x/host/card.c:477:5');
   assert.equal(tools.compilerCrashSite("host/gx_fifo.cpp:12:3: error: expected ';' before '}' token"), null);
   const [first, second] = DAMAGED.map(sites => gccCrash(sites));
@@ -892,7 +899,7 @@ test('a compiler that crashes at the same places each time is damaged; at other 
   assert.equal(tools.hintedError(again, { dataFolder: 'C:\\x', platform: 'win32' }), null);
 });
 
-test('buildSteadily sets damaged build tools up again once, and keeps the unstable-PC advice for crashes at other places', async () => {
+test('buildSteadily repairs repeat compiler crashes once and retries other crashes with a single job', async () => {
   const run = async (outcomes, options = {}, state = { jobs: 21 }) => {
     const tried = [], said = [], repairs = [];
     const compile = async jobs => { tried.push(jobs); const next = outcomes.shift(); if (next instanceof Error) throw next; return next; };
@@ -921,24 +928,42 @@ test('buildSteadily sets damaged build tools up again once, and keeps the unstab
   r = await run([damaged(0), damaged(1)], { repairTools: async () => { throw Object.assign(new Error('no connection'), { buildHint: 'damaged-compiler' }); } });
   assert.equal(r.error.message, 'no connection');
 
-  // Other places each time: the PC is unstable, as before.
-  r = await run(UNSTABLE.map(sites => gccCrash(sites)));
-  assert.deepEqual(r.tried, [21, 6, 2]);
+  // The player's long path used to cut the message short at "Segmenta". No Ninja steps were reported.
+  const folder = 'C:/Users/Player with a long name/AppData/Roaming/colosseum-launcher/build-tools/windows-x64-a3a916d192b1/msys64/mingw64/lib/gcc/x86_64-w64-mingw32/16.2.0/include';
+  const crashes = [...UNSTABLE, ['avxintrin.h:1153:1']].map(sites => gccCrash(sites, folder));
+  r = await run(crashes.slice());
+  assert.deepEqual(r.tried, [21, 6, 2, 1]);
   assert.equal(r.repairs.length, 0);
-  assert.equal(r.error.buildHint, 'unstable-pc');
+  assert.equal(r.error.buildHint, 'repeated-build-failure');
+  assert.match(r.error.message, /4 tries, even with one job at a time\. Last error: avxintrin.h:1153:1: internal compiler error: Segmentation fault\./);
+  assert.doesNotMatch(r.error.message, /different step|BIOS|unstable|AppData/);
+  assert.deepEqual(r.error.output, crashes.at(-1).output);
 
-  // Repaired, then unstable all the same.
-  r = await run([damaged(0), damaged(1), ...UNSTABLE.map(sites => gccCrash(sites))]);
-  assert.deepEqual(r.tried, [21, 6, 21, 6, 2]);
-  assert.equal(r.error.buildHint, 'unstable-pc');
+  const gcc = { output: ['C:\\build tools\\gcc\\avx.h:5:1: internal compiler error: in c_addr_space_name, at c-family/c-common.cc:657'] };
+  assert.match(tools.repeatedBuildError([crashes[0], gcc], 1).message, /avx.h:5:1: internal compiler error: in c_addr_space_name, at c-family\/c-common.cc:657/);
 
-  // A build that only ever has 2 jobs: its second run (without the compiler cache) finds it.
-  const state = { jobs: 2 };
+  // Repaired, then different crashes.
+  r = await run([damaged(0), damaged(1), ...crashes]);
+  assert.deepEqual(r.tried, [21, 6, 21, 6, 2, 1]);
+  assert.equal(r.error.buildHint, 'repeated-build-failure');
+
+  // Even a two-job build can detect a repeated compiler crash without needing a cache fallback.
+  r = await run([damaged(0), damaged(0), 'built'], {}, { jobs: 2 });
+  assert.deepEqual(r.tried, [2, 1, 2]);
+  assert.equal(r.result, 'built');
+  assert.equal(r.repairs.length, 1);
+  // With an explicit one-job limit, the cache fallback still recognizes the first crash.
+  const state = { jobs: 1 };
   r = await run([damaged(0)], {}, state);
   assert.equal(r.error.buildHint, undefined);
   r = await run([damaged(0), 'built'], {}, state);
-  assert.equal(r.result, 'built');
   assert.equal(r.repairs.length, 1);
+  assert.deepEqual(r.tried, [1, 1]);
+
+  const early = Object.assign(new Error('exit 1'), { crashSites: ['a.h:1:1'], output: ['later output'] });
+  r = await run([early, 'built'], {}, { jobs: 2 });
+  assert.deepEqual(r.tried, [2, 1]);
+  assert.equal(r.result, 'built');
 });
 
 test('setting Windows tools up again names the programs that had changed on the disk', x64Tools, async t => {

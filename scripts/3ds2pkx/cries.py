@@ -157,6 +157,16 @@ def build_cry_map(rom):
     return label_to_entry
 
 
+def form_cry_entry(label_to_entry, label, form, mega):
+    if not label:
+        return None
+    if mega:
+        entry = label_to_entry.get('%s_M%02d' % (label, form))
+        if entry is not None:
+            return entry
+    return label_to_entry.get('%s_F%02d' % (label, form))
+
+
 def cry_entry_for_species(rom, label_to_entry, national, model_slot_data=None):
     """Return the /a/0/7/3 GARC entry index for a National Dex species, or None."""
     label = cry_label(rom, label_to_entry, national, model_slot_data)

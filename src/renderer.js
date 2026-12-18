@@ -1344,6 +1344,7 @@ function refresh(data) {
   const installedVersion = data.binaryReady ? data.game.installedVersion : null;
   const gameVersion = installedVersion || (data.binaryReady ? 'Version unavailable' : 'Not installed');
   $('version-summary').textContent = `Launcher v${data.game.launcherVersion} · Game ${installedVersion || (data.binaryReady ? 'version unavailable' : 'not installed')}`;
+  $('copy-versions').disabled = false;
   $('launcher-version').textContent = `v${data.game.launcherVersion}`;
   $('installed-game-version').textContent = gameVersion;
   $('available-game-version-row').hidden = installedVersion === data.game.availableVersion;
@@ -1448,7 +1449,7 @@ function refresh(data) {
 }
 
 // The settings that are a list or a range, and the ones that are a switch: each saves under its element's id.
-const SELECTS = ['ownModels', 'gen4Models', 'laterModels', 'difficultyLevels', 'difficultyLevelsFrom', 'difficultyTeam', 'difficultyShadows', 'buttonPrompts', 'promptPad', 'battleRules', 'widescreen', 'resolution', 'frameRate', 'vsync', 'fullscreenMode', 'exclusiveResolution', 'display', 'msaa', 'anisotropic', 'sharpen', 'brightness', 'aspect', 'presentFilter', 'fsrMode', 'textureLoading', 'renderer', 'hdText', 'expAllShare', 'shinyOdds', 'prizeMoney', 'pokeCoupons', 'language', 'textSpeed', 'battleSpeed', 'fastForward', 'fastForwardSpeed', 'coopHero', 'coopSplit', 'coopPads', 'padMode', 'updateChannel', 'randomizerSeed'];
+const SELECTS = ['ownModels', 'gen4Models', 'laterModels', 'difficultyLevels', 'difficultyLevelsFrom', 'difficultyTeam', 'difficultyShadows', 'buttonPrompts', 'promptPad', 'battleRules', 'widescreen', 'resolution', 'frameRate', 'vsync', 'fullscreenMode', 'exclusiveResolution', 'display', 'msaa', 'anisotropic', 'sharpen', 'brightness', 'aspect', 'presentFilter', 'fsrMode', 'textureLoading', 'renderer', 'hdText', 'expAllShare', 'shinyOdds', 'prizeMoney', 'pokeCoupons', 'language', 'pronouns', 'textSpeed', 'battleSpeed', 'fastForward', 'fastForwardSpeed', 'coopHero', 'coopSplit', 'coopPads', 'padMode', 'updateChannel', 'randomizerSeed'];
 const SWITCHES = ['difficultyEvolve', 'smartTrainers', 'difficultySets', 'randomizer', 'randomizerStarters', 'randomizerShadow', 'randomizerTrainers', 'randomizerGifts', 'randomizerGen1', 'randomizerGen2', 'randomizerGen3', 'randomizerGen4', 'randomizerGen5', 'randomizerGen6', 'randomizerGen7', 'randomizerPacks', 'randomizerSimilar', 'randomizerNoLegendaries', 'randomizerNoRepeats', 'randomizerBaseForms', 'generation4Pokemon', 'generation6Pokemon', 'generation7Pokemon', 'fairyType', 'fullscreen', 'hudEdges', 'skipMovies', 'fastForwardSounds', 'muteAlarm', 'skipBattleAnimations', 'quickMoves', 'quickStatus', 'shinyShadow', 'shinyStarters', 'chooseHero', 'chooseStarters', 'tmNames', 'infiniteTms', 'premierBalls', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'cstickMove', 'partnerPass', 'battleLighting', 'cryVolumeOwn', 'shadowAura', 'pokemonSizes', 'pokemonFollow', 'moveRelearner', 'skipMtBattleQuestion', 'coop', 'pokeSpotPool', 'overlay', 'backgroundInput', 'gbaAutoPower', 'gbaTradeAnytime', 'fxaa', 'textures', 'hdModels', 'shaderWarmup', 'autoUpdate', 'autoBackups', 'shareUsage', 'discordPresence', 'offerLogReports', 'darkMode'];
 
 // The languages: English, the launcher's packs and any found in the languages folder. One chosen and then
@@ -1743,6 +1744,11 @@ function renderExclusiveResolutions(chosen) {
 
 // Choices that only matter with another one on are dimmed until then.
 function renderDependents(busy = false) {
+  const english = $('language').value === 'en';
+  $('pronouns').disabled = busy || !english;
+  $('pronouns-note').textContent = english
+    ? 'Changes how people refer to your hero in both stories, including family terms like “brother”.'
+    : 'Disabled. Pronouns are available only when the game language is English.';
   // which controller's prompts Automatic switches to
   $('promptPad').disabled = busy || $('buttonPrompts').value !== 'auto';
   $('battleSpeed').disabled = busy || $('skipBattleAnimations').checked;
@@ -2404,6 +2410,18 @@ async function showWhatsNew() {
 $('changelog-page').addEventListener('click', () => window.colo.openChangelogPage().catch(error => setMessage(errorText(error))));
 // The invite opens in the browser, even while the game builds or runs.
 $('discord').addEventListener('click', () => window.colo.openDiscord().catch(error => setMessage(errorText(error))));
+// Copies the header's version line, for pasting into a support ticket.
+const copyVersions = $('copy-versions');
+let copiedTimer = null;
+copyVersions.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('version-summary').textContent);
+  } catch (error) { setMessage(`Couldn't copy the versions: ${errorText(error)}`); return; }
+  copyVersions.classList.add('copied');
+  $('copy-versions-result').textContent = 'Copied.';
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { copyVersions.classList.remove('copied'); $('copy-versions-result').textContent = ''; }, 1500);
+});
 // --- Graphics presets (src/presets.js). Choosing one sets its picture settings; the settings
 // file keeps the choice only while they still match it (port.js), so a change by hand shows Custom.
 if (globalThis.ColoPresets) $('graphicsPreset').replaceChildren(...ColoPresets.CHOICES.map(({ id, label }) => {

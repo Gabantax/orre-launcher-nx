@@ -767,6 +767,37 @@ test('builds run the launcher\'s script, through MSYS2\'s shell on Windows', t =
   assert.throws(() => port.buildCommand('C:\\game', 'win32', { MSYS2_ROOT: path.join(root, 'none') }), /build tools are missing/);
 });
 
+test('Windows build retries reach the single-job settings that worked on the portable launcher for both games', async t => {
+  const { buildSteadily } = require('../src/build-tools');
+  const msys = path.join(temporary(t), 'msys64');
+  fs.mkdirSync(path.join(msys, 'usr', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(msys, 'usr', 'bin', 'bash.exe'), '');
+  const base = { MSYS2_ROOT: msys, Path: 'C:\\WINDOWS' };
+  for (const game of ['colosseum', 'xd']) {
+    const attempts = [];
+    await buildSteadily(async jobs => {
+      const env = port.buildCommand('C:\\game', 'win32', { ...base, JOBS: String(jobs) }, game).env;
+      attempts.push([env.JOBS, env.PYTHON]);
+      assert.equal(env.COLO_GAME, game === 'xd' ? 'xd' : undefined);
+      if (jobs > 1) throw Object.assign(new Error('GCC crashed'), {
+        output: [`C:/tools/include/avxintrin.h:${1151 + jobs}:1: internal compiler error: Segmentation fault`]
+      });
+    }, { jobs: 21 });
+    assert.deepEqual(attempts, [
+      ['21', 'python3 -X utf8 -X cpu_count=21'],
+      ['6', 'python3 -X utf8 -X cpu_count=6'],
+      ['2', 'python3 -X utf8 -X cpu_count=2'],
+      ['1', 'python3 -X utf8 -X cpu_count=1']
+    ]);
+  }
+  const custom = { ...base, PYTHON: 'python -B', JOBS: '2' };
+  assert.equal(port.buildCommand('C:\\game', 'win32', custom).env.PYTHON, 'python -B -X cpu_count=2');
+  assert.equal(custom.PYTHON, 'python -B');
+  assert.equal(port.buildCommand('/game', 'linux', custom).env.PYTHON, 'python -B');
+  for (const JOBS of [undefined, '0', '2 -c unexpected'])
+    assert.equal(port.buildCommand('C:\\game', 'win32', { ...base, JOBS }).env.PYTHON, undefined);
+});
+
 test('the texture installer gets the pinned pack', () => {
   const { args } = port.textureCommand('/game', 'linux', {});
   assert.equal(path.basename(args[0]), 'install-textures.py');

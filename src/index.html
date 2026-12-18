@@ -17,7 +17,7 @@
       <i class="game-art-edge"></i>
     </div>
     <header class="topbar">
-      <div class="brand"><img class="brand-mark" src="assets/brand-mark.png" alt=""><div class="brand-copy"><span class="brand-name">Orre <strong>Launcher</strong><small class="brand-games">Colosseum + XD</small></span><span id="version-summary" class="version-summary" aria-label="Versions">Checking versions…</span></div></div>
+      <div class="brand"><img class="brand-mark" src="assets/brand-mark.png" alt=""><div class="brand-copy"><span class="brand-name">Orre <strong>Launcher</strong><small class="brand-games">Colosseum + XD</small></span><span class="version-line"><span id="version-summary" class="version-summary" aria-label="Versions">Checking versions…</span><button id="copy-versions" class="copy-versions" type="button" aria-label="Copy launcher and game versions" title="Copy versions" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg></button><span id="copy-versions-result" class="visually-hidden" role="status"></span></span></div></div>
       <button id="update-chip" class="topbar-chip update-chip" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9.5M6 8.8l4 4 4-4M4 16.5h12"/></svg><span id="update-chip-label">Update ready</span></button>
       <button id="open-changelog" class="topbar-chip" title="Launcher and game updates"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.8h7.2L15.5 6v11.2H5z"/><path d="M12 2.8V6h3.5M7.6 9.2h5.3M7.6 11.9h5.3M7.6 14.6h3.4"/></svg><span>What's new</span><i id="changelog-new" class="topbar-dot" role="img" aria-label="New" hidden></i></button>
       <span id="online-count" class="online-count" title="Players with the launcher open" hidden><i aria-hidden="true"></i><span id="online-count-text"></span></span>
@@ -448,6 +448,13 @@
             <div class="customize-online-row"><div class="customize-story-buttons"><button id="customize-story" class="subtle customize-online" type="button"></button>
               <button id="customize-story-clear" class="subtle" type="button" hidden>Use each save's own hero</button></div>
               <p id="customize-story-note" class="helper customize-online-note"></p></div>
+            <label class="customize-label" for="pronouns">Pronouns</label>
+            <select id="pronouns" aria-describedby="pronouns-note" disabled>
+              <option value="he">He</option>
+              <option value="she">She</option>
+              <option value="they">They</option>
+            </select>
+            <p id="pronouns-note" class="helper customize-online-note"></p>
             <div id="customize-colour-sections" class="customize-colour-sections">
             <h3 class="customize-label">Presets</h3>
             <div id="customize-presets" class="pokedex-filters customize-presets" role="group" aria-label="Presets"></div>

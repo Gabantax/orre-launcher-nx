@@ -369,11 +369,12 @@ test('every call of crossLater passes the room\'s rules', () => {
 
 test('a failed build says every place the compiler crashed, past the lines its error keeps', async t => {
   const runtime = main(t);
-  const script = "for (let i = 0; i < 20; i++) { console.log(`/game/host/file${i}.c:${i}:5: internal compiler error: Segmentation fault`); for (let j = 0; j < 8; j++) console.log('note'); } process.exit(1);";
+  // Let Node drain the stdout pipe before exiting, even when the test runner is busy.
+  const script = "for (let i = 0; i < 20; i++) { console.log(`/game/host/file${i}.c:${i}:5: internal compiler error: Segmentation fault`); for (let j = 0; j < 8; j++) console.log('note'); } process.exitCode = 1;";
   await assert.rejects(runtime.launch(process.execPath, ['-e', script], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }, 'Build Pokémon Colosseum'), error => {
     assert.equal(error.output.length, 80);
-    assert.equal(error.crashSites.length, 20);
-    assert.equal(error.crashSites[0], '/game/host/file0.c:0:5');
+    assert.equal(error.exitCode, 1);
+    assert.deepEqual(Array.from(error.crashSites), Array.from({ length: 20 }, (_, i) => `/game/host/file${i}.c:${i}:5`));
     return true;
   });
 });
@@ -471,7 +472,7 @@ function idnaScript(root, { always = false } = {}) {
   const lines = ['Traceback (most recent call last):', '  File "C:/tools/msys64/mingw64/lib/python3.14/socket.py", line 989, in getaddrinfo',
     'LookupError: unknown encoding: idna'];
   const code = `const fs = require('fs'); if (${always} || !fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); ` +
-    `console.error(${JSON.stringify(lines.join('\n'))}); process.exit(1); }`;
+    `console.error(${JSON.stringify(lines.join('\n'))}); process.exitCode = 1; }`;
   return () => ({ command: process.execPath, args: ['-e', code], cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
 }
 

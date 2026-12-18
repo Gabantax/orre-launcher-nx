@@ -26,6 +26,7 @@ import traceback
 
 import convert
 import cries
+import poses
 import rom3ds
 import usumdata
 
@@ -119,6 +120,7 @@ def make_forms(n, folder, lines):
         entry = {'folder': key, 'name': name, 'form': form, 'female': female,
                  'kind': 'female' if female else 'battle' if BATTLE_FORMS.get(n) == form
                  else 'mega' if name.startswith(('Mega ', 'Primal')) else 'form'}
+        mega = entry['kind'] == 'mega'   # both Mega Evolution and Primal Reversion have a reveal
         info = None if female else game.form_info(n, form)
         if n == 493 and not female:   # Arceus's type is its plate's, so its forms share its personal data
             info = {'types': [name]}
@@ -131,9 +133,9 @@ def make_forms(n, folder, lines):
         if not female and (stale or not here['keep'] or not os.path.exists(os.path.join(sub, 'cry.wav'))):
             if 'label' not in voice:
                 voice['label'] = cries.cry_label(rom, here['cry_map'], n)
-            # (the ROM labels a form's voice with its form number after its species': PV492_F01, PVNJ_829_F02; each sits
-            # right after its species' in the wave archives)
-            entry_id = here['cry_map'].get('%s_F%02d' % (voice['label'], form)) if voice['label'] else None
+            # Most Mega cries use M (PV006_M01 and M02 for Charizard X and Y). Rayquaza and
+            # the two Primal forms use F like other forms (e.g. Primal Groudon's PV383_F01).
+            entry_id = cries.form_cry_entry(here['cry_map'], voice['label'], form, mega)
             if entry_id is not None:
                 wav_bytes, seconds = cries.cry_wav(rom.garc('/a/0/7/3').get_entry(entry_id, decomp=False))
                 os.makedirs(sub, exist_ok=True)
@@ -146,7 +148,8 @@ def make_forms(n, folder, lines):
         drawn = {}
         first, second = convert.convert_pair(rom.read_pokemon_slot(n, form, female), '%s_%s' % (base, key)[:30],
                                              '%s_%s_rare' % (base, key)[:30], log=lambda *a: None, portraits=drawn,
-                                             bake=n >= BAKED_FROM)
+                                             bake=n >= BAKED_FROM, mega=mega,
+                                             posed=poses.FORMS.get((n, form), (None, None)))
         normal, shiny = drawn.get('normal') or {}, drawn.get('shiny') or {}
         for fname, blob in zip(FORM_FILES, (first, second, normal.get('body'), shiny.get('body'), normal.get('face'), shiny.get('face'))):
             if blob:
@@ -158,6 +161,23 @@ def make_forms(n, folder, lines):
         os.makedirs(os.path.join(folder, FORMS), exist_ok=True)
         with open(os.path.join(folder, FORMS, 'forms.json'), 'w', encoding='utf-8') as f:
             json.dump(listing, f, indent=2, ensure_ascii=False)
+        drop_unlisted(os.path.join(folder, FORMS), {entry['folder'] for entry in listing})
+
+
+def drop_unlisted(forms, listed):
+    """Removes form folders the listing no longer has: ones an older converter named otherwise (a Sun or Moon ROM's
+    forms were named after other text, the folder too). Only a folder holding nothing but this converter's files."""
+    ours = set(FORM_FILES) | {'cry.wav'}
+    for key in os.listdir(forms):
+        sub = os.path.join(forms, key)
+        if key in listed or not os.path.isdir(sub) or os.path.islink(sub):
+            continue
+        files = os.listdir(sub)
+        if any((name[:-5] if name.endswith('.part') else name) not in ours or not os.path.isfile(os.path.join(sub, name)) for name in files):
+            continue
+        for name in files:
+            os.remove(os.path.join(sub, name))
+        os.rmdir(sub)
 
 
 def pokemon_json(game, number, folders):
@@ -203,13 +223,13 @@ def pokemon_json(game, number, folders):
     return spec
 
 
-def start(setup):
+def start(setup, separate=False):
     rom_path, out, by_number, keep, numbers, cry_map, pokepic_index, whole = setup
     rom = rom3ds.Rom3DS(rom_path)
     game = usumdata.USUMData(rom)
     game._pokepic_index = pokepic_index
     folders = {n: str(n) if by_number else game.species(n)['name'].lower().replace(' ', '-') for n in numbers}
-    here.update(rom=rom, game=game, out=out, keep=keep, folders=folders, cry_map=cry_map, whole=whole)
+    here.update(rom=rom, game=game, out=out, keep=keep, folders=folders, cry_map=cry_map, whole=whole, separate=separate)
 
 
 def make_one(n):
@@ -259,14 +279,17 @@ def make_one(n):
     quiet = lambda *a: None
     made = []
     drawn = {}
-    if need_normal and need_shiny:
+    if need_normal and need_shiny and not here.get('separate'):
         first, second = convert.convert_pair(slot_data, folders[n], folders[n] + '_rare', log=quiet, portraits=drawn,
-                                             bake=n >= BAKED_FROM)
+                                             bake=n >= BAKED_FROM, posed=poses.PICTURES.get(n, (None, None)))
         made = [(model_path, first), (shiny_path, second)]
-    elif need_normal:
-        made = [(model_path, convert.convert(slot_data, folders[n], shiny=False, log=quiet, bake=n >= BAKED_FROM))]
-    elif need_shiny:
-        made = [(shiny_path, convert.convert(slot_data, folders[n] + '_rare', shiny=True, log=quiet, bake=n >= BAKED_FROM))]
+    else:
+        # After a worker crash, avoid keeping both builds' geometry and drawing portraits.
+        # The ROM supplies the menu pictures below.
+        if need_normal:
+            made.append((model_path, convert.convert(slot_data, folders[n], shiny=False, log=quiet, bake=n >= BAKED_FROM)))
+        if need_shiny:
+            made.append((shiny_path, convert.convert(slot_data, folders[n] + '_rare', shiny=True, log=quiet, bake=n >= BAKED_FROM)))
 
     if need_icons:
         normal, shiny = drawn.get('normal') or {}, drawn.get('shiny') or {}
@@ -274,7 +297,7 @@ def make_one(n):
         if not all(pictures):
             own = game.icon_pngs(n)
             lines.append('  pictures: the 3DS\'s own, as the model couldn\'t be drawn')
-            pictures = list(own)   # all four alike
+            pictures = list(own)
         for fname, blob in zip(icons, pictures):
             if blob:
                 p = os.path.join(folder, fname)
@@ -299,6 +322,32 @@ def make_one(n):
     with open(os.path.join(folder, STAMP), 'w', encoding='utf-8') as f:
         f.write('%d\n' % REMADE['version'])
     return lines
+
+
+def make_serial(setup, numbers):
+    """Keep even the last attempt in a child. A Windows access violation at 467/468 used to
+    kill the parent before it could say which Pokémon failed or try a different conversion."""
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+
+    pending = iter(numbers)
+    while True:
+        with ProcessPoolExecutor(1, initializer=start, initargs=(setup,)) as pool:
+            for n in pending:
+                try:
+                    result = pool.submit(make_or_say, n).result()
+                except BrokenProcessPool:
+                    break
+                yield result
+            else:
+                return
+        print('#%d: the model worker stopped. Retrying separately with the ROM’s menu pictures.' % n, flush=True)
+        with ProcessPoolExecutor(1, initializer=start, initargs=(setup, True)) as retry:
+            try:
+                result = retry.submit(make_or_say, n).result()
+            except BrokenProcessPool:
+                result = n, False, ['#%d: the model worker stopped again, even making this Pokémon alone.' % n]
+        yield result
 
 
 def main():
@@ -355,14 +404,18 @@ def main():
     while left:
         errors = {}
         if count == 1:
-            if not here:
-                start(setup)
-            for n in left:
-                finished(*make_or_say(n))
+            for result in make_serial(setup, left):
+                finished(*result)
         else:
             from concurrent.futures import ProcessPoolExecutor, as_completed
+            from concurrent.futures.process import BrokenProcessPool
             with ProcessPoolExecutor(count, initializer=start, initargs=(setup,)) as pool:
-                futures = {pool.submit(make_or_say, n): n for n in left}
+                futures = {}
+                for n in left:
+                    try:
+                        futures[pool.submit(make_or_say, n)] = n
+                    except BrokenProcessPool:  # a worker died before every job was queued
+                        errors[n] = ['#%d: the model worker stopped' % n]
                 for fut in as_completed(futures):
                     try:
                         finished(*fut.result())

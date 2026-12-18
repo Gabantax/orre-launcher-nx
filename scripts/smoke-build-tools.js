@@ -157,6 +157,12 @@ async function main() {
         if (!game.matchesSource(root, pin)) throw new Error(`The checkout does not match ${gameId}'s pin.`);
         // Through the caches, as a player's build goes: CI keeps them in COLO_COMPILER_CACHE_DIR between runs.
         const buildEnv = compilerCache.environment(env, ccacheProgram, { userData, root });
+        if (platform === 'win32') {
+          // Exercise a retry through the port's own Python command, including isolated mode as used for link.py.
+          const retry = port.buildCommand(root, platform, { ...buildEnv, JOBS: '1' }, gameId);
+          await run(retry.command, ['-c', 'set -e; P=$PWD; . "$P/tools/env.sh"; $PY -I -c "import os; assert os.cpu_count() == 1"'],
+            { cwd: retry.cwd, env: retry.env }, 'Check the Windows build can limit host compilation to one job');
+        }
         const cmd = port.buildCommand(root, platform, buildEnv, gameId);
         await game.buildSafely(root, path.join(scratch, `Saves ${gameId}`),
           () => run(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, `Build ${games.get(gameId).name}`),

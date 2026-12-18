@@ -5,7 +5,8 @@ Reads:
   /a/0/1/3  Level-up learnsets ((u16 move_id, u16 level) pairs terminated by 0xFFFF, 0xFFFF)
   /a/0/1/4  Evolutions (8 x 8-byte entries per species)
   /a/0/1/1  Move data (WD mini-archive, 40 bytes per move)
-  /a/0/3/2  English text (species names [60], ability names [101], move descriptions [117], move names [118])
+  /a/0/3/2  English text (TEXT_FILES: species names, ability names, move descriptions and names, form names; Sun and
+            Moon's files are numbered five lower than Ultra Sun and Ultra Moon's)
   /a/2/4/4  128x128 ETC1A4 pokepic portraits (normal & shiny)
 """
 import re
@@ -13,6 +14,7 @@ import struct
 
 from rom3ds import parse_mini
 import gftexture
+import rom3ds
 
 TYPES = [
     'Normal', 'Fighting', 'Flying', 'Poison', 'Ground', 'Rock', 'Bug', 'Ghost', 'Steel',
@@ -35,6 +37,37 @@ USUM_TMS = [
     404, 525, 611, 398, 138, 447, 207, 214, 369, 164,
     430, 433, 528, 57, 555, 267, 399, 127, 605, 590,
 ]
+
+
+# The English text files in /a/0/3/2 this reads, by game. Ultra Sun and Ultra Moon added five files before these, so a
+# Sun or Moon ROM read with Ultra Sun's numbers gave its Pokédex entries for form names (Discord report, Dec 15: Alolan
+# Meowth's look labelled with Alolan Golem's entry). The same numbers as pk3DS's TextReference.
+TEXT_FILES = {
+    True: {'species': 60, 'abilities': 101, 'move_descs': 117, 'moves': 118, 'forms': 119},    # Ultra Sun / Ultra Moon
+    False: {'species': 55, 'abilities': 96, 'move_descs': 112, 'moves': 113, 'forms': 114},    # Sun / Moon
+}
+
+
+def is_ultra(rom):
+    """Whether the ROM is Ultra Sun or Ultra Moon (else Sun or Moon), by its product code; Ultra Sun's numbers for an
+    unknown one."""
+    return rom3ds.PRODUCT_CODES.get(getattr(rom, 'product_code', None), (None, True))[1]
+
+
+def form_name_table(names, counts):
+    """Each form's name, {(national, form): name}, from the form names file's lines and each Pokémon's form count
+    (personal data 0x20, from #1 on). The file lists the National Dex's names (blank), then each Pokémon's other forms in
+    turn, in National Dex order, to its end: so they start that many lines before the end (809 in Ultra Sun, where the
+    Pokédex goes to #807; fewer in Sun and Moon, which have fewer Pokémon and forms)."""
+    total = sum(max(0, count - 1) for count in counts)
+    at, table = len(names) - total, {}
+    if total == 0 or at <= len(counts):   # not a form names file: no names rather than other text
+        return table
+    for n, count in enumerate(counts, 1):
+        for k in range(1, count):
+            table[(n, k)] = names[at]
+            at += 1
+    return table
 
 
 def decode_text_file(data):
@@ -88,10 +121,11 @@ class USUMData:
     def __init__(self, rom):
         self.rom = rom
         g32 = rom.garc('/a/0/3/2')
-        self.species_names = decode_text_file(g32.get_entry(60))
-        self.ability_names = decode_text_file(g32.get_entry(101))
-        self.move_names = decode_text_file(g32.get_entry(118))
-        self.move_descs = decode_text_file(g32.get_entry(117))
+        self.text_files = TEXT_FILES[is_ultra(rom)]
+        self.species_names = decode_text_file(g32.get_entry(self.text_files['species']))
+        self.ability_names = decode_text_file(g32.get_entry(self.text_files['abilities']))
+        self.move_names = decode_text_file(g32.get_entry(self.text_files['moves']))
+        self.move_descs = decode_text_file(g32.get_entry(self.text_files['move_descs']))
         self.personal = rom.garc('/a/0/1/7')
         self.learnsets = rom.garc('/a/0/1/3')
         self.evolutions_garc = rom.garc('/a/0/1/4')
@@ -116,20 +150,13 @@ class USUMData:
                 'height': round(height / 100.0, 2), 'weight': round(weight / 10.0, 1)}
 
     def form_name(self, national, form):
-        """A form's name as the games show it ('Mega Charizard X', 'Zen Mode', 'Polar Pattern'), or ''. Text file 119
-        lists the National Dex's names (0-808), then each Pokémon's other forms in turn from 809, in National Dex
-        order, as many as its personal data's form count (0x20) says."""
+        """A form's name as the games show it ('Mega Charizard X', 'Zen Mode', 'Alola Form'), or '' (form_name_table)."""
         if self._form_names is None:
-            names = decode_text_file(self.rom.garc('/a/0/3/2').get_entry(119))
-            table, at = {}, 809
-            for n in range(1, self.personal.entry_cnt):
-                d = self.personal.get_entry(n)
-                if len(d) <= 0x20:
-                    break
-                for k in range(1, d[0x20]):
-                    table[(n, k)] = names[at] if at < len(names) else ''
-                    at += 1
-            self._form_names = table
+            names = decode_text_file(self.rom.garc('/a/0/3/2').get_entry(self.text_files['forms']))
+            # (the Pokédex's Pokémon, as many as the species names file names: the personal data's form entries follow)
+            last = min(len(self.species_names) - 1, self.personal.entry_cnt - 1)
+            counts = [self.personal.get_entry(n)[0x20] for n in range(1, last + 1)]
+            self._form_names = form_name_table(names, counts)
         return self._form_names.get((national, form), '')
 
     def pokepic_index(self):
