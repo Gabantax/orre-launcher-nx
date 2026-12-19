@@ -26,6 +26,7 @@
 #include "colo.h"
 #include <switch.h>
 #include "frametap.h"
+#include "bottleneck.h"
 #include <strings.h>
 #include <malloc.h>
 #include <errno.h>
@@ -538,6 +539,17 @@ Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_m
     if (R_SUCCEEDED(rc) && cpuid == -2) svcSetThreadCoreMask(t->handle, 1, 0x6);
     return rc;
 }
+/* libnx's default gives a process 3 bsd sessions, and a waiting poll() holds one for its whole wait. The online session's threads (the game's port,
+ * the game's connection, the room's WebSocket: net/tcpjs.h, net/wsjs.h) hold all three, and the game's thread then stands in its own socket calls
+ * (HW 2026-12-19: stuck after the shader screen, hosting and joining, ~4 retraces a second). tools/link_switch.py links with --wrap=socketInitialize. */
+Result __real_socketInitialize(const SocketInitConfig* config);
+Result __wrap_socketInitialize(const SocketInitConfig* config)
+{
+    SocketInitConfig c = *(config ? config : socketGetDefaultInitConfig());
+    if (c.num_bsd_sessions < 8) c.num_bsd_sessions = 8;
+    return __real_socketInitialize(&c);
+}
+
 /* ---------------------------------------------------------------- sampling profiler
  * COLO_PROFILE=1: a thread on core 2 stops the game's thread and the renderer's GL thread in turn, about
  * 500 times a second each, and notes where they are (pc and lr). An address in the game's image (load_game)
@@ -654,6 +666,7 @@ void colo_profile_game_thread(void) { prof_register(0); }
 
 void port_thread_started(const char* name)
 {
+    colo_bn_thread(name);   /* (host/bottleneck.c) */
     if (!strcmp(name, "gl")) {
         /* COLO_GL_CORE=2 (a test): the GL thread beside the sound instead of on core 1, so that core 1 can be the GX
          * thread's alone and each of the three busy threads has a core of its own (2026-11-24) */
@@ -761,7 +774,7 @@ static int ck_now = CK_OFF;
 static int console_docked(void);
 static int console_powered(void);
 static u32 stock_cpu(void) { return 1020000000; }
-static u32 stock_gpu(void) { return dock_clocks() ? 768000000 : 460800000; }
+static u32 stock_gpu(void) { return dock_clocks() ? 768000000 : 307200000; }
 static void ck_set(int m)
 {
     if (m == ck_now) return;
@@ -783,7 +796,7 @@ static void ck_set(int m)
     else colo_log("horizon: clocks %s\n", ck_name[ck_now]);
 }
 
-/* COLO_CLOCK_PLAY=gpu (the default; off: the console's own clock): while playing, the GPU at the mode's highest stock clock (460.8 MHz handheld, 768 MHz docked;
+/* COLO_CLOCK_PLAY=gpu (a test setting; off, the default: the console's own clock): while playing, the GPU at the mode's highest stock clock (460.8 MHz handheld, 768 MHz docked;
  * the console's own handheld clock is 307.2 MHz, which Phenac's frame does not fit in: 29.7 ms a frame against 24.1 at
  * 768 MHz, measured). Only ever raised, never lowered (a clock another program set higher stays), looked at again
  * every 2 s by the background thread below (the system sets its own back on docking, sleep and the boost mode's
@@ -844,7 +857,7 @@ void port_boost(int on)
         ck_load = ck_parse(getenv("COLO_CLOCK_LOAD"), CK_BOOST);
         ck_compile = ck_parse(getenv("COLO_CLOCK_COMPILE"), CK_BOOST);
         ck_bench = getenv("COLO_CLOCK_BENCH") != NULL;
-        ck_play = ck_parse(getenv("COLO_CLOCK_PLAY"), CK_GPU);   /* (COLO_CLOCK_PLAY=off: the console's own) */
+        ck_play = ck_parse(getenv("COLO_CLOCK_PLAY"), CK_OFF);   /* (in the game every clock stays the console's own: players overclock with their own tool) */
     }
     if (on) {
         static int orig_read;
@@ -1063,9 +1076,36 @@ static void bg_exit(void) { bg_on = 0; if (bg_started) { pthread_join(bg_t, NULL
  * froze the console (HW 2026-12-12/13: a host's battle restart, the menu after a co-op FATAL). The system frees it all;
  * the player starts the Homebrew menu again (launcher.go has the launcher start the game at once: host/swonline.c
  * exit_to). A launcher's exit with no game run (colo_horizon_release gave everything back) goes to the loader as before. */
+/* Started by a forwarder: the whole app starts again, which is the launcher, as a PC has its launcher after the game.
+ * Not from the Homebrew menu (a title override is an application too, and its restart starts that game, R no longer
+ * held): only an app that carries our name. Not when the system asked us to close (HOME, X): the player wants out. */
+static bool exit_asked, forwarder;
+static u64 app_id;
+static void forwarder_check(void)
+{
+    if (appletGetAppletType() != AppletType_Application || R_FAILED(svcGetInfo(&app_id, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0))) return;
+    NsApplicationControlData* d = malloc(sizeof *d);
+    u64 got = 0;
+    if (d && R_SUCCEEDED(nsInitialize())) {
+        if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, app_id, d, sizeof *d, &got)))
+            for (int i = 0; i < 16; i++) if (!strncmp(d->nacp.lang[i].name, "Orre", 4)) forwarder = true;
+        nsExit();
+    }
+    free(d);
+}
+static AppletHookCookie exit_cookie;
+static void exit_hook(AppletHookType type, void* arg) { (void)arg; if (type == AppletHookType_OnExitRequest) exit_asked = true; }
+__attribute__((constructor)) static void exit_watch(void) { appletHook(&exit_cookie, exit_hook, NULL); forwarder_check(); }
 void userAppExit(void)
 {
     if (!nmaps) return;
+    colo_log("horizon: exit: app %016lx, %s\n", app_id, forwarder ? "forwarder" : "not a forwarder (to HOME)");
+    if (!exit_asked && forwarder) {
+        const Result rc = appletRestartProgram(NULL, 0);
+        if (R_SUCCEEDED(rc)) { colo_log("horizon: restarting the app, back to the launcher\n"); bg_exit(); svcSleepThread(5000000000ull); }
+        else colo_log("horizon: restart refused (%x): to HOME\n", rc);
+    }
+    ck_play_exit();   /* (the clocks back: _exit skips atexit) */
     bg_exit();   /* (the log's last lines: _exit skips atexit) */
     svcExitProcess();
 }

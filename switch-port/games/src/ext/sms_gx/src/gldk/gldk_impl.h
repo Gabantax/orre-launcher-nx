@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "gldk.h"
+#include "../../../../host/bottleneck.h"   // COLO_BOTTLENECK
 
 namespace gx {
 void logmsg(const char* fmt, ...);
@@ -65,6 +66,10 @@ struct Segment {
     uint32_t draws = 0;
     uint32_t splits = 0;  // full barriers recorded: each is its own gpfifo entry in deko3d (see kMaxSplits)
     Arena uni, stage;
+    // COLO_BOTTLENECK: a GPU timestamp at the list's start and end (host/bottleneck.h)
+    bool bnOpen = false, bnArmed = false;
+    uint32_t bnTag = 0;  // the picture it was recorded for (presents before it)
+    uint64_t bnCpu = 0;
     std::vector<Mem> cmdMem;  // the command buffer's own memory, kept and added again after a reset
 };
 
@@ -119,6 +124,7 @@ inline DkCmdBuf cmd() { return D.seg[D.cur].cmd; }
 constexpr uint32_t kMaxSplits = 120;
 inline void barrier(DkBarrier b, uint32_t flags) {
     if (b == DkBarrier_Full) D.seg[D.cur].splits++;
+    if (colo_bn_on) { colo_bn_add(BN_BARRIER, 1); colo_bn_add(BN_BARRIER_FULL, b == DkBarrier_Full); }
     dkCmdBufBarrier(cmd(), b, flags);
 }
 // Host memory for the segment being recorded

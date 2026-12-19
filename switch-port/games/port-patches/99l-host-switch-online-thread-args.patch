@@ -1,0 +1,19 @@
+# why: GSthreadSetArgs is the game's and reads its `...` from the stack only on the Switch (tools/befix.py --switch); host code passes
+# the first ones in registers. Without this the thread of winMsgOpen got no message: no "Waiting in room" in the stadium.
+diff --git a/host/online.c b/host/online.c
+--- a/host/online.c
++++ b/host/online.c
+@@ -943,7 +943,13 @@ static void start_battle(void)
+ static void run_on_floor(gptr function, u32 arg0, u32 arg1, u32 arg2, u32 arg3)
+ {
+     gptr thread = GSthreadCreate(1, floorGetCurrentContext(), 0x4000, 1, 1, function);
++#ifdef __SWITCH__
++    /* GSthreadSetArgs is the game's and reads its `...` from the stack only (colo.h, tools/befix.py --switch): six fillers take
++     * the registers AAPCS would pass them in, so that the four go to the stack. Without them winMsgOpen got no message. */
++    if (thread) GSthreadSetArgs(thread, 4, 0, 0, 0, 0, 0, 0, arg0, arg1, arg2, arg3);
++#else
+     if (thread) GSthreadSetArgs(thread, 4, arg0, arg1, arg2, arg3);
++#endif
+ }
+ 
+ /* The game has no words for this, and a message box needs a message: this one is about Game Boy Advance systems,

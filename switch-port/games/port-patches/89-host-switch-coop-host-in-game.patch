@@ -1,7 +1,7 @@
 diff --git a/host/netcoop.c b/host/netcoop.c
 --- a/host/netcoop.c
 +++ b/host/netcoop.c
-@@ -64,6 +64,16 @@
+@@ -64,6 +64,17 @@
  #include <stdlib.h>
  #include <string.h>
  
@@ -10,7 +10,8 @@ diff --git a/host/netcoop.c b/host/netcoop.c
 + * (coop-host, coop-listed, coop-stop; its answers come from colo_switch_coop_poll) */
 +extern int colo_switch_coop_send(const char* text);
 +extern int colo_switch_coop_poll(char* line, size_t line_size, char* data, size_t data_size);
-+#define colo_launcher_linked() 1
++extern int colo_switch_coop_linked(void);
++#define colo_launcher_linked() colo_switch_coop_linked()
 +#define colo_launcher_link_number() 1u
 +#define colo_launcher_send(text, payload, size) colo_switch_coop_send(text)
 +#endif

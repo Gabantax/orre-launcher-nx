@@ -1,0 +1,17 @@
+# why: with HD textures off textures.pak must not be read while the story's repainted heroes are shown from their folder
+# (launcher js/env.js: SMS_MARIO_LOOK and COLO_TEXTURES_PAK=0).
+diff --git a/host/bundle.c b/host/bundle.c
+--- a/host/bundle.c
++++ b/host/bundle.c
+@@ -68,7 +68,10 @@
+     fd = open(self, O_RDONLY | O_CLOEXEC);
+ #else
+ #ifdef __SWITCH__
+-    /* a Switch NRO has no bundle appended: the texture pack the player's PC made for it (switch-port/tools/texpak) is read in place */
++    /* a Switch NRO has no bundle appended: the texture pack the player's PC made for it (switch-port/tools/texpak) is read in place.
++     * Not with HD textures off and the story's repainted heroes in their own folder (the launcher's COLO_TEXTURES_PAK=0). */
++    const char* pak = getenv("COLO_TEXTURES_PAK");
++    if (pak && !strcmp(pak, "0")) return;
+     fd = open(COLO_SWITCH_DIR "/textures.pak", O_RDONLY | O_CLOEXEC);
+ #else
+     fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);

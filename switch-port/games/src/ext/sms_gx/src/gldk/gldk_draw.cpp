@@ -410,6 +410,7 @@ void drawArrays(GLenum mode, GLint first, GLsizei count) {
     if (count <= 0 || !drawPrepare()) return;
     dkCmdBufDraw(cmd(), DkPrimitive(mode), uint32_t(count), 1, uint32_t(first), 0);
     noteDraw();
+    if (colo_bn_on) { colo_bn_add(BN_DRAW, 1); colo_bn_add(BN_DRAW_BLEND, S.blend); }
 }
 
 void drawElements(GLenum mode, GLsizei count, GLenum type, uint64_t off, int32_t base) {
@@ -428,6 +429,7 @@ void drawElements(GLenum mode, GLsizei count, GLenum type, uint64_t off, int32_t
     dkCmdBufBindIdxBuffer(cmd(), f, eb->m.gpu + off);
     dkCmdBufDrawIndexed(cmd(), DkPrimitive(mode), uint32_t(count), 1, 0, base, 0);
     noteDraw();
+    if (colo_bn_on) { colo_bn_add(BN_DRAW, 1); colo_bn_add(BN_DRAW_BLEND, S.blend); }
 }
 
 namespace {
@@ -472,6 +474,7 @@ void doBlit(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GL
             const DkImageRect sr = rect(sx0, sy0, sx1, sy1, flip);
             const DkImageRect dr = rect(dx0, dy0, dx1, dy1, flip);
             barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+            if (colo_bn_on) { colo_bn_add(BN_BLIT, 1); colo_bn_add(BN_BLIT_FULL, dr.width >= d->w && dr.height >= d->h); }
             dkCmdBufBlitImage(cmd(), &s->view, &sr, &d->view, &dr, flip | (filter == GL_LINEAR ? DkBlitFlag_FilterLinear : DkBlitFlag_FilterNearest), 0);
             barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
         }
@@ -484,6 +487,7 @@ void doBlit(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GL
         const DkImageRect dr = rect(dx0, dy0, dx1, dy1, flip);
         if (s && d && !flip && sr.width == dr.width && sr.height == dr.height) {
             barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Zcull);  // a depth copy: Zcull's view of it
+            if (colo_bn_on) { colo_bn_add(BN_BLIT, 1); colo_bn_add(BN_BLIT_FULL, dr.width >= d->w && dr.height >= d->h); }
             dkCmdBufCopyImage(cmd(), &s->view, &sr, &d->view, &dr, 0);
             barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Zcull);
         } else {
@@ -515,6 +519,7 @@ void doReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum 
         if (!b || !b->m.b || off + bytes > b->size) return;
         barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
         const DkCopyBuf dst = {b->m.gpu + off, S.packRow > 0 ? rowLen : 0, 0};  // 0: rows as wide as the rectangle (a rowLength equal to it hung the GPU)
+        if (colo_bn_on) colo_bn_add(BN_READBACK, 1);
         dkCmdBufCopyImageToBuffer(cmd(), &v, &r, &dst, 0);
         b->lastUse = b->lastWrite = currentSerial();
         if (depth) b->conv.push_back({uint32_t(off), rowLen * uint32_t(h), true});
@@ -526,6 +531,7 @@ void doReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum 
     if (!a) return;
     barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
     const DkCopyBuf dst = {a, S.packRow > 0 ? rowLen : 0, 0};
+    if (colo_bn_on) colo_bn_add(BN_READBACK, 1);
     dkCmdBufCopyImageToBuffer(cmd(), &v, &r, &dst, 0);
     waitSerial(currentSerial());
     const uint32_t outStride = alignUp(uint32_t(w) * 4, uint32_t(std::max(1, S.packAlign)));

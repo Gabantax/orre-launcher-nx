@@ -21,6 +21,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "../../../../host/bottleneck.h"
 #include "gldk_impl.h"
 #include "gldk_rewrite.h"
 #include "uam_api.h"
@@ -134,6 +135,10 @@ bool compileStage(uint32_t st, const std::string& glsl, std::vector<uint8_t>& dk
     while (!g_jobDone) condvarWait(&g_cvDone, &g_mu);
     mutexUnlock(&g_mu);
     g_stats.compileSeconds += armTicksToNs(armGetSystemTick() - t0) / 1e9;
+    if (colo_bn_on) {
+        colo_bn_add(BN_COMPILE, armGetSystemTick() - t0);
+        colo_bn_add(BN_COMPILE_N, 1);
+    }
     if (!job.res.ok) logmsg("gldk: compile failed: %s", job.res.log.c_str());
     if (!job.res.ok || job.res.dksh.empty()) {
         log = job.res.log;

@@ -1,0 +1,49 @@
+# why: Close Game (and the B+X+START reset) tore the renderer down and ran every exit handler and destructor before the
+# process ended, and crashed there on the console. Nothing needs it: the process ends and the system frees it all
+# (horizon.c userAppExit). Only the GBA saves are written first.
+--- a/host/quitmenu.c
++++ b/host/quitmenu.c
+@@ -8,6 +8,9 @@
+  * Drawn with host/panelkit.h over the dimmed game frame (GXPC_GamePanel), matching the in-game
+  * Settings screen (host/settingsmenu.c), and driven by controller 1 from PADRead so keyboard,
+  * SDL game controllers, GameCube adapters and scripted tests all work alike. */
++#ifdef __SWITCH__
++#include <unistd.h>   /* _exit */
++#endif
+ #include "quitmenu.h"
+ #include "panelkit.h"
+ #include <math.h>
+@@ -379,6 +382,10 @@
+     colo_log("quit menu: closing game\n");
+     colo_quit = 1;
+     fflush(NULL);
++#ifdef __SWITCH__
++    { extern void colo_gba_shutdown(void); colo_gba_shutdown(); }   /* the GBA saves: all that needs doing */
++    _exit(0);
++#endif
+     GXPC_Shutdown();
+     exit(0);
+ }
+--- a/host/sdk.c
++++ b/host/sdk.c
+@@ -2,6 +2,9 @@
+  * DMA queue, the pad (keyboard and SDL game controllers), audio (silent for now),
+  * and the printf family for game code (which passes x32 va_lists). */
+ #define _GNU_SOURCE
++#ifdef __SWITCH__
++#include <unistd.h>   /* _exit */
++#endif
+ #include "colo.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -74,6 +77,10 @@
+     (void)reset; (void)code; (void)force;
+     colo_quit = 1;
+     fflush(NULL);
++#ifdef __SWITCH__
++    { extern void colo_gba_shutdown(void); colo_gba_shutdown(); }   /* the GBA saves: all that needs doing */
++    _exit(restart ? COLO_EXIT_SOFT_RESET : 0);
++#endif
+     GXPC_Shutdown();
+     exit(restart ? COLO_EXIT_SOFT_RESET : 0);
+ }

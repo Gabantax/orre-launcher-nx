@@ -1,0 +1,21 @@
+# Port feature (Switch): COLO_BOTTLENECK=1 (host/bottleneck.c) names the time the game's thread spends decompressing a file.
+diff --git a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+--- a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
++++ b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+@@ -1051,7 +1051,16 @@ static void _fsysBackgroundTaskNormalType(FsysBG* bg, u8 copy) {
+ /* (port, Switch: host/horizon.c, a time slice for this task's decompression) */
+ extern "C" void colo_fsys_slice_start(void);
+ extern "C" int colo_fsys_slice_over(void);
++/* (port, Switch: host/bottleneck.c times the decompression, however the task returns) */
++extern "C" void colo_bn_decomp(int begin);
++namespace {
++struct ColoBnDecomp {
++    ColoBnDecomp() { colo_bn_decomp(1); }
++    ~ColoBnDecomp() { colo_bn_decomp(0); }
++};
++}
+ static void _fsysBackgroundTaskCompressType(FsysBG* bg) {
++    ColoBnDecomp bnDecomp;
+     colo_fsys_slice_start();
+     FsysBlock* block;
+     u32 off;

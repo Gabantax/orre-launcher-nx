@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "gldk_gl.h"
+#include "../../../../host/bottleneck.h"
 
 namespace gldk {
 
@@ -356,6 +357,7 @@ void uploadRect(Texture& t, uint32_t level, uint32_t x, uint32_t y, uint32_t w, 
         note("a texture upload into a level the image does not have: left out");
         return;
     }
+    const uint64_t bn0 = colo_bn_tick();
     uint8_t* cpu;
     const DkGpuAddr a = stageTake(bytes, 256, cpu);
     if (!a) {
@@ -370,6 +372,11 @@ void uploadRect(Texture& t, uint32_t level, uint32_t x, uint32_t y, uint32_t w, 
     const DkCopyBuf src = {a, 0, 0};
     dkCmdBufCopyBufferToImage(cmd(), &src, &lv, &r, 0);
     g_imagesDirty = true;
+    if (bn0) {
+        colo_bn_since(BN_UPLOAD, bn0);
+        colo_bn_add(BN_UPLOAD_B, bytes);
+        colo_bn_add(BN_UPLOAD_N, 1);
+    }
 }
 
 void x_glTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLint, GLenum format, GLenum type,

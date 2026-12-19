@@ -4,6 +4,8 @@
 #include "gx_settings_extra.h"
 #include "gx_warp_menu.h"
 #include "sms_gx/gx_pc.h"
+#include "gx_glthread.h"
+#include "../../../host/bottleneck.h"  // COLO_BOTTLENECK
 #include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace (host/frametrace.h)
 namespace gx { uint64_t g_dbgItems; }  // COLO_FT: DEBUG, the GX thread's queue items (gx_render.cpp write stats)
 
@@ -127,6 +129,7 @@ template <class C> void mainWait(const C& cond) {
     }
     COLO_FT(FT_G_WAIT_E, 0);  // COLO_FT
     s_waited += monoSeconds() - t0;
+    if (colo_bn_on) colo_bn_add(BN_GAMEWAIT, uint64_t((monoSeconds() - t0) * 19200000.0));  // (ticks)
 }
 
 void* reserveRaw(Thunk fn, size_t bytes) {
@@ -205,6 +208,7 @@ void threadMain(std::atomic<int>* ready) {
             continue;
         }
         const uint64_t t0 = nowNs();
+        const double glWaited0 = colo_bn_on ? gx::glt::waitedSeconds() : 0;
         while (tail != pub) {
             Header* h = reinterpret_cast<Header*>(s_ring + tail % kRing);
             g_dbgItems++;  // COLO_FT: DEBUG, queue items (patch 59's write stats)
@@ -213,6 +217,8 @@ void threadMain(std::atomic<int>* ready) {
             s_tail.store(tail, std::memory_order_release);
         }
         s_busyNs.fetch_add(nowNs() - t0, std::memory_order_relaxed);
+        // (the GL thread's only producer while this one runs: what it waited was for the GL thread)
+        if (colo_bn_on) colo_bn_add(BN_GXWAIT_NS, uint64_t((gx::glt::waitedSeconds() - glWaited0) * 1e9));
         wakeMain();  // a producer may wait for space or for a command
     }
 }

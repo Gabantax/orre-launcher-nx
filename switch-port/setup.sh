@@ -1,15 +1,12 @@
 #!/bin/sh
-# Builds the Switch port from scratch, or again after a change. Needs git, podman and node (the launcher's own
-# files are read by launcher/gen.js, as the launcher reads them), and ImageMagick for the NRO's icon.
+# Builds the Switch port from scratch, or again after a change. Needs git, podman and node (pins.js).
 #
 #   ./setup.sh            all of it: fetch, image, mesa, build
 #   ./setup.sh fetch      pins.env moved to the newest stable release (pins.js), then the PC port and the decomp at those pins, into work/
 #   ./setup.sh image      the build container (localhost/colo-switch-build, or COLO_IMAGE) from games/Containerfile
 #   ./setup.sh mesa       Mesa 20.1 with the port's shader cache patch, into work/deps/mesa
-#   ./setup.sh build      the launcher's data (launcher/gen.js), then the port: games/work/colosseum/tree/build/colosseum.nro
+#   ./setup.sh build      games/work/colosseum/tree/build/colosseum.nro
 #   COLO_GAME=xd ./setup.sh [step]   Pokémon XD instead: on work/pokemon-colosseum-xd -> games/work/xd/tree/build/xd-game/xd.nro
-#   ./setup.sh orre       the Orre Launcher (one Homebrew Menu entry for both games) -> launcher/orre/work/orre-launcher.nro;
-#                         both games built first
 #
 # work/pokemon-colosseum is the PC port, never changed; its switch/ folder is a link to games/ (XD's checkout too: one folder for both games), so what the
 # build or games/refresh-patches.py changes lands in this folder. Nothing here needs the game's files: the
@@ -21,7 +18,6 @@ STEP=${1:-all}
 # the game pins follow the launcher's newest stable release (pins.js): written at fetch, checked at build
 case $STEP in
     all|fetch) node "$H/pins.js" ;;
-    build|orre) node "$H/pins.js" --check ;;
 esac
 . "$H/pins.env"
 # Colosseum: the PC port at PORT_COMMIT; XD (COLO_GAME=xd): its own checkout at XD_PORT_COMMIT; games/ serves both
@@ -67,32 +63,11 @@ if [ "$STEP" = all ] || [ "$STEP" = mesa ]; then
     fi
 fi
 if [ "$STEP" = all ] || [ "$STEP" = build ]; then
-    echo "== the launcher (from ../src, launcher/switch.json)"
-    command -v node >/dev/null 2>&1 || { echo "setup.sh: node is needed: the launcher is built from its own files" >&2; exit 1; }
-    # the launcher's sources at LAUNCHER_COMMIT (pins.env), else the repo's own as they are
-    LREPO=$(dirname "$H")
-    if [ -n "$LAUNCHER_COMMIT" ]; then
-        LREPO=$W/launcher-src
-        if [ "$(cat "$LREPO/.commit" 2>/dev/null)" != "$LAUNCHER_COMMIT" ]; then
-            rm -rf "${LREPO:?}" && mkdir -p "$LREPO"
-            git -C "$(dirname "$H")" archive "$LAUNCHER_COMMIT" src build package.json changelog.json | tar -C "$LREPO" -xf - || exit 1
-            echo "$LAUNCHER_COMMIT" > "$LREPO/.commit"
-        fi
-    fi
-    LAUNCHER_REPO=$LREPO node "$H/launcher/gen.js" "$H/games/work/$GAME/launcher" "$PORT"
-    # the NRO's icon: the launcher's own (build/icon.png), 256x256 JPEG on the launcher's backdrop colour
-    ICON_SRC=$LREPO/build/icon.png ICON=$H/games/work/$GAME/launcher/icon.jpg
-    if [ ! -f "$ICON" ] || [ "$ICON_SRC" -nt "$ICON" ]; then
-        if command -v magick >/dev/null 2>&1; then IM=magick; elif command -v convert >/dev/null 2>&1; then IM=convert; else IM=; fi
-        if [ -n "$IM" ]; then $IM "$ICON_SRC" -resize 256x256 -background '#420d2b' -flatten -quality 92 "$ICON"
-        else echo "setup.sh: no ImageMagick (magick or convert): the NRO keeps the default icon" >&2; fi
-    fi
+    # STOPS (set -e) when the pins aren't the newest stable release's, the checkout isn't at its pin or the battle version differs
+    echo "== the pins (pins.js --check)"
+    node "$H/pins.js" --check
     echo "== the port"
     (cd "$PORT" && COLO_GAME=${COLO_GAME:-colosseum} ./switch/run-in-container.sh ./switch/build.sh)
     if [ "$COLO_GAME" = xd ]; then echo "built: $H/games/work/xd/tree/build/xd-game/xd.nro"
     else echo "built: $H/games/work/colosseum/tree/build/colosseum.nro"; fi
-fi
-if [ "$STEP" = orre ] || { [ "$STEP" = all ] && [ -f "$H/games/work/colosseum/launcher/launcher_data.c" ] && [ -f "$H/games/work/xd/launcher/launcher_data.c" ]; }; then
-    echo "== the Orre Launcher (both games' launcher data)"
-    (cd "$H/games" && ./run-in-container.sh "$H/launcher/orre/build.sh")
 fi

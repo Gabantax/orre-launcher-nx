@@ -10,6 +10,7 @@
 
 #include <algorithm>
 
+#include "../../../../host/bottleneck.h"
 #include "gldk_impl.h"
 #include "gldk_gl.h"
 
@@ -31,6 +32,7 @@ int g_dkMsgs;
 std::string g_failure;
 Texture g_black;
 Mem g_qmem;
+Mem g_bnmem;  // COLO_BOTTLENECK: two 16-byte reports per segment (null: off)
 std::vector<uint32_t> g_qfree;
 std::map<std::string, int> g_smpIds;
 constexpr uint32_t kHeapMiB = 1024;  // why: the texture pack (SMS_TEXTURE_PACK_MB 640) + texture cache + render targets; 384 filled up after 5 minutes (HW log 2026-12-17: black textures)
@@ -55,14 +57,16 @@ void addCmdMem(void* user, DkCmdBuf cb, size_t need) {
     dkCmdBufAddMemory(cb, m.b, 0, m.size);
 }
 
-void waitFence(Segment& s) {
+void waitFence(Segment& s, int bnCounter) {
     if (!s.submitted) return;
     if (g_dead) {
         s.submitted = false;
         return;
     }
     const double t0 = nowSec();
+    const uint64_t bn0 = colo_bn_tick();
     if (dkFenceWait(&s.fence, -1) != DkResult_Success) gpuDied("a fence wait");
+    colo_bn_since(bnCounter, bn0);
     g_stats.waitSeconds += nowSec() - t0;
     D.completed = std::max(D.completed, s.serial);
     s.submitted = false;
@@ -70,7 +74,16 @@ void waitFence(Segment& s) {
 
 void beginSegment(uint32_t i) {
     Segment& s = D.seg[i];
-    waitFence(s);
+    waitFence(s, BN_RING);
+    // the list's memory came round: the GPU is past both its timestamps, so reading them waits for nothing
+    if (s.bnArmed && !g_dead) {
+        dkMemBlockFlushCpuCache(g_bnmem.b, i * 32, 32);
+        uint64_t start, end;  // (a report is 16 bytes: a value, then the GPU timer)
+        memcpy(&start, g_bnmem.cpu + i * 32 + 8, 8);
+        memcpy(&end, g_bnmem.cpu + i * 32 + 24, 8);
+        colo_bn_gpu(s.bnTag, s.bnCpu, start, end);
+    }
+    s.bnArmed = false;
     dkCmdBufClear(s.cmd);
     for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
     s.uni.reset();
@@ -176,7 +189,7 @@ void waitSerial(uint64_t serial) {
     Segment* best = nullptr;
     for (Segment& s : D.seg)
         if (s.submitted && s.serial >= serial && (!best || s.serial < best->serial)) best = &s;
-    if (best) waitFence(*best);
+    if (best) waitFence(*best, BN_SYNC);
     collectGarbage();
 }
 
@@ -208,10 +221,16 @@ void submit() {
         for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
         s.uni.reset();
         s.stage.reset();
+        s.bnOpen = false;
         D.completed = D.serialNext;  // so that no wait and no garbage waits for it
         collectGarbage();
         startList();
         return;
+    }
+    if (s.bnOpen) {
+        dkCmdBufReportCounter(s.cmd, DkCounter_Timestamp, g_bnmem.gpu + D.cur * 32 + 16);
+        s.bnArmed = true;
+        s.bnOpen = false;
     }
     dkCmdBufSignalFence(s.cmd, &s.fence, true);
     const DkCmdList l = dkCmdBufFinishList(s.cmd);
@@ -236,6 +255,15 @@ void noteDraw() {
 }
 
 void startList() {
+    Segment& bs = D.seg[D.cur];
+    // (made at the first list after the counter came on: the setting is read at the game's first frame, after the device)
+    if (colo_bn_on && !g_bnmem.b) g_bnmem = newMem(kSegments * 32, kCpuRead);
+    bs.bnOpen = colo_bn_on && g_bnmem.b && !g_dead;
+    if (bs.bnOpen) {
+        bs.bnTag = g_stats.frames;
+        bs.bnCpu = colo_bn_tick();
+        dkCmdBufReportCounter(bs.cmd, DkCounter_Timestamp, g_bnmem.gpu + D.cur * 32);
+    }
     dkCmdBufBindImageDescriptorSet(cmd(), D.desc.gpu, kImgDescs);
     dkCmdBufBindSamplerDescriptorSet(cmd(), D.desc.gpu + kImgDescs * sizeof(DkImageDescriptor), kSmpDescs);
     D.descDirty = true;
@@ -528,7 +556,9 @@ bool acquireDefaultFramebuffer() {
     }
     // what is recorded goes first: the acquire sits between it and what follows in the queue
     submit();
+    const uint64_t bn0 = colo_bn_tick();
     D.swapSlot = dkQueueAcquireImage(D.queue, D.swapchain);
+    colo_bn_since(BN_PRESENT, bn0);
     g_fb0.img = D.swapImg[D.swapSlot];
     dkImageViewDefaults(&g_fb0.view, &g_fb0.img);
     g_fb0.w = D.winW;
@@ -552,7 +582,10 @@ void presentFrame() {
         return;
     }
     submit();
+    const uint64_t bn0 = colo_bn_tick();
     dkQueuePresentImage(D.queue, D.swapchain, D.swapSlot);
+    colo_bn_since(BN_PRESENT, bn0);
+    colo_bn_presented(g_stats.frames);
     D.swapFrameBegun = false;
     D.swapSlot = -1;
     g_rtDirty = true;
@@ -659,6 +692,7 @@ void deviceShutdown() {
     freeMem(D.heap);
     freeMem(D.desc);
     freeMem(g_qmem);
+    freeMem(g_bnmem);
     if (D.queue) dkQueueDestroy(D.queue);
     dkDeviceDestroy(D.dev);
     D = Device{};

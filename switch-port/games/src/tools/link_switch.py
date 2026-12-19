@@ -223,6 +223,8 @@ def link(g):
     gxt = subprocess.run([NM, '-g', '--defined-only', g['GX_LIBS'][0]], capture_output=True, text=True).stdout.split('\n')
     gxt = sorted({p[2][7:] for p in (l.split() for l in gxt) if len(p) == 3 and p[1] == 'T' and p[2].startswith('__wrap_')} - wset - {'threadCreate'})
     print('gx thread: %d calls wrapped' % len(gxt))
+    gxt.append('socketInitialize')   # (host/horizon.c: more bsd sessions)
+    gxt.append('fsFileRead')   # (host/bottleneck.c: COLO_BOTTLENECK times every file read)
     cmd = g['HOSTCXX'] + ['-specs=' + DKP + '/libnx/switch.specs', '-g'] + g['SWITCH_ARCH'] + ['-o', elf, '-Wl,-Map,' + L + '/host.map',
            '-Wl,--gc-sections', '-Wl,--wrap=threadCreate'] + ['-Wl,--wrap=' + n for n in gxt] + \
           ['-Wl,--defsym=%s=%s' % (b, a) for a, b in aliases] + host_objs + gen_objs + [L + '/game_switch.o'] + \

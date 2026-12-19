@@ -1,0 +1,155 @@
+# why: a host's game on the Switch waits for its challenger in the stadium (XD: VS MODE) as a PC's does, and goes into the
+# battle from there. A PC's game is closed and started again for the battle; a game of the console can't be (its exit ends the
+# whole process), so js/onlinehost.js keeps the `close` back and the waiting game takes the battle's lines.
+diff --git a/host/online.c b/host/online.c
+--- a/host/online.c
++++ b/host/online.c
+@@ -222,6 +222,10 @@ static struct {
+     int gone;                 /* the other player has left for good */
+     int aborted;              /* and the battle was ended for it */
+     int at_stadium, standby, stadium_frames;   /* a host waiting for its challenger */
++#ifdef __SWITCH__
++    int challenged;           /* who has come: from the stadium to the battle, on one of the floor's threads */
++    u32 stadium_floor, stadium_script;
++#endif
+     char room[16];            /* its room code */
+     u32 over_at;              /* the retrace the battle had a result */
+     int winner;
+@@ -964,10 +968,21 @@ static void go_to_stadium(void)
+     gptr encounter = fightEncountDataBiosGetPtr(encounter_id());
+     u32 floor = (u32)fightFloorGetStatus(0, fightEncountDataBiosGetFightFloorDataId(encounter), 2, 0);
+     std104_soundSetBackgroundMusic(1, 1000, 0xFF);
++#ifdef __SWITCH__
++    /* a floor entered as a map is given the field's script for good where it has none: kept to give it back (stadium_to_battle) */
++    {
++        extern gptr floorDataBiosGetPtr(u32 id);
++        extern u32 floorDataBiosGetMainSctID(gptr data);
++        o.stadium_script = floorDataBiosGetMainSctID(floorDataBiosGetPtr(floor));
++    }
++#endif
+     std098_mapWarpToMenuRoom(floor);
+     /* from a black screen: its fade out would show the empty title floor first */
+     floorSetFadeScript(0, FADE_IN_SCRIPT);
+     o.at_stadium = 1;
++#ifdef __SWITCH__
++    o.stadium_floor = floor;
++#endif
+ }
+ 
+ /* --- The screens around the battle, Battle Mode's own (menuToolBattleRun, the script of its floor): both trainers
+@@ -1145,12 +1160,45 @@ int colo_online_title(void)
+     }
+ }
+ 
++#ifdef __SWITCH__
++/* The console can't end a game and start it again for the battle (a game's exit ends the whole process), so the game that waited
++ * in the stadium goes on from there to Battle Mode's floor, making the teams as colo_online_title does for a joiner's (whose
++ * thread ended with the title's floor). */
++static void stadium_to_battle(void)
++{
++    extern void winMsgClose(u32 wait);
++    o.challenged = 0;
++    if (o.standby) winMsgClose(0);
++    o.at_stadium = 0;
++    o.entered = 1; o.started = 2;
++    o.rng = o.seed; o.stream = 1; o.built = 1;
++    start_battle();
++    o.stream = 0;
++    colo_log("online: from the stadium to the battle's floor\n");
++    /* The battle is fought on the stadium's floor, which entering it as a map left with the field's script (0x05960003): it
++     * would walk a hero the battle doesn't have (HW 2026-12-19, data abort in GSmodelGetAnimIndex). A joiner's game never
++     * enters it that way, and finds the floor as the disc has it. */
++    {
++        extern gptr floorDataBiosGetPtr(u32 id);
++        extern void floorDataBiosSetMainSctID(gptr data, u32 script);
++        floorDataBiosSetMainSctID(floorDataBiosGetPtr(o.stadium_floor), o.stadium_script);
++    }
++    /* The stadium gives its place to Battle Mode's floor, as the title's has on a PC above it. Not std098_mapWarpToMenuRoom, which
++     * would keep the stadium underneath and save its state: its camera can be on an animation that isn't there to save
++     * (HW 2026-12-19, data abort in GScameraSaveState). */
++    { extern void __real_floorRequestChange(u32 floor); __real_floorRequestChange(FLOOR_BATTLE_MODE); }
++}
++#endif
++
+ /* the pad read hook: whenever a menu is open */
+ void colo_online_frame(void)
+ {
+     connect_once();
+     if (!o.enabled) return;
+     pump();
++#ifdef __SWITCH__
++    { extern u32 colo_gsthread_running_index(void); if (o.challenged && colo_gsthread_running_index()) stadium_to_battle(); }
++#endif
+     /* the other player went while this one was choosing: the game closes its menus for a lost link (a spectator's game
+      * plays what it has first, and ends the battle where the lines do) */
+     if (o.fighting && o.gone && !o.watching) abort_battle();
+@@ -1168,11 +1216,23 @@ void colo_online_retrace(u32 n)
+         _exit(0);
+     }
+     /* the stadium has loaded: say why nothing is happening */
++#ifdef __SWITCH__
++    /* The console can take longer than STADIUM_SETTLES retraces to load the stadium, and a message opened on the floor before it
++     * goes with that floor: they count from the stadium being the floor */
++    { extern u32 std092_getCurrentRoomID(void); if (o.at_stadium && std092_getCurrentRoomID() != o.stadium_floor) return; }
++#endif
+     if (o.at_stadium && !o.standby && !o.ready && ++o.stadium_frames > STADIUM_SETTLES) {
+         o.standby = 1;
++#ifdef __SWITCH__
++        colo_log("online: waiting in the stadium (floor %#x)\n", o.stadium_floor);
++#endif
+         put("waiting");
+         show_waiting();
+     }
++#ifdef __SWITCH__
++    /* once the stadium has loaded (the message has been up, or it has had the time to) */
++    if (o.started == 1 && o.ready && o.at_stadium && (o.standby || ++o.stadium_frames > STADIUM_SETTLES)) o.challenged = 1;
++#else
+     /* The waiting stadium is its floor with no battle on it, which nothing can start one from: the launcher
+      * starts this game again, and it comes up in the battle as a joiner's does. */
+     if (o.started == 1 && o.ready && o.at_stadium) {
+@@ -1182,6 +1242,7 @@ void colo_online_retrace(u32 n)
+         fflush(NULL);
+         _exit(0);
+     }
++#endif
+     if (!o.fighting) return;
+     if (!o.over_at && std103_battleGetResult()) {
+         o.over_at = n;
+diff --git a/host/xd/online.c b/host/xd/online.c
+--- a/host/xd/online.c
++++ b/host/xd/online.c
+@@ -958,16 +958,34 @@ static void wait_for_challenger(void)
+     menuTopOpenFlashBack();
+     menuCB_FlashStart(1);
+     soundOpenPlay(SOUND_VS_MENU, 0, 0xFF);
++#ifdef __SWITCH__
++    int shown = 0;
++#endif
+     for (u32 n = 0; !o.ready && !o.gone; n++) {
+         pump();
+         if (n == STADIUM_SETTLES) {
++#ifdef __SWITCH__
++            shown = 1;
++#endif
+             put("waiting");
+             winMsgOpen(WIN_MSG_SYSTEM, waiting_message(), 0, 0);
+             colo_log("online: waiting in VS MODE%s%s\n", o.room[0] ? " for room " : "", o.room);
+         }
+         GSthreadSwitch();
+     }
++#ifdef __SWITCH__
++    /* The console can't end a game and start it again (a game's exit ends the whole process): this one goes on from
++     * VS MODE's floor, where colo_online_versus makes the battle as it does for a joiner's. */
++    if (o.ready) {
++        extern void winMsgClose(s32 wait);
++        if (shown) winMsgClose(1);
++        o.waiting = 0;
++        colo_log("online: a challenger: to the battle\n");
++        return;
++    }
++#else
+     if (o.ready) { put("restart"); colo_log("online: a challenger: to the battle\n"); }
++#endif
+     fflush(NULL);
+     _exit(0);
+ }
