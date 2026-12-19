@@ -48,6 +48,13 @@ test('turns are the host\'s choices, and a faint shows after the turn of the rep
   assert.deepEqual(replays.faintsOf(lines), [{ turn: 2, side: 1 }]);
 });
 
+test('a replay keeps the sizes of the Pokémon that came whole', () => {
+  const sized = recorded().replay(), [player] = sized.games[0].start.players;
+  player.members = player.party.map(() => null);
+  player.sizes = [164, -1];
+  assert.deepEqual(replays.parse(JSON.stringify(sized)).games[0].start.players[0].sizes, [164, -1]);
+});
+
 test('a replay file is checked before anything of it goes to the game', () => {
   const good = recorded().replay();
   const parsed = replays.parse(JSON.stringify(good));

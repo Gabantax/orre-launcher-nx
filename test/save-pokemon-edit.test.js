@@ -13,6 +13,7 @@ const edit = require('../src/save-pokemon-edit');
 const teamSets = require('../src/team-sets');
 const saveImport = require('../src/save-import');
 const tradeConvert = require('../src/trade-convert');
+const pokemonSize = require('../src/pokemon-size');
 const { summary: tradeSummary } = require('../src/online-trades');
 
 const utf16 = (bytes, offset, value) => Buffer.from(value, 'utf16le').swap16().copy(bytes, offset);
@@ -399,6 +400,32 @@ test('XD: edits Pokémon with 1-byte IVs, bit-6 ability, XD Gen 4 numbering, and
   assert.equal(reread.rawNickname, 'BONSLY');
 });
 
+test('XD: Munchlax goes on its fourth-generation row, never XD\'s empty one, and one already there moves on its next save', t => {
+  const dir = folder(t);
+  makeXdCard(dir, [{ party: [makeXdPokemon({ species: 133, level: 20 }), makeXdPokemon({ species: 414, level: 13, rnd: 7 })] }]);
+  const place = slot => ({ area: 'party', box: 0, slot });
+  const open = slot => edit.readSlot(sp.cardCopies(dir, 'xd').copies[0].ctx, place(slot));
+  const raw = slot => sp.slotAt(sp.cardCopies(dir, 'xd').copies[0].ctx, place(slot)).bytes.readUInt16BE(0);
+
+  // without Generation 4 Pokémon, Munchlax can't be chosen (XD's own row has no stats, types or model)
+  const eevee = open(0);
+  assert.throws(() => sp.editCard(dir, 'xd', ctx => edit.applyEdit(ctx, eevee.place, eevee.identity, { species: 472 }, { receiver: { game: 'xd' } })), /Generation 4/);
+  sp.editCard(dir, 'xd', ctx => edit.applyEdit(ctx, eevee.place, eevee.identity, { species: 472 }, { receiver: { game: 'xd', laterPokemon: true } }));
+  assert.equal(raw(0), 474);
+  assert.equal(open(0).pokemon.species, 472);
+
+  // one an earlier launcher put on row 414 reads as Munchlax, stays there while the game has no Gen 4 rows to move it to...
+  const old = open(1);
+  assert.equal(old.pokemon.species, 472);
+  sp.editCard(dir, 'xd', ctx => edit.applyEdit(ctx, old.place, old.identity, { level: 14 }, { receiver: { game: 'xd' } }));
+  assert.equal(raw(1), 414);
+  // ...and moves to 474 on any save with them on, even with nothing else changed
+  const again = open(1);
+  sp.editCard(dir, 'xd', ctx => edit.applyEdit(ctx, again.place, again.identity, {}, { receiver: { game: 'xd', laterPokemon: true } }));
+  assert.equal(raw(1), 474);
+  assert.equal(open(1).pokemon.species, 472);
+});
+
 test('XD: editing a Shadow Pokémon syncs darkPokemon record (PID, IVs, ball) and keeps XD Shadow moves', t => {
   const dir = folder(t);
   const origRnd = 0x44556677;
@@ -759,6 +786,39 @@ test('a forced variant (the editor\'s Variant) goes in the Pokémon\'s last byte
   assert.deepEqual([...x.subarray(0xc1, 0xc4)], [0x46, 0x56, 3]);
   assert.equal(edit.variantOf(x, 'xd'), 3);
   assert.equal(edit.variantOf(Buffer.alloc(0x138), 'colosseum'), null);
+});
+
+test('a size of its own (the editor\'s Size) is kept with the Pokémon, and one without keeps its size through a new nature', t => {
+  const dir = folder(t);
+  makeColosseumCard(dir, [{ party: [makeColosseumPokemon({ species: 25, nickname: 'PIKACHU', rnd: 0x12345678 })] }]);
+  const where = { area: 'party', box: 0, slot: 0 };
+  let { copies } = sp.cardCopies(dir, 'colosseum');
+  let opened = edit.readSlot(copies[0].ctx, where);
+  assert.equal(opened.pokemon.size, null);
+  // the slider moved and put back: the size it already has is no change, so it isn't marked Edited
+  const before = Buffer.from(sp.slotAt(copies[0].ctx, opened.place).bytes);
+  sp.editCard(dir, 'colosseum', ctx => edit.applyEdit(ctx, opened.place, opened.identity, { size: pokemonSize.fromPersonality(0x12345678) }));
+  ({ copies } = sp.cardCopies(dir, 'colosseum'));
+  assert.deepEqual(Buffer.from(sp.slotAt(copies[0].ctx, opened.place).bytes), before);
+  // a new nature is a new personality: the size it had is written down, so it looks the same in battle
+  const nature = (opened.pokemon.nature + 1) % 25;
+  sp.editCard(dir, 'colosseum', ctx => edit.applyEdit(ctx, opened.place, opened.identity, { nature }));
+  ({ copies } = sp.cardCopies(dir, 'colosseum'));
+  opened = edit.readSlot(copies[0].ctx, where);
+  assert.equal(opened.pokemon.nature, nature);
+  assert.notEqual(opened.pokemon.rnd, 0x12345678);
+  assert.equal(opened.pokemon.size, pokemonSize.fromPersonality(0x12345678));
+  // one chosen, and back to its personality's
+  sp.editCard(dir, 'colosseum', ctx => edit.applyEdit(ctx, opened.place, opened.identity, { size: 173 }));
+  ({ copies } = sp.cardCopies(dir, 'colosseum'));
+  opened = edit.readSlot(copies[0].ctx, where);
+  assert.equal(opened.pokemon.size, 173);
+  assert.deepEqual([...sp.slotAt(copies[0].ctx, opened.place).bytes.subarray(0x132, 0x135)], [0x53, 0x5a, 173]);   // 'S' 'Z'
+  assert.equal(opened.pokemon.variant, null, 'the variant\'s bytes are its own');
+  sp.editCard(dir, 'colosseum', ctx => edit.applyEdit(ctx, opened.place, opened.identity, { size: null }));
+  ({ copies } = sp.cardCopies(dir, 'colosseum'));
+  opened = edit.readSlot(copies[0].ctx, where);
+  assert.equal(opened.pokemon.size, null);
 });
 
 test('moves dragged into another order are saved in it, each with its own PP and PP Ups, in Colosseum and XD', t => {

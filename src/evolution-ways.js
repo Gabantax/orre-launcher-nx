@@ -32,8 +32,9 @@ function moveName(id) {
 }
 
 // `game`: 'xd' for a row of XD's own disc, else Colosseum's numbers. `speciesName(id)`: a species row's name, for the
-// port's kind 17. `from`: the row's second byte, the level the port's kind 20 evolves from (0 for any).
-function describe(kind, condition, { game = 'colosseum', speciesName = () => null, from = 0 } = {}) {
+// port's kind 17. `national`: the Pokémon's National Pokédex number, for one of the game's own. `from`: the row's second
+// byte, the level the port's kind 20 evolves from (0 for any).
+function describe(kind, condition, { game = 'colosseum', speciesName = () => null, from = 0, national = null } = {}) {
   switch (kind) {
     case 1: return { text: 'High friendship' };
     case 2: return { text: 'High friendship in the day', note: NO_CLOCK, blocked: true };
@@ -49,7 +50,11 @@ function describe(kind, condition, { game = 'colosseum', speciesName = () => nul
       return { text: `Level ${condition}, by personality`, note: 'Which of the two it becomes is set by its personality, half and half.' };
     case 13: return { text: `Level ${condition}` };
     case 14: return { text: `Level ${condition}, with room in the party`, note: 'It appears beside Ninjask when Nincada evolves, if there is a free place in the party.' };
-    case 15: return { text: 'High Beauty', note: 'Beauty can\'t be raised in this game, so only one traded in with high Beauty evolves.', blocked: true };
+    case 15:
+      // Feebas's own, which the port also has evolve from level 20, as neither game can raise Beauty (the game's
+      // host/evolutions.c): a pack's Pokémon gets no such level
+      if (national === 349) return { text: 'Level 20', level: 20, note: 'This game can\'t raise Beauty, so it evolves by level instead.' };
+      return { text: 'High Beauty', note: 'Beauty can\'t be raised in this game, so only one traded in with high Beauty evolves.', blocked: true };
   }
   if (game === 'xd') {
     if (kind === 16) return { text: `High friendship, ${itemName(condition)} in the bag` };

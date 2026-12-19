@@ -16,7 +16,7 @@
 //   { format: 1, kind: 'orre-replay', savedAt, kept, game ('colosseum' | 'xd', the game that recorded it), cross (a room
 //     for both games: either game plays it), build (the room's build: online.buildId), version, launcher, protocol,
 //     role ('host' | 'joiner' | 'watcher'), players: [name, name], rules, bestOf,
-//     games: [{ game, start: { seed, rules, bestOf, gamePicks, players: [{ name, party, members, look }] }, lines: [[side, line]],
+//     games: [{ game, start: { seed, rules, bestOf, gamePicks, players: [{ name, party, members, sizes, look }] }, lines: [[side, line]],
 //               result: { reason } | null }] }
 // Older replays can also have a winner, a set score and running scores in each start.
 
@@ -121,6 +121,8 @@ function validStart(start) {
       ? { hero: player.look.hero, colors: heroColors.normalizeColors(player.look.hero, player.look.colors) } : null;
     players.push({ name: player.name, party: player.party.slice(),
       ...(members ? { members: members.map((member, slot) => storyParty.validWireMember(member, player.party[slot]) ? member.slice() : null) } : {}),
+      // (a size that isn't one stays off the game's line: src/story-party.js memberLine)
+      ...(members && Array.isArray(player.sizes) ? { sizes: player.sizes.slice(0, members.length) } : {}),
       ...(look ? { look } : {}) });
   }
   const rules = { ...formats.normalize(start.rules || {}), stage: Number.isInteger(start.rules?.stage) && start.rules.stage >= 0 && start.rules.stage < online.STAGES ? start.rules.stage : 0 };

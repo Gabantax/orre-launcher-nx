@@ -250,3 +250,27 @@ test('a patch that fails its checksum leaves the installed pack as it was', opti
   assert.equal(fs.readFileSync(path.join(folder, '.release'), 'utf8'), marker, 'still the pack, without the patch');
   assert.equal(fs.readFileSync(path.join(folder, 'tex1_8x8_b_1.png'), 'utf8'), 'second'.repeat(4000));
 });
+
+// Smart App Control refused Python's unicodedata module (player report, Windows 11 in Spanish): urllib still imported,
+// and the download failed only once connecting, with "LookupError: unknown encoding: idna". The script now loads what
+// downloading needs first and says what blocked it.
+test('a module Windows refuses to load is told before downloading, not as an unknown encoding', options, () => {
+  const refuse = `import sys, runpy
+class Refuse:
+    def find_spec(self, name, path=None, target=None):
+        if name == 'unicodedata':
+            raise ImportError('DLL load failed while importing unicodedata: An Application Control policy has blocked this file.', name=name)
+sys.modules.pop('unicodedata', None)
+sys.meta_path.insert(0, Refuse())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+`;
+  const result = spawnSync(python, ['-I', '-c', refuse, SCRIPT, os.tmpdir(), 'http://127.0.0.1:9/pack.zip', '0'.repeat(64), '1', 'colo-upscale-4x'],
+    { encoding: 'utf8' });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Python failed to load its unicodedata module, which the HD texture download needs \(DLL load failed while importing unicodedata: An Application Control policy has blocked this file\.\)/);
+  assert.match(result.stderr, /Smart App Control/);
+  assert.doesNotMatch(result.stderr + result.stdout, /Checking HD texture download|unknown encoding/);
+  const { failureReason } = require('../src/progress');
+  assert.match(failureReason(result.stderr.split('\n')), /^Python failed to load its unicodedata module/);
+});

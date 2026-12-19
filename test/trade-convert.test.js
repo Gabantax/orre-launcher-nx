@@ -74,6 +74,9 @@ test('the fourth generation\'s numbers and XD\'s own Bonsly and Munchlax', () =>
   assert.equal(tc.speciesToColosseum('xd', 422), 420);
   assert.equal(tc.speciesFromColosseum('xd', 464), 413);
   assert.equal(tc.speciesToColosseum('xd', 414), 472);
+  // (XD's own Munchlax row is empty on the disc: Munchlax goes to its fourth-generation row, and needs that setting)
+  assert.equal(tc.speciesFromColosseum('xd', 472), 474);
+  assert.equal(tc.speciesToColosseum('xd', 474), 472);
   assert.equal(tc.moveFromColosseum('xd', 400), 417);
   assert.deepEqual(tc.moveToColosseum('xd', 360), { id: 0, shadow: true });
   assert.equal(tc.itemFromColosseum('xd', 0x237), 0x265);

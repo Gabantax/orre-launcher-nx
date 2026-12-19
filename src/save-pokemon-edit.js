@@ -12,6 +12,7 @@
 // their raw game ID so a Shadow Pokémon keeps them untouched.
 
 const savePokemon = require('./save-pokemon');
+const pokemonSize = require('./pokemon-size');
 const convert = require('./trade-convert');
 const teamSets = require('./team-sets');
 const generations = require('./generations');
@@ -40,7 +41,9 @@ const GEN6_ITEMS = [0x28a, 0x2eb];
 const MEGA_ITEMS = [0x2a5, 0x2d5], Z_ITEMS = [0x2d6, 0x2f7];   // among them: the Mega Stones and orbs, the Z-Crystals (generation 7's Pokémon's too)
 // generation 7's Pokémon (national + 70) and forms' rows, its moves, and its held items (the Terrain Seeds to the Memories)
 const GEN7_SPECIES = [792, 887], GEN7_MOVES = [625, 745], GEN7_ITEMS = [0x2f8, 0x30f];
-const XD_BONSLY_COLO = 464, XD_MUNCHLAX_COLO = 472;
+// XD's own Bonsly row (413) is Colosseum's 464; XD's own Munchlax row (414) is empty on the disc, so Munchlax is XD's
+// fourth-generation row (trade-convert.js), and one an earlier launcher wrote as 414 moves there on its next save
+const XD_BONSLY_COLO = 464, XD_EMPTY_MUNCHLAX = 414;
 // A Pokémon's forced variant (the game's host/pokemonlook.c): 'F' 'V' then its form (its number in the 3DS games, bits
 // 0-6; 0x80 the female model) in the last three bytes of the Pokémon, which the games keep and never use (Colosseum's
 // 0x135 of its 0x138, XD's 0xC1 of its 0xC4). Without them it looks as it naturally does (a female one, female).
@@ -292,7 +295,9 @@ function readSlot(ctx, place, { speciesInfo = defaultSpeciesInfo } = {}) {
       otId,
       otName: readUtf16(b, x ? 0x38 : 0x18, 10),
       rnd,
-      variant: variantOf(b, game)
+      variant: variantOf(b, game),
+      // the size in battle the editor gave it (src/pokemon-size.js); null: its personality's
+      size: pokemonSize.storedOf(b, game)
     }
   };
 }
@@ -301,7 +306,7 @@ function speciesAllowed(game, colosseumId, { receiver = {}, allowedPackSpecies =
   if (colosseumId === originalSpecies) return true;
   if (!Number.isInteger(colosseumId) || colosseumId <= 0) return false;
   if ((colosseumId >= 1 && colosseumId <= 251) || (colosseumId >= 277 && colosseumId <= 411)) return true;
-  if (game === 'xd' && (colosseumId === XD_BONSLY_COLO || colosseumId === XD_MUNCHLAX_COLO)) return true;
+  if (game === 'xd' && colosseumId === XD_BONSLY_COLO) return true;
   if (within(LATER_SPECIES, colosseumId)) return Boolean(receiver.laterPokemon);
   if (within(GEN6_SPECIES, colosseumId)) return Boolean(receiver.gen6Pokemon);
   if (within(GEN7_SPECIES, colosseumId)) return Boolean(receiver.gen7Pokemon);
@@ -477,14 +482,27 @@ function applyEdit(ctx, place, identity, changes, options = {}) {
   const variant = changes.variant === undefined ? current.variant
     : changes.variant === null ? null : int(Number(changes.variant), 0, 255, current.variant);
   const variantChanged = variant !== current.variant;
-  const changed = variantChanged || speciesChanged || storedNick !== current.rawNickname || level !== current.level
+  // the size: undefined leaves it, null its personality's, else a scale in hundredths (30-200). One with no size of its
+  // own whose personality changes (a new nature, gender or shininess) keeps the size it has, written down;
+  // given the size it already has, it isn't changed.
+  let size = changes.size === undefined ? current.size
+    : changes.size === null ? null : int(Math.round(Number(changes.size)), pokemonSize.LOWEST, pokemonSize.HIGHEST, current.size);
+  if (current.size === null) {
+    const own = pokemonSize.fromPersonality(origRnd), kept = (nextRnd >>> 0) === (origRnd >>> 0);
+    if (size === null && !kept) size = own;
+    else if (size === own && kept) size = null;
+  }
+  const sizeChanged = size !== current.size;
+  // (a Munchlax on XD's empty row moves to its fourth-generation one, while the game has those rows)
+  const nextRawSpecies = x && !speciesChanged && rawSpecies === XD_EMPTY_MUNCHLAX && !receiver.laterPokemon
+    ? rawSpecies : convert.speciesFromColosseum(game, nextSpecies);
+  const changed = variantChanged || sizeChanged || speciesChanged || nextRawSpecies !== rawSpecies || storedNick !== current.rawNickname || level !== current.level
     || (nextRnd >>> 0) !== (origRnd >>> 0) || ball !== current.ball || friendship !== current.friendship
     || nextRawItem !== current.rawItem || ability !== current.ability || movesChanged
     || evs.some((v, i) => v !== current.evs[i]) || ivs.some((v, i) => v !== current.ivs[i]);
 
   // --- Write updated fields in place ---
   const flagAt = x ? 0x1a : 0xce;
-  const nextRawSpecies = convert.speciesFromColosseum(game, nextSpecies);
   if (!changed) {
     return {
       area: found.area, box: found.box, slot: found.slot,
@@ -526,6 +544,7 @@ function applyEdit(ctx, place, identity, changes, options = {}) {
   if (x) b[0x1d] = ability === 2 ? ((b[0x1d] & ~0x40) | 0x10) : ((b[0x1d] & ~0x50) | (ability ? 0x40 : 0));
   else b[0xcc] = ability;
   if (variantChanged) writeVariant(b, game, variant);
+  if (sizeChanged) pokemonSize.writeStored(b, game, size);
 
   // Mark the Pokémon as edited whenever any field changed (bit 7 of flagAmari; never cleared once set).
   b[flagAt] |= savePokemon.EDITED_FLAG;

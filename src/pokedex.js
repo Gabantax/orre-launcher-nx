@@ -108,7 +108,7 @@ function readSpecies(data, messages) {
     const evolutions = [], ways = [];
     for (let i = 0; i < 5; i++) {
       const target = data.readUInt16BE(at + 0x9c + i * 6 + 4);
-      if (data[at + 0x9c + i * 6] && target) evolutions.push(target), ways.push(evolutionWays.describeBytes(data, at + 0x9c + i * 6));
+      if (data[at + 0x9c + i * 6] && target) evolutions.push(target), ways.push(evolutionWays.describeBytes(data, at + 0x9c + i * 6, { national }));
     }
     const abilities = [data[at + 0x32], data[at + 0x33]].filter(Boolean).map(ability => displayName(messages.get(ABILITY_MESSAGES + ability) || ''));
     species.push({ id, national, name: displayName(name), types: types[0] === types[1] ? types.slice(0, 1) : types,

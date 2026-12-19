@@ -1,17 +1,21 @@
 'use strict';
 
 const { BALLS } = require('./balls');
+const pokemonSize = require('./pokemon-size');
 // Online Trades: a traded Pokémon made the receiver's game's (shadowtrade-work/research-trade-conversion.md). Colosseum
 // keeps a Pokémon in 0x138 bytes and XD in 0xC4, the same fields laid out apart (as each game's own GBA trade moves
 // them). read() takes either into one form, in Colosseum's numbering; problems() says what would keep the receiver's
 // game from taking it; write() lays it out as the receiver's game has it. Always written afresh from the fields, so
-// what a save holds that no field is (leftover memory in Colosseum's 0xFC-0x137 and XD's spare bytes) never travels,
+// what a save holds that no field is (leftover memory in Colosseum's 0xFC-0x137 and XD's spare bytes) never travels
+// (but for the size the Pokémon editor gave it, src/pokemon-size.js, which goes with it),
 // and with no Shadow id: a purified Pokémon keeps its old one, which in the receiver's save would be another Pokémon's.
 //
 // Numbers: species, moves and held items are the same in both games for the third generation's (species 1-411, moves
 // 1-354, items 1-499); the fourth generation's (only with the receiver's Generation 4 setting) and the Shadow moves are
-// not (host/mechanics.c colo_xd_species, colo_xd_move, colo_xd_item); XD's own Bonsly and Munchlax (413, 414) are
-// Colosseum's fourth-generation ones (464, 472). Pack Pokémon have rows each launcher numbers itself: they can't travel.
+// not (host/mechanics.c colo_xd_species, colo_xd_move, colo_xd_item); XD's own Bonsly (413) is Colosseum's
+// fourth-generation one (464). XD's own Munchlax row (414) has only a name on the disc (no stats, types, model or
+// face), so Colosseum's Munchlax (472) is XD's fourth-generation row (474) like the others; a 414 read from a save is
+// still Munchlax. Pack Pokémon have rows each launcher numbers itself: they can't travel.
 const SIZE = { colosseum: 0x138, xd: 0xc4 };
 const LATER_SPECIES = [413, 519];             // Colosseum's fourth generation (national + 26)
 const GEN6_SPECIES = [520, 791];              // Colosseum's fifth and sixth generations (national + 26)
@@ -42,7 +46,6 @@ function speciesToColosseum(game, id) {
 function speciesFromColosseum(game, id) {
   if (game === 'colosseum') return id;
   if (id === COLO_BONSLY) return XD_BONSLY;
-  if (id === COLO_MUNCHLAX) return XD_MUNCHLAX;
   return within(LATER_SPECIES, id) || within(GEN6_SPECIES, id) || within(GEN7_SPECIES, id) ? id + 2 : id;
 }
 // a move id into Colosseum's: 0 for a Shadow move
@@ -96,7 +99,8 @@ function read(game, bytes) {
     event: x ? b.readUInt32BE(0x30) !== 0 : b[0xfb] !== 0,
     shadowId: b.readUInt16BE(x ? 0xba : 0xd8),
     // a Shadow now, as far as the bytes say (Colosseum: its heart gauge; XD's is in the save's record: save-pokemon.js)
-    shadowNow: !x && b.readUInt16BE(0xd8) !== 0 && b.readInt32BE(0xdc) >= 0
+    shadowNow: !x && b.readUInt16BE(0xd8) !== 0 && b.readInt32BE(0xdc) >= 0,
+    size: pokemonSize.storedOf(b, game)   // (null: its personality's)
   };
   p.nicknameText = text(p.nickname);
   return p;
@@ -118,7 +122,7 @@ function problems(p, receiver = {}) {
     say('later-species', 'The other player\'s game doesn\'t have Generation 7 Pokémon turned on.');
   else if (within(GEN6_SPECIES, s) && !receiver.gen6Pokemon)
     say('later-species', 'The other player\'s game doesn\'t have Generation 5 and 6 Pokémon turned on.');
-  else if (within(LATER_SPECIES, s) && !(receiver.game === 'xd' && (s === COLO_BONSLY || s === COLO_MUNCHLAX)) && !receiver.laterPokemon)
+  else if (within(LATER_SPECIES, s) && !(receiver.game === 'xd' && s === COLO_BONSLY) && !receiver.laterPokemon)
     say('later-species', 'The other player\'s game doesn\'t have Generation 4 Pokémon turned on.');
   const kept = p.moves.filter(m => !m.shadow);
   if (kept.some(m => within(LATER_MOVES, m.id)) && !receiver.laterMoves)
@@ -195,6 +199,7 @@ function write(game, p) {
   // the trainer's data row 0 and the Shadow id 0 (Buffer.alloc); Colosseum's heart gauge as a Pokémon never a Shadow has it
   if (!x) b.writeInt32BE(-100, 0xdc);
   b.writeUInt32BE(p.event ? 1 : 0, x ? 0x30 : 0xf8);
+  pokemonSize.writeStored(b, game, p.size);
   return b;
 }
 

@@ -10,6 +10,7 @@
 // place, a halfword pair (low, high) past 0xA0, so a section moves from save to save.
 
 const formRows = require('./form-rows');
+const pokemonSize = require('./pokemon-size');
 
 const SLOTS = [0x6000, 0x2e000];
 const SLOT_SIZE = 0x28000;
@@ -144,9 +145,11 @@ function party(plain) {
     const at = hero + PARTY + i * POKEMON;
     if (at + POKEMON > plain.length || !plain.readUInt16BE(at)) continue;
     // (and the look the Pokémon editor forced on it: 'F' 'V' and the form at 0xC1, src/save-pokemon-edit.js)
+    // (and its size, kept just before that: src/pokemon-size.js)
     // (a form kept as its base species and form is its own row: src/form-rows.js)
     const own = formRows.asRow(plain.subarray(at, at + POKEMON), 'xd');
-    members.push({ ...readPokemon(plain, at, darkPokemon), species: own.readUInt16BE(0), variant: own[0xC1] === 0x46 && own[0xC2] === 0x56 ? own[0xC3] : null });
+    members.push({ ...readPokemon(plain, at, darkPokemon), species: own.readUInt16BE(0), variant: own[0xC1] === 0x46 && own[0xC2] === 0x56 ? own[0xC3] : null,
+      size: pokemonSize.storedOf(own, 'xd') });
   }
   return { trainer: String.fromCharCode(...text(plain, hero + HERO_NAME)), trainerId: plain.readUInt32BE(hero + HERO_ID), party: members };
 }

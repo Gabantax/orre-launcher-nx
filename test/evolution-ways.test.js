@@ -60,3 +60,9 @@ test('a lower level comes first, and the higher is had by stopping it', () => {
   // one for each gender at the same level overlap in nothing
   assert.deepEqual(ways.overlappingLevels([ways.describe(19, 20), ways.describe(18, 20)], ['Wormadam', 'Mothim']).map(way => way.note), [undefined, undefined]);
 });
+
+test('Feebas evolves by level in the port, where the disc has Beauty', () => {
+  assert.equal(ways.describe(15, 170, { national: 349 }).text, 'Level 20');
+  assert.equal(ways.describe(5, 0, { national: 349 }).text, 'Trade');
+  assert.equal(ways.describe(15, 170, { national: 133 }).text, 'High Beauty');
+});

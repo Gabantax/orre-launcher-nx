@@ -16,7 +16,19 @@ first zip) only the patch is fetched; else the pack is set up first. The marker 
 patch too ("patch": its SHA-256). A patch holds every image changed since its pack was published,
 so a newer one replaces it.
 """
-import hashlib, json, os, shutil, sys, time, urllib.error, urllib.request, zipfile
+try:
+    import hashlib, json, os, shutil, sys, time, urllib.error, urllib.request, zipfile
+    # What downloading needs beyond those, loaded now so a refused one is told here: HTTPS, and encodings.idna for the
+    # host's name. A refused unicodedata otherwise shows only as "LookupError: unknown encoding: idna" once connecting.
+    import ssl, encodings.idna
+except ImportError as error:
+    # On Windows an Application Control policy (Smart App Control, or one an organisation sets) or antivirus can refuse
+    # Python's modules (.pyd files) though Python itself starts: "DLL load failed while importing _socket: ...".
+    raise SystemExit("Python failed to load %s, which the HD texture download needs (%s). Windows or antivirus "
+                     "most likely blocked it: allow the launcher's folder in your antivirus, then try again. Smart App "
+                     "Control (Windows Security, App & browser control) blocks the launcher's build tools too, and the "
+                     "game built with them, while it is on."
+                     % ('its %s module' % error.name if error.name else 'one of its modules', error))
 
 CHUNK = 1 << 20
 

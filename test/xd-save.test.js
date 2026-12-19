@@ -84,6 +84,13 @@ test('a pack goes back to what it was, its sums checked', () => {
   assert.equal(xdSave.decipher(broken).valid, false);
 });
 
+test('a party member has the size kept with it', () => {
+  const plain = pack({ party: [{ species: 133 }, { species: 134 }] });
+  const at = xdSave.BODY + plain.readUInt16BE(xdSave.SECTION.hero) + xdSave.PARTY;
+  Buffer.from([0x53, 0x5a, 164]).copy(plain, at + 0xbe);   // 'S' 'Z'
+  assert.deepEqual(xdSave.party(plain).party.map(member => member.size), [164, null]);
+});
+
 test('the game loads the newest slot whose sums hold', () => {
   const older = pack({ party: [{ species: 133, nickname: 'OLD' }] }), newer = pack({ hero: 0x9000, party: [{ species: 133, nickname: 'NEW' }] });
   assert.equal(xdSave.party(xdSave.newestPack(card({ count: 1, plain: older }, { count: 2, plain: newer })).plain).party[0].nickname, 'NEW');

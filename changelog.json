@@ -1,6 +1,9 @@
 {
   "beta": {
     "launcher": [
+      "Set a Pokémon's size with a slider in the Pokémon editor, from 0.30x to 2.00x, when Pokémon sizes is on. Changing its nature, gender or shininess doesn't change its size, and Online Trades keep it.",
+      "Fixed Munchlax in XD having no picture or model and freezing a battle when sent out, and the Story editor not adding Munchlax or Bonsly to XD teams. Munchlax in XD needs Generation 4 Pokémon on, and one already in your save is fixed the next time you save it in Edit Pokémon.",
+      "The Pokédex shows that Feebas evolves into Milotic at level 20.",
       "In the Story editor, a move slot now opens a list you can search, and Backspace with the search empty clears the move.",
       "Fixed the Pokédex’s Look menu naming forms with Pokédex entries when the 3DS ROM is Sun or Moon, which also left Alola forms without their own models in the game. Run Make 3DS Pokémon assets again to fix them.",
       "Fixed lists such as Held item and Moves in Edit Pokémon and the team builder closing when you drag their scrollbar.",
@@ -34,10 +37,15 @@
       "Updated the party and PC box icons of Snivy, Emboar, Musharna, Zoroark, Litwick, Stunfisk, Froakie, Sylveon, Dedenne, Incineroar, Lycanroc, Mimikyu, Venipede, Amoonguss, Alomomola, Bouffalant, Diggersby, Dragalge, Gourgeist, Toucannon, Mareanie, Toxapex, Shiinotic, Pheromosa, Gurdurr, Whirlipede, Archen, Tynamo, Eelektross, Heatmor, Volcarona, Kyurem, Bergmite, Avalugg, Noivern and Celesteela: their shinies have their own poses, and faces that were hidden or cut off now show.",
       "Fixed language packs failing to download with \"operation not permitted\" on Windows when antivirus briefly held the launcher's folder; if Windows keeps blocking it, the message now says how to allow it instead of asking you to check your connection.",
       "Fixed following Battle Revolution Pokémon that fell apart or lost their shape when they walked or ran: Kangaskhan ran on its belly, Sandshrew went flat and Sandslash curled into a still ball when running, Ninetales lay flat with its tails stretched out, Jigglypuff's and Heracross's bodies came apart, and Scizor stretched out. Hitmontop walked above the ground and now spins on its head as it does in battle.",
-      "A copy button next to the launcher and game versions at the top of the window copies them, ready to paste into a support request."
+      "A copy button next to the launcher and game versions at the top of the window copies them, ready to paste into a support request.",
+      "Fixed the HD texture download failing with \"unknown encoding: idna\" on Windows when Smart App Control or antivirus blocked part of the launcher's tools: the message now says what blocked it and what to do."
     ],
     "game": [
+      "When you start or reroll a run in either game, Similar strength now picks from all eligible Pokémon in range without favoring the one after the original.",
+      "Pokémon sizes: each new Pokémon now gets a random size, which you can change in the Pokémon editor. Pokémon already in your save keep their size, and a Pokémon that uses Transform takes its target's.",
+      "Fixed Battle Revolution Honchkrow looking tiny on the summary, the PC and the Strategy Memo in both games. Run Make Battle Revolution assets again to remake Honchkrow.",
       "In Colosseum, you can now see each Pokémon’s size at the top of the summary screen’s Ribbons page when Pokémon sizes is on.",
+      "Feebas now evolves into Milotic when it levels up at level 20 or higher, in Colosseum and XD.",
       "Fixed a Pokémon you made a Shadow Pokémon in the Story editor battling as an ordinary Pokémon in Colosseum when your save had already snagged another one in its place.",
       "XD: an extra Shadow Pokémon on a Hexagon Brother's team is now on both of that battle's teams, so it no longer goes missing if you already snagged the brother's first Shadow Pokémon.",
       "Fixed the arrow keys and Control Stick moving the cursor the wrong way in XD's Purification Chamber on Mac, so Up and Left now reach the Poké Ball slots instead of getting stuck on Cancel.",

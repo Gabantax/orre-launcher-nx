@@ -210,6 +210,25 @@ test('a run has Generation 4 Pokémon when they are added and the game knows the
   assert.equal(randomizer.environmentValue(on(only4), { laterGenerations: true }), 'C0FFEE11:19:7');
 });
 
+test('new Similar strength runs use the full range in both games without changing older saves', () => {
+  const caps = { spread: true, fullBand: true };
+  const run = randomizer.plannedRun(on(), caps);
+  assert.deepEqual(run, { seed: 'C0FFEE11', options: 1555, generations: 7 });
+  for (const game of ['colosseum', 'xd']) {
+    const env = port.buildEnvironment(port.normalizeSettings(on()), 'disc', '/port', { ...caps, game });
+    assert.equal(env.COLO_RANDOMIZER, 'C0FFEE11:1555:7');
+  }
+  assert.equal(randomizer.environmentValue(on({ randomizerSimilar: false }), caps), 'C0FFEE11:3:7');
+  const old = randomizer.plannedRun(on(), { spread: true });
+  assert.equal(randomizer.runsEqual(old, run), true);
+  assert.equal(randomizer.spoilerMatches('seed C0FFEE11 options 531 generations 7', run), false);
+  const plain = Buffer.alloc(32);
+  for (const stamp of [old, run]) {
+    randomizer.writeStamp(plain, 0, stamp);
+    assert.deepEqual(randomizer.runOf(plain, 0), stamp);
+  }
+});
+
 test('similar strength spreads its picks when the game knows how, and only with similar strength on', () => {
   assert.equal(randomizer.SPREAD, 512);
   assert.equal(randomizer.environmentValue(on(), { spread: true }), 'C0FFEE11:531:7');

@@ -12,6 +12,7 @@ const { FIRST_ID, LAST_ID, FIRST_PAST_GAP } = require('./pokemon-packs');
 const { speciesToColosseum } = require('./trade-convert');
 const xdSave = require('./xd-save');
 const formRows = require('./form-rows');
+const pokemonSize = require('./pokemon-size');
 
 const SAVE = 'pokemon_colosseum.dat';
 const XD_SAVE = 'PokemonXD.dat';
@@ -67,7 +68,9 @@ function readMember(plain, at) {
     shadow: plain.readUInt16BE(at + AT.shadow) !== 0 && plain.readInt32BE(at + AT.heart) >= 0,
     egg: plain[at + AT.egg] !== 0,
     // the look the Pokémon editor forced on it (src/save-pokemon-edit.js: 'F' 'V' and the form in its last bytes), or null
-    variant: forcedVariant(plain, at + 0x135)
+    variant: forcedVariant(plain, at + 0x135),
+    // the size kept with it, in hundredths, or null: its personality's
+    size: pokemonSize.storedOf(plain.subarray(at, at + POKEMON), 'colosseum')
   };
 }
 function forcedVariant(bytes, at) { return bytes[at] === 0x46 && bytes[at + 1] === 0x56 ? bytes[at + 2] : null; }
@@ -174,10 +177,10 @@ function validWireMember(member, species) {
     && /^(-|([0-9a-f]{4}){1,10})$/.test(member[WIRE_NUMBERS]);
 }
 
-// The game's line for one member of side's party, and the look its save forces on it (variant 0-255, or none): a game
-// from before forced looks reads the line up to the nickname.
-function memberLine(side, slot, member, variant = null) {
-  return `member ${side} ${slot} ${member.join(' ')}${Number.isInteger(variant) && variant >= 0 && variant <= 0xff ? ` look=${variant}` : ''}`;
+// The game's line for one member of side's party, the look its save forces on it (variant 0-255, or none) and the size
+// kept with it (in hundredths, or none): a game from before them reads the line up to the nickname.
+function memberLine(side, slot, member, variant = null, size = null) {
+  return `member ${side} ${slot} ${member.join(' ')}${Number.isInteger(variant) && variant >= 0 && variant <= 0xff ? ` look=${variant}` : ''}${pokemonSize.valid(size) ? ` size=${size}` : ''}`;
 }
 
 // The party's forced looks for the room (src/save-pokemon-edit.js's variants), one for each member, -1 for none; or
@@ -187,4 +190,10 @@ function wireVariants(members) {
   return looks.some(look => look >= 0) ? looks : undefined;
 }
 
-module.exports = { PARTY_SIZE, SAVE, XD_SAVE, readStoryParty, readMember, xdMove, xdItem, isShiny, wireMember, wireVariants, validWireMember, memberLine, WIRE_NUMBERS };
+// The party's sizes for the room, as wireVariants: -1 for a member with its personality's.
+function wireSizes(members) {
+  const sizes = members.map(member => member.size ?? -1);
+  return sizes.some(pokemonSize.valid) ? sizes : undefined;
+}
+
+module.exports = { PARTY_SIZE, SAVE, XD_SAVE, readStoryParty, readMember, xdMove, xdItem, isShiny, wireMember, wireVariants, wireSizes, validWireMember, memberLine, WIRE_NUMBERS };

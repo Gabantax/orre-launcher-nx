@@ -627,7 +627,8 @@ test('the disc holds every Pokémon, each with a model', withDisc, () => {
   // each evolution says how: Gen 3's own ways, and those the game can't make
   assert.deepEqual(find('Onix').evolutionWays.map(way => way.text), ['Trade holding Metal Coat']);
   assert.deepEqual(find('Eevee').evolutionWays.map(way => way.text), ['Thunder Stone', 'Water Stone', 'Fire Stone', 'High friendship in the day', 'High friendship at night']);
-  assert.equal(find('Feebas').evolutionWays[0].blocked, true);
+  // Feebas's Beauty can't be raised, so the port has it evolve from level 20 (the game's host/evolutions.c)
+  assert.deepEqual(find('Feebas').evolutionWays.map(way => way.text), ['Level 20']);
   assert.deepEqual(list.filter(entry => entry.evolutions.length !== entry.evolutionWays.length), []);
 });
 
