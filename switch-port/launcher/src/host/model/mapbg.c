@@ -1,0 +1,1003 @@
+/* The menus' live background (mapbg.h).
+ *
+ * What it costs, and why it is drawn as it is: a place is a few hundred meshes (the Outskirt Stand ~160, the HQ Lab ~330),
+ * each one GL draw. dexhsd.c makes it as any model (DEXHSD_MAP: no motion, shared texels once), one model per model set of
+ * the map's scene; dexmodel.c moves a still model's vertices once and shares the GL programs of equal shaders (276
+ * materials, 17 programs), so a frame is only the draws. They go into a texture 1.5 times the screen's size (scaled
+ * down: smoothed edges), textures mipmapped with trilinear and anisotropic filtering; the menus get a light veil for their
+ * text. "still" draws it once (and again only while the camera moves between title and menus) and pans the picture. */
+#include "mapbg.h"
+#include "colo.h"
+#include "dexhsd.h"
+#include "dexmodel.h"
+#include "disc.h"
+#include "titlemodels.h"
+#include "dexdisc.h"
+#include "teambuild.h"
+#include "bake.h"
+#include <sys/stat.h>
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+#include <math.h>
+#include <stdint.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* where the camera stands: it looks at (tx, ty, tz) from `dist` away on the ground, `high` above it, from angle `turn`
+ * (radians about the up axis, 0 along +x). The title's ty is above the ground at (tx, tz), and its high may be below 0
+ * (a low camera looking up, as the title screens from Black and White on). */
+typedef struct { float tx, ty, tz, dist, high, turn, sway, rise; } Shot;   /* sway: how far it swings round and back, slowly (radians; - moves the camera to the player's right), rising by `rise` at the far end */
+/* one of the title's cast: titlemodels.c's actor, its feet `right` and `ahead` of the title's (tx, tz) as its camera
+ * sees it (before its sway), on the map's ground (`lift` above it: a hovering one, which bobs), so tall, turned from
+ * facing that camera by `face` (radians, + to its left) */
+typedef struct { int actor; float right, ahead, tall, lift, face; } Star;
+typedef struct {
+    const char* file; uint32_t id;      /* the map's model (type 1) in its archive */
+    Shot menu, title;
+    Star star[3]; int nstars;
+    int hero;                           /* which titlemodels.c actor is the hero (stands with a save's party) */
+    float hero_right;                   /* where the hero stands with a party */
+} Place;
+static const Place PLACES[2] = {
+    {"S1_out.fsys", 0x00e20200,                                  /* the Outskirt Stand: the locomotive diner, its ramp, the desert */
+     {-18, 8, -28, 150, 75, 1.72f, -0.1f}, {22, 14, 30, 46, -7, 2.2f, -0.22f, 0},   /* (the menus look down from the upper right on the diner's front; the title swings right and up round the cast, the diner behind them: always on its front side) */
+     {{0, -5, 0, 18, 0, 0.25f}, {1, -13, -3, 8.5f, 0, -1.3f}, {2, 3.5f, -3.5f, 9, 0, 0.8f}}, 3,   /* Wes a little left, Umbreon and Espeon close at his sides */
+     0, 3},   /* (right of the ramp, on the open sand) */
+    {"M5_out.fsys", 0x153b0200,                                  /* the Pokémon HQ Lab and its grounds */
+     {13, 8, -9, 165, 80, 3.0f, 0.13f}, {20.0f, 13, 20.0f, 42, -5, 2.9f, 0.03f, 0},
+     {{1, -9, 0, 18, 0, 0.45f}, {0, 126, 170, 84, 0, -0.75f}}, 2,   /* Michael in front to the left, Shadow Lugia hovering big behind, the lab beside it */
+     1, -3},
+};
+enum { MAX_SETS = 32 };
+#define SLICE_MS 4.0   /* a frame's share of the mesh buffers made (dexmodel_upload): the screen keeps moving while a place comes */
+double mapbg_slice_ms = SLICE_MS;   /* (the PC test makes it tiny: one mesh a frame) */
+/* (the shown title still black, waiting for its reveal: nothing moves to keep smooth, so its buffers are made at once) */
+static double slice_ms(void);
+#define SUPER 1.5f   /* the title's shot: the place at 1.5 times the screen's size, scaled down (edges smoothed: GLES2 has no multisampled target) */
+#define SUPER_MENU 1.0f   /* the menus' view: 1.5 took 11-12 ms of the 16.7 on the console (8-9 of it the flush), so lower there */
+
+enum { BG_OFF, BG_LIVE, BG_STILL };
+enum { S_IDLE, S_READING, S_UPLOAD, S_UP, S_FAILED };
+typedef struct {
+    int state, xd, mode;
+    char iso[512], dir[320];
+    /* the reader's */
+    pthread_t thread; int thread_on, quit, done;
+    unsigned char* payload[MAX_SETS]; size_t size[MAX_SETS]; int nsets;
+    char why[160];
+    /* the drawing's */
+    DexModel* model[MAX_SETS]; int nmodels, next;
+    float cground;   /* the ground under the title's (tx, tz) */
+    SDL_Texture* tex, * fg;   /* the place and the cast (SUPER times the screen) */
+    int tw, th, fw, fh, still_made;
+    double since, last;
+    int revealed; double up_at;   /* (the fade-in waits for the Pokémon, so none pops up in it) */
+    double shown;   /* when it was revealed: its fade-in (its clock, `since`, runs from when it was up: moving when first seen) */
+    int warm;       /* frames drawn off the screen since it was revealed (mapbg_prepare) */
+    int seen;       /* drawn on the screen once: a place made off the screen starts its clock then, half a second in */
+    float title, title_to;   /* 1 the title shot, 0 the menus' (eased between) */
+    int want_title;
+    double cost; int costs;  /* the place's draw (the main thread's ms), summed over `costs` frames, for the log */
+} Scene;
+/* Two scenes, one a game's: the shown one and the other game's, kept (mapbg_park) or made beside it (mapbg_prepare). `bg`
+ * and `cast` name the shown one's on the main thread, and on a reader's thread the one it was started for. */
+static Scene scene_[2] = {{.mode = -1}, {.mode = -1}};
+static int shown_slot;
+static __thread int thread_slot = -1;   /* (a reader's: its scene) */
+#define SLOT (thread_slot >= 0 ? thread_slot : shown_slot)
+#define bg (scene_[SLOT])
+
+/* ---- the title's cast: the hero with the save's party (or the place's own Pokémon), made on a thread of its own and
+ * swapped in whole when it is ready (made again when the save changes) */
+enum { CAST_MAX = 7 };
+typedef struct { DexModel* m; float lo[3], hi[3], rlo[3], rhi[3], right, ahead, tall, lift, face, x, z, ground, metres; int what; } Member;   /* what: as Cast's */
+typedef struct {
+    Member now[CAST_MAX]; int n;                     /* drawn */
+    Member next[CAST_MAX]; int nnext, loading;       /* being uploaded (one a frame) */
+    pthread_t thread; int on, done, quit;
+    char save[460]; long long stamp; int checked;   /* the save it shows, its size and time */
+    int forced[TB_PARTY], nforced;                  /* (the PC test's party: national numbers; -1 none) */
+    unsigned char* payload[CAST_MAX]; size_t size[CAST_MAX]; int what[CAST_MAX], np, party; float metres[CAST_MAX];   /* what: -1 the hero, else a star's index or a national number */
+    int now_party;                                   /* (the shown cast's party) */
+    int kept[CAST_MAX];                              /* the shown cast's models taken over by the one being uploaded */
+    /* the hero (mapbg_hero): wanted, the one the last job was started with (the job's own copy), and what it made */
+    MapbgHeroMaker hero_mk, job_mk;
+    size_t hero_n, job_n;
+    unsigned char hero_spec[MAPBG_HERO_SPEC], job_spec[MAPBG_HERO_SPEC];
+    unsigned long long hero_key, key_now;            /* the job's hero (0: the game's own), the shown cast's */
+    unsigned char* hero_alt; size_t alt_size;        /* the game's own hero, for when the one made doesn't load */
+} Cast;
+static Cast cast_[2] = {{.nforced = -1}, {.nforced = -1}};
+#define cast (cast_[SLOT])
+
+static int offscreen;   /* mapbg_prepare's draw: into the place's own picture only */
+static int quitting(void) { return __atomic_load_n(&bg.quit, __ATOMIC_ACQUIRE); }
+static int showing_black, hold_reveal;   /* the shown scene still black (both are then made at full speed), and held for the other's */
+static double slice_ms(void) { return showing_black ? 1e6 : mapbg_slice_ms; }
+void mapbg_hold(int on) { hold_reveal = on; }
+
+static float pull_[2][2] = {{1, 1}, {1, 1}};   /* how much further off the title stands for a big party: wanted, shown */
+#define title_pull (pull_[SLOT][0])
+#define title_pulled (pull_[SLOT][1])
+
+/* ---- the reader (its own thread): the map's model sets as dexmodel payloads, and the title's Pokémon */
+
+/* What is kept in <game folder>/cache/ (bake.h; launcher/export makes the same files on a PC). Raise a version when what
+ * it holds changes: BAKE_MODELS_V for dexhsd.c's payload. The place itself is not kept: made from the disc in 200-370 ms
+ * on the console (beside the drawing), it would be 19-25 MB of RGBA to read back from the SD card instead. */
+#define BAKE_MODELS_V 1
+#define POKEDEX_FILE "pokedex.bin"   /* species to National numbers, and each one's height */
+#define POKEDEX_V 1
+#define POKEMON_V (BAKE_MODELS_V * 100 + 1)   /* cache/pokemon/<national>.bin: dexdisc_model's payload */
+enum { DEX_IDS = 2048 };
+
+static int mapbg_make_place(int xd, const char* iso, BakeSet* out, const int* quit, char* why, size_t ws)
+{
+    memset(out, 0, sizeof *out);
+    const Place* pl = &PLACES[xd != 0];
+    Disc d;
+    unsigned char* pkx = NULL; size_t n = 0;
+    if (!disc_open(&d, iso, why, ws)) return 0;
+    {
+        Fsys a;
+        if (fsys_open(&d, &a, pl->file)) {
+            const FEntry* e = fsys_id(&a, pl->id);
+            uint32_t got = 0;
+            uint8_t* dat = e ? fsys_data(&d, &a, e, &got) : NULL;
+            if (dat && (pkx = calloc(1, 0x40 + (size_t)got))) {   /* (as dexdisc_model_pkx wraps a bare .dat) */
+                pkx[0] = (unsigned char)(got >> 24); pkx[1] = (unsigned char)(got >> 16); pkx[2] = (unsigned char)(got >> 8); pkx[3] = (unsigned char)got;
+                memcpy(pkx + 0x40, dat, got);
+                n = 0x40 + (size_t)got;
+            }
+            free(dat);
+        }
+        fsys_close(&a);
+    }
+    disc_close(&d);
+    if (!pkx) { snprintf(why, ws, "%s isn't on this disc", pl->file); return 0; }
+    const int was_clip = dexhsd_force_clip, was_set = dexhsd_scene_set;
+    dexhsd_force_clip = DEXHSD_MAP;
+    int sets = 1;
+    for (int s = 0; s < sets && s < MAX_SETS && !(quit && __atomic_load_n(quit, __ATOMIC_ACQUIRE)); s++) {
+        char w[160] = "";
+        dexhsd_scene_set = s;
+        dexhsd_map_motion = xd && s == 6 ? 0 : -1;   /* (the lab's part with the great Poke Ball: its own animation) */
+        unsigned char* p = dexhsd_payload(pkx, n, &out->size[out->n], w, sizeof w);
+        if (dexhsd_scene_sets > sets) sets = dexhsd_scene_sets;
+        if (p) out->data[out->n++] = p;
+        else colo_log("mapbg: part %d left out: %s\n", s, w);
+    }
+    dexhsd_force_clip = was_clip; dexhsd_scene_set = was_set; dexhsd_map_motion = -1;
+    free(pkx);
+    if (quit && __atomic_load_n(quit, __ATOMIC_ACQUIRE)) { bake_free(out); snprintf(why, ws, "stopped"); return 0; }
+    if (!out->n) { snprintf(why, ws, "the place has nothing to draw"); return 0; }
+    return 1;
+}
+
+/* what the background keeps of the disc, into dir's cache (launcher/export on a PC): the title's own cast (titlemodels.c), the Pokédex's index and every Pokémon's model of 1 to `last`. What is there already for this
+ * disc is kept. Returns how many files are now there for it; why: the first that failed. */
+int mapbg_export(int xd, const char* iso, const char* dir, int last, char* why, size_t ws)
+{
+    xd = xd != 0;
+    why[0] = 0;
+    const uint64_t disc = bake_disc_key(iso);
+    if (!disc) { snprintf(why, ws, "can't read %s", iso); return 0; }
+    int files = 0;
+    BakeSet set;
+    TitleSet ts;
+    char w[160];
+    if (titlemodels_load(xd, iso, dir, &ts, NULL, w, sizeof w)) files++;
+    else if (!why[0]) snprintf(why, ws, "the title's models: %s", w);
+    titlemodels_free(&ts);
+    DexDisc* dx = NULL;
+    if (mapbg_pokedex_index(iso, dir, disc, &dx, &set, w, sizeof w)) files++;
+    else if (!why[0]) snprintf(why, ws, "the Pokédex: %s", w);
+    bake_free(&set);
+    for (int n = 1; n <= last; n++) {
+        size_t size = 0;
+        unsigned char* p = mapbg_pokemon_model(iso, dir, disc, &dx, n, &size, w, sizeof w);
+        if (p) files++;
+        else colo_log("export: #%d: %s\n", n, w);
+        free(p);
+    }
+    if (dx) dexdisc_close(dx);
+    return files;
+}
+
+static void* reader(void* arg)
+{
+    thread_slot = (int)(intptr_t)arg;
+#ifdef __SWITCH__
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);   /* (beside the launcher, below it: as titlestage.h's reader) */
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
+#endif
+    const Uint64 from = SDL_GetTicks64();
+    const Place* pl = &PLACES[bg.xd];
+    BakeSet set;
+    if (!mapbg_make_place(bg.xd, bg.iso, &set, &bg.quit, bg.why, sizeof bg.why)) goto out;
+    size_t bytes = 0;
+    for (int i = 0; i < set.n; i++) bytes += set.size[i];
+    colo_log("mapbg: %s made in %d ms (%d parts, %.1f MB: kept in RAM, and as textures and buffers on the GPU)\n", pl->file, (int)(SDL_GetTicks64() - from), set.n, bytes / 1048576.0);
+    for (int i = 0; i < set.n; i++) { bg.payload[i] = set.data[i]; bg.size[i] = set.size[i]; }
+    bg.nsets = set.n;
+out:
+    __atomic_store_n(&bg.done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void drop_payloads(void)
+{
+    for (int i = 0; i < bg.nsets; i++) free(bg.payload[i]);
+    memset(bg.payload, 0, sizeof bg.payload);
+    bg.nsets = 0;
+}
+
+static int cast_quitting(void) { return __atomic_load_n(&cast.quit, __ATOMIC_ACQUIRE); }
+/* the save's party as national numbers (eggs and empty slots left out): how many; *hero: the hero it is stamped with
+ * (tb_hero_stamp), -1 when there is no save */
+static int party_of(const char* save, int xd, const int32_t* national_of, int* out, int* hero)
+{
+    TbSave sv;
+    char why[160];
+    int n = 0;
+    memset(&sv, 0, sizeof sv);
+    *hero = -1;
+    if (tb_save_read(save, xd, &sv, why, sizeof why) == 1) {
+        *hero = sv.hero;
+        for (int i = 0; i < TB_PARTY; i++) {
+            const TbMon* m = &sv.party[i];
+            const int national = m->species && !m->egg && m->species < DEX_IDS ? national_of[m->species] : 0;
+            if (national > 0) out[n++] = national;
+        }
+    }
+    tb_save_free(&sv);
+    return n;
+}
+/* each Pokémon's height in metres from the Pokédex text (dexdisc_text: its sixth field, feet and inches, or metres) */
+static void heights_of(const char* text, float* tall, int n)
+{
+    for (const char* l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+        if (strncmp(l, "P\t", 2)) continue;
+        const int national = atoi(l + 2);
+        if (national <= 0 || national >= n) continue;
+        const char* f = l;
+        for (int i = 0; i < 5 && f; i++) { f = strchr(f, '\t'); if (f) f++; }
+        if (!f) continue;
+        int ft = 0, in = 0;
+        tall[national] = sscanf(f, "%d'%d", &ft, &in) == 2 ? (ft * 12 + in) * 0.0254f : (float)atof(f);
+    }
+}
+
+/* The Pokédex's index (species number to National number, National number to height): from the cache, else from the
+ * opened disc (*dx opened when it isn't, kept for the caller) and then kept. Parts: int32[DEX_IDS], float[DEX_IDS]. */
+int mapbg_pokedex_index(const char* iso, const char* dir, uint64_t disc, DexDisc** dx, BakeSet* out, char* why, size_t ws)
+{
+    if (bake_read(dir, POKEDEX_FILE, POKEDEX_V, disc, out) && out->n == 2 && out->size[0] == DEX_IDS * 4 && out->size[1] == DEX_IDS * 4) return 1;
+    bake_free(out);
+    if (!*dx && !(*dx = dexdisc_open(iso, why, ws))) return 0;
+    int32_t* nat = calloc(DEX_IDS, 4);
+    float* tall = calloc(DEX_IDS, 4);
+    char* text = dexdisc_text(*dx);
+    if (!nat || !tall) { free(nat); free(tall); free(text); snprintf(why, ws, "out of memory"); return 0; }
+    for (int i = 1; i < DEX_IDS; i++) nat[i] = dexdisc_national(*dx, i);
+    heights_of(text, tall, DEX_IDS);
+    free(text);
+    out->data[0] = (unsigned char*)nat; out->size[0] = DEX_IDS * 4;
+    out->data[1] = (unsigned char*)tall; out->size[1] = DEX_IDS * 4;
+    out->n = 2;
+    bake_write(dir, POKEDEX_FILE, POKEDEX_V, disc, out);
+    return 1;
+}
+/* A Pokémon's model (dexdisc_model's payload), from cache/pokemon/<national>.bin, else made (*dx opened when it isn't)
+ * and kept there. NULL with why. */
+unsigned char* mapbg_pokemon_model(const char* iso, const char* dir, uint64_t disc, DexDisc** dx, int national, size_t* size, char* why, size_t ws)
+{
+    char name[40];
+    snprintf(name, sizeof name, "pokemon/%d.bin", national);
+    BakeSet b;
+    if (bake_read(dir, name, POKEMON_V, disc, &b) && b.n == 1) { *size = b.size[0]; return b.data[0]; }
+    bake_free(&b);
+    if (!*dx && !(*dx = dexdisc_open(iso, why, ws))) return NULL;
+    unsigned char* p = dexdisc_model(*dx, national, size, why, ws);
+    if (p) {
+        b.data[0] = p; b.size[0] = *size; b.n = 1;
+        bake_write(dir, name, POKEMON_V, disc, &b);
+    }
+    return p;
+}
+
+/* The title's hero that cast.job_spec asks for: from cache/title-hero.bin when it holds this key, else made (and kept
+ * there). NULL: the game's own. */
+#define TITLE_HERO_FILE "title-hero.bin"
+#define TITLE_HERO_V (BAKE_MODELS_V * 100 + 1)
+static unsigned char* hero_model(unsigned long long key, int save_hero, uint64_t disc, const unsigned char* own, size_t own_size, size_t* size, int* cached)
+{
+    BakeSet b;
+    *cached = 0;
+    if (bake_read(bg.dir, TITLE_HERO_FILE, TITLE_HERO_V, disc, &b) && b.n == 2 && b.size[0] == sizeof key && !memcmp(b.data[0], &key, sizeof key)) {
+        unsigned char* p = b.data[1];
+        *size = b.size[1];
+        b.data[1] = NULL;
+        bake_free(&b);
+        *cached = 1;
+        return p;
+    }
+    bake_free(&b);
+    char why[160] = "";
+    unsigned char* p = cast.job_mk.make(cast.job_spec, save_hero, bg.xd, bg.iso, own, own_size, size, why, sizeof why);
+    if (!p) { colo_log("mapbg: the title's hero can't be made (the game's own instead): %s\n", why[0] ? why : "no reason given"); return NULL; }
+    unsigned long long k = key;
+    BakeSet w = {.n = 2};
+    w.data[0] = (unsigned char*)&k; w.size[0] = sizeof k;
+    w.data[1] = p; w.size[1] = *size;
+    if (!bake_write(bg.dir, TITLE_HERO_FILE, TITLE_HERO_V, disc, &w)) colo_log("mapbg: the title's hero isn't kept (the SD card?)\n");
+    return p;
+}
+
+static void* cast_reader(void* arg)
+{
+    thread_slot = (int)(intptr_t)arg;
+#ifdef __SWITCH__
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
+#endif
+    const Uint64 from = SDL_GetTicks64();
+    const Place* pl = &PLACES[bg.xd];
+    TitleSet set;
+    char why[160] = "";
+    if (!titlemodels_load(bg.xd, bg.iso, bg.dir, &set, &cast.quit, why, sizeof why)) { colo_log("mapbg: no cast on the title: %s\n", why); goto out; }
+    int party[TB_PARTY], n = 0, save_hero = -1;
+    DexDisc* dx = NULL;   /* (opened only for what the cache doesn't have) */
+    const uint64_t disc = bake_disc_key(bg.iso);
+    BakeSet index = {0};
+    if (cast.nforced >= 0 || cast.save[0]) {
+        if (!mapbg_pokedex_index(bg.iso, bg.dir, disc, &dx, &index, why, sizeof why)) colo_log("mapbg: no party on the title: %s\n", why);
+        else if (cast.nforced >= 0) { n = cast.nforced; memcpy(party, cast.forced, sizeof party); }
+        else n = party_of(cast.save, bg.xd, (const int32_t*)index.data[0], party, &save_hero);
+    }
+    cast.party = n > 0;
+    /* the hero Customize says the story is played as, in its colours (the game's own when it is that one, as it is) */
+    unsigned char* hero = NULL;
+    size_t hero_size = 0;
+    cast.hero_key = 0;
+    if (cast.job_mk.key && cast.job_mk.make) {
+        const Uint64 at = SDL_GetTicks64();
+        const unsigned long long key = cast.job_mk.key(cast.job_spec, save_hero, bg.xd);
+        int cached = 0;
+        if (key && set.payload[pl->hero] && (hero = hero_model(key, save_hero, disc, set.payload[pl->hero], set.size[pl->hero], &hero_size, &cached))) cast.hero_key = key;
+        colo_log("mapbg: the title's hero: %s (the save's: %d, key %016llx, %d ms)\n", !key ? "the game's own" : !hero ? "the game's own (no other)" : cached ? "from the cache" : "made",
+                 save_hero, key, (int)(SDL_GetTicks64() - at));
+    }
+    if (hero) {   /* (the game's own kept for when it doesn't load) */
+        cast.hero_alt = set.payload[pl->hero]; cast.alt_size = set.size[pl->hero];
+        set.payload[pl->hero] = hero; set.size[pl->hero] = hero_size;
+    }
+    if (cast.party) {   /* the hero, then each of the party (one whose model can't be made is left out) */
+        cast.payload[0] = set.payload[pl->hero]; cast.size[0] = set.size[pl->hero]; cast.what[0] = -1;
+        set.payload[pl->hero] = NULL;
+        cast.np = 1;
+        const float* tall = (const float*)index.data[1];
+        for (int i = 0; i < n && !cast_quitting(); i++) {
+            size_t size = 0;
+            unsigned char* p = mapbg_pokemon_model(bg.iso, bg.dir, disc, &dx, party[i], &size, why, sizeof why);
+            if (!p) { colo_log("mapbg: #%d left off the title: %s\n", party[i], why); continue; }
+            cast.metres[cast.np] = party[i] > 0 && party[i] < DEX_IDS ? tall[party[i]] : 0;
+            cast.payload[cast.np] = p; cast.size[cast.np] = size; cast.what[cast.np++] = party[i];
+        }
+    } else
+        for (int s = 0; s < pl->nstars; s++) {
+            const int a = pl->star[s].actor;
+            if (!set.payload[a]) continue;
+            cast.payload[cast.np] = set.payload[a]; cast.size[cast.np] = set.size[a]; cast.what[cast.np++] = s;
+            set.payload[a] = NULL;
+        }
+    size_t bytes = 0;
+    for (int i = 0; i < cast.np; i++) bytes += cast.size[i];
+    colo_log("mapbg: the title's cast (%s, %d) made in %d ms (%s, %.1f MB)\n", cast.party ? "the save's party" : "the game's own", cast.np,
+             (int)(SDL_GetTicks64() - from), dx ? "the disc read" : "all from the cache", bytes / 1048576.0);
+    if (dx) dexdisc_close(dx);
+    bake_free(&index);
+    titlemodels_free(&set);
+out:
+    __atomic_store_n(&cast.done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+/* Frees the members' models but those `keep` (n of them) has too: an upload takes over the shown cast's models of the
+ * Pokémon it has as well, so the two share them until it is swapped in */
+static void cast_drop_but(Member* m, int* n, const Member* keep, int nkeep)
+{
+    for (int i = 0; i < *n; i++) {
+        int shared = 0;
+        for (int j = 0; j < nkeep && !shared; j++) shared = keep[j].m == m[i].m;
+        if (!shared) dexmodel_free(m[i].m);
+    }
+    memset(m, 0, sizeof *m * CAST_MAX); *n = 0;
+}
+static void cast_drop(Member* m, int* n) { cast_drop_but(m, n, NULL, 0); }
+static void cast_stop(void)
+{
+    if (cast.on) { __atomic_store_n(&cast.quit, 1, __ATOMIC_RELEASE); pthread_join(cast.thread, NULL); cast.on = 0; }
+    for (int i = 0; i < cast.np; i++) free(cast.payload[i]);
+    cast.np = 0;
+    free(cast.hero_alt); cast.hero_alt = NULL;
+    cast_drop_but(cast.next, &cast.nnext, cast.now, cast.n);
+    memset(cast.kept, 0, sizeof cast.kept);
+    cast.loading = 0;
+}
+static void cast_start(void)
+{
+    cast_stop();
+    cast.job_mk = cast.hero_mk; cast.job_n = cast.hero_n;   /* (the job's own copy: the launcher may say another meanwhile) */
+    memcpy(cast.job_spec, cast.hero_spec, cast.hero_n);
+    cast.quit = 0; cast.done = 0;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 512 * 1024);
+    cast.on = pthread_create(&cast.thread, &a, cast_reader, (void*)(intptr_t)shown_slot) == 0;
+    pthread_attr_destroy(&a);
+}
+
+static void free_current(void)
+{
+    if (bg.thread_on) {
+        __atomic_store_n(&bg.quit, 1, __ATOMIC_RELEASE);
+        pthread_join(bg.thread, NULL);
+        bg.thread_on = 0;
+    }
+    drop_payloads();
+    cast_stop();
+    cast_drop(cast.now, &cast.n);
+    cast.key_now = 0;
+    for (int i = 0; i < bg.nmodels; i++) dexmodel_free(bg.model[i]);
+    if (bg.tex) SDL_DestroyTexture(bg.tex);
+    if (bg.fg) SDL_DestroyTexture(bg.fg);
+    title_pull = title_pulled = 1;
+    cast.stamp = -1; cast.checked = 0;
+    const int mode = bg.mode;
+    memset(&bg, 0, sizeof bg);
+    bg.mode = mode;
+}
+
+static int read_mode(const char* dir);
+/* The other game's place and cast, kept while this one is shown, so Y is back at once. Only one that is all up is kept
+ * (nothing still being read or uploaded); its screen-sized pictures go (made again when it is drawn). The other's comes
+ * back as it is: kept, made beside this one (mapbg_prepare), or still on its way. */
+static void other_slot_ready(void)   /* (an unused slot takes the shown one's mode and test party) */
+{
+    const int o = shown_slot ^ 1;
+    if (scene_[o].mode < 0) { scene_[o].mode = bg.mode; cast_[o].nforced = cast.nforced; cast_[o].stamp = -1; }
+}
+void mapbg_park(void)
+{
+    const int keep = bg.state == S_UP && !bg.thread_on && !cast.on && !cast.loading;
+    if (!keep) free_current();
+    else {
+        if (bg.tex) SDL_DestroyTexture(bg.tex);
+        if (bg.fg) SDL_DestroyTexture(bg.fg);
+        bg.tex = bg.fg = NULL; bg.tw = bg.th = bg.fw = bg.fh = 0; bg.still_made = 0;
+    }
+    other_slot_ready();
+    shown_slot ^= 1;
+    bg.last = 0;   /* (the time away isn't a late frame) */
+}
+/* The other game's place made beside the shown one (in its slot), drawn off the screen each frame so its programs
+ * compile: 1 once it is up, revealed and a few frames old (or can't be: off, no disc, failed). */
+static int prepared(int xd) { return bg.state == S_UP && bg.xd == xd && bg.revealed && bg.warm >= 3; }
+int mapbg_prepare(SDL_Renderer* ren, int xd, const char* iso, const char* dir, const char* save, int title, const MapbgHeroMaker* hero,
+                 const void* spec, size_t n, double now, float px)
+{
+    xd = xd != 0;
+    if (bg.mode < 0) bg.mode = read_mode(dir);
+    if (bg.mode == BG_OFF || !iso || !iso[0]) return 1;
+    other_slot_ready();
+    shown_slot ^= 1;
+    int ready = prepared(xd) || bg.state == S_FAILED;
+    if (!ready) {
+        if (save) mapbg_party(save);
+        if (hero) mapbg_hero(hero, spec, n);   /* (its own hero, as it will be asked for once shown: its cast is not made again then) */
+        if (title) bg.want_title = 1;
+        offscreen = 1;
+        mapbg_draw(ren, xd, iso, dir, now, 1, px);
+        offscreen = 0;
+        ready = prepared(xd) || bg.state == S_FAILED;
+    }
+    shown_slot ^= 1;
+    return ready;
+}
+double mapbg_seconds(double now) { return bg.state == S_UP ? now - bg.since : -1; }
+
+void mapbg_free(void)
+{
+    free_current();
+    shown_slot ^= 1; free_current(); shown_slot ^= 1;
+}
+
+/* COLO_LAUNCHER_BG from the game's settings.txt */
+static int read_mode(const char* dir)
+{
+    char path[400], l[256];
+    snprintf(path, sizeof path, "%s/settings.txt", dir);
+    int mode = BG_LIVE;
+    FILE* f = fopen(path, "r");
+    if (!f) return mode;
+    while (fgets(l, sizeof l, f)) {
+        if (strncmp(l, "COLO_LAUNCHER_BG=", 17)) continue;
+        if (!strncmp(l + 17, "off", 3)) mode = BG_OFF;
+        else if (!strncmp(l + 17, "still", 5)) mode = BG_STILL;
+        else mode = BG_LIVE;
+    }
+    fclose(f);
+    return mode;
+}
+
+/* ---- the camera */
+static void look_at(float* v, const float* e, const float* t)
+{
+    float f[3] = {t[0] - e[0], t[1] - e[1], t[2] - e[2]};
+    float l = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    for (int k = 0; k < 3; k++) f[k] /= l;
+    float s[3] = {f[1] * 0 - f[2] * 1, f[2] * 0 - f[0] * 0, f[0] * 1 - f[1] * 0};   /* f x up */
+    l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+    for (int k = 0; k < 3; k++) s[k] /= l;
+    const float u[3] = {s[1] * f[2] - s[2] * f[1], s[2] * f[0] - s[0] * f[2], s[0] * f[1] - s[1] * f[0]};
+    const float m[16] = {s[0], u[0], -f[0], 0, s[1], u[1], -f[1], 0, s[2], u[2], -f[2], 0,
+                         -(s[0] * e[0] + s[1] * e[1] + s[2] * e[2]), -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2]), f[0] * e[0] + f[1] * e[1] + f[2] * e[2], 1};
+    memcpy(v, m, sizeof m);
+}
+static float ease(float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); }
+static float mixf(float a, float b, float k) { return a + (b - a) * k; }
+
+/* the shot `k` of the way from the menus' (0) to the title's (1), drifting slowly with time t */
+static void camera(const Place* pl, float k, double t, float eye[3], float at[3])
+{
+    const Shot *a = &pl->menu, *b = &pl->title;
+    const float swing = 0.5f - 0.5f * cosf((float)fmod(t * 6.2831853 / 36, 6.2831853));   /* 0 to 1 and back, in 36 s */
+    const float turn = mixf(a->turn, b->turn, k) + mixf(a->sway, b->sway, k) * swing;
+    const float pull = 1 + (title_pulled - 1) * k;
+    const float breathe = pl == &PLACES[0] ? 1 - k : 1;   /* (Colosseum's title does not zoom) */
+    const float dist = pull * mixf(a->dist, b->dist, k) * (1 + breathe * 0.07f * sinf((float)fmod(t * 6.2831853 / 29, 6.2831853)));
+    const float high = pull * mixf(a->high, b->high, k) * (1 + breathe * 0.06f * sinf((float)fmod(t * 6.2831853 / 37, 6.2831853)))
+                     + 0.45f * fmaxf(a->high, b->high) * sinf(3.14159265f * k)   /* (over the place on the way, not through its crates) */
+                     + k * b->rise * swing;   /* (the title's camera rises as it swings) */
+    at[0] = mixf(a->tx, b->tx, k); at[1] = mixf(a->ty, b->ty + bg.cground, k); at[2] = mixf(a->tz, b->tz, k);
+    eye[0] = at[0] + dist * cosf(turn); eye[1] = at[1] + high; eye[2] = at[2] + dist * sinf(turn);
+}
+static void projection(float* p, float dist)
+{
+    /* 50 degrees up and down, 16:9; the sky lies at 10000. The depth buffer has 16 bits (dexmodel.c): the near plane as far
+     * out as the shot allows (nothing stands nearer than a tenth of the way to what it looks at), or the lab's grass
+     * layers fight (a green flicker in the middle at a near plane of 4) */
+    const float f = 1 / tanf(25 * 3.14159265f / 180), nz = fmaxf(4, dist * 0.1f), fz = 24000;
+    memset(p, 0, 16 * sizeof *p);
+    p[0] = f * 9 / 16; p[5] = f; p[10] = (fz + nz) / (nz - fz); p[11] = -1; p[14] = 2 * fz * nz / (nz - fz);
+}
+static void mul(float* o, const float* a, const float* b)
+{
+    float r[16];
+    for (int c = 0; c < 4; c++) for (int y = 0; y < 4; y++)
+        r[c * 4 + y] = a[y] * b[c * 4] + a[4 + y] * b[c * 4 + 1] + a[8 + y] * b[c * 4 + 2] + a[12 + y] * b[c * 4 + 3];
+    memcpy(o, r, sizeof r);
+}
+static SDL_FPoint on_screen(const float* vp, float x, float y, float z)
+{
+    const float w = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
+    return (SDL_FPoint){((vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) / w + 1) * 640, (1 - (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) / w) * 360};
+}
+
+static SDL_Texture* target(SDL_Renderer* ren, SDL_Texture** t, int* tw, int* th, int w, int h)
+{
+    if (*t && *tw == w && *th == h) return *t;
+    if (*t) SDL_DestroyTexture(*t);
+    *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_TARGET, w, h);
+    if (*t) { SDL_SetTextureBlendMode(*t, SDL_BLENDMODE_BLEND); SDL_SetTextureScaleMode(*t, SDL_ScaleModeLinear); }
+    *tw = w; *th = h;
+    return *t;
+}
+
+/* The title's cast as actors of the place's own pass (one depth buffer, nothing composited twice: a separate cast
+ * texture went unseen after some casts on Mesa, cause not found). Returns how many. */
+static float cast_floor[CAST_MAX];   /* the ground under each, for its shadow */
+static int cast_actors(const Place* pl, double now, DexActor* act)
+{
+    int n = 0;
+    const float ex = pl->title.tx + pl->title.dist * cosf(pl->title.turn), ez = pl->title.tz + pl->title.dist * sinf(pl->title.turn);
+    for (int i = 0; i < cast.n; i++) {
+        const Member* s = &cast.now[i];
+        const float tall = s->hi[1] - s->lo[1], k = tall > 0 ? s->tall / tall : 0;
+        const float turn = atan2f(ex - s->x, ez - s->z) + s->face;   /* (from facing the title camera, unswayed) */
+        const float c = cosf(turn) * k, q = sinf(turn) * k, mx = (s->lo[0] + s->hi[0]) / 2, mz = (s->lo[2] + s->hi[2]) / 2;
+        const float y = s->ground + s->lift + (s->lift > 0 ? s->tall * 0.04f * sinf((float)fmod(now * 1.1, 6.2831853)) : 0);
+        float* p = act[n].place;
+        memset(p, 0, sizeof act[n].place);
+        p[0] = c; p[2] = -q; p[5] = k; p[8] = q; p[10] = c; p[15] = 1;
+        p[12] = s->x - (c * mx + q * mz); p[13] = y - k * s->lo[1]; p[14] = s->z - (-q * mx + c * mz);
+        act[n].m = s->m; act[n].seconds = now + i * 0.6;
+        cast_floor[n] = s->ground;
+        n++;
+    }
+    return n;
+}
+
+/* the map's ground at (x, z): its highest solid surface below 40 above the title's look point (not a treetop or a roof) */
+static float ground_at(float x, float z)
+{
+    float y = 0, best = -1e9f;
+    for (int p = 0; p < bg.nmodels; p++) if (dexmodel_ground(bg.model[p], x, z, 40, &y) && y > best) best = y;
+    return best > -1e8f ? best : 0;
+}
+
+/* A standing member as the title camera sees it at three points of its swing: its screen box, x0 y0 x1 y1. 0 when it
+ * leaves the screen or its head is under the logo (the top 215 pixels between x 330 and 950). */
+static int cast_box(const float vp[3][16], float rx, float rz, float x, float y, float z, float half, float tall, float box[3][4])
+{
+    for (int v = 0; v < 3; v++) {
+        const SDL_FPoint top = on_screen(vp[v], x, y + tall, z), foot = on_screen(vp[v], x, y, z), mid = on_screen(vp[v], x, y + tall * 0.5f, z);
+        const SDL_FPoint side = on_screen(vp[v], x + rx * half, y + tall * 0.5f, z + rz * half);   /* (half along the camera's right) */
+        const float w = hypotf(side.x - mid.x, side.y - mid.y);
+        float* r = box[v];
+        r[0] = mid.x - w; r[1] = top.y; r[2] = mid.x + w; r[3] = foot.y;
+        if (r[0] < w * 0.25f || r[2] > 1280 - w * 0.25f ||   /* (the whole span, 1.25 w each way, all but a tip on the screen) */
+            top.y < 8 || foot.y > 718 || (top.y < 215 && r[2] > 345 && r[0] < 935)) return 0;
+    }
+    return 1;
+}
+/* where the cast stands. The place's own Pokémon: as PLACES says. A party, by size: the two smallest right beside the
+ * hero, the next two beside those, the largest behind them all; each as tall as its Pokédex height beside the hero. The
+ * title camera steps back until everybody is on the screen and under the logo: nobody is shrunk or left out. */
+static void cast_arrange(Member* m, int n, int party, const Place* pl)
+{
+    const Shot* ts = &pl->title;
+    const float fx = -cosf(ts->turn), fz = -sinf(ts->turn);   /* the title camera's look along the ground; its right: (-fz, fx) */
+    title_pull = 1;   /* (a party sets it further below) */
+    if (!party) {
+        for (int i = 0; i < n; i++) {
+            const Star* st = &pl->star[(int)m[i].right];   /* (the star's index, put there by the upload) */
+            m[i].right = st->right; m[i].ahead = st->ahead; m[i].tall = st->tall; m[i].lift = st->lift; m[i].face = st->face;
+            m[i].x = ts->tx - fz * m[i].right + fx * m[i].ahead;
+            m[i].z = ts->tz + fx * m[i].right + fz * m[i].ahead;
+            m[i].ground = ground_at(m[i].x, m[i].z);
+        }
+        return;
+    }
+    if (n <= 0) return;
+    float vp[3][16];
+    Member* hero = &m[0];
+    hero->right = pl->hero_right; hero->ahead = 0; hero->tall = 18; hero->lift = 0; hero->face = 0.2f;
+    const float hero_raw = hero->hi[1] - hero->lo[1], to = hero_raw > 0 ? 18 / hero_raw : 1;   /* (model units to the scene's) */
+    const float hero_half = fmaxf(hero->hi[0] - hero->lo[0], hero->hi[2] - hero->lo[2]) * to * 0.4f;
+    int order[CAST_MAX], k = 0;   /* (smallest first) */
+    float half[CAST_MAX];         /* the body's room to each side (wings and tails are thin: 0.34 of the widest span) */
+    for (int i = 1; i < n; i++) {
+        /* its Pokédex height beside the hero's 1.75 m (the game's models are not to scale: Houndoom stands knee high); a
+         * giant's figure there is often its length, and without one the model's own size */
+        const float raw = m[i].hi[1] - m[i].lo[1], model = raw * to, dex = m[i].metres * 18 / 1.75f;
+        m[i].tall = fmaxf(6, dex <= 0 ? model : m[i].metres > 3.5f ? fminf(dex, model) : dex);
+        half[i] = raw > 0 ? fmaxf(m[i].rhi[0] - m[i].rlo[0], m[i].rhi[2] - m[i].rlo[2]) * m[i].tall / raw * 0.34f : 4;
+        int at = k++;
+        while (at > 0 && m[order[at - 1]].tall > m[i].tall) { order[at] = order[at - 1]; at--; }
+        order[at] = i;
+    }
+    const int front = k > 4 ? 4 : k;
+    float edge[2] = {hero_half, hero_half}, deep = hero_half;
+    for (int o = 0; o < front; o++) {   /* left and right by turns, outward */
+        const int i = order[o], side = o & 1;
+        m[i].right = pl->hero_right + (side ? 1 : -1) * (edge[side] + half[i] + 1);
+        m[i].ahead = o < 2 ? 0 : 2;
+        edge[side] += 2 * half[i] + 1;
+        deep = fmaxf(deep, m[i].ahead + half[i]);
+    }
+    for (int o = front; o < k; o++) {   /* behind them all, one each side of the hero */
+        const int i = order[o], side = (o - front) & 1;
+        m[i].right = pl->hero_right + (side ? 1 : -1) * (half[i] + 4);
+        m[i].ahead = fmaxf(22, deep * 0.6f + half[i]) + (m[i].metres > 3.5f ? 36 : 0);   /* (a giant much further back) */
+    }
+    for (int i = 1; i < n; i++) {
+        m[i].lift = 0;
+        m[i].face = fmaxf(-0.65f, fminf(0.65f, (m[i].right - pl->hero_right) * 0.04f));
+    }
+    for (int i = 0; i < n; i++) {
+        m[i].x = ts->tx - fz * m[i].right + fx * m[i].ahead;
+        m[i].z = ts->tz + fx * m[i].right + fz * m[i].ahead;
+        m[i].ground = ground_at(m[i].x, m[i].z);
+    }
+    for (int step = 0; step < 12; step++) {   /* the camera steps back until all are seen */
+        title_pull = title_pulled = 1 + 0.08f * step;   /* (the check's camera) */
+        float vp[3][16], box[3][4];
+        for (int v = 0; v < 3; v++) {   /* (the swing's start, middle and far end) */
+            float eye[3], at[3], view[16], proj[16];
+            camera(pl, 1, v * 9, eye, at);
+            look_at(view, eye, at);
+            projection(proj, ts->dist);
+            mul(vp[v], proj, view);
+        }
+        int seen = 1;
+        for (int i = 1; i < n && seen; i++) {
+            const float raw = m[i].hi[1] - m[i].lo[1];
+            seen = cast_box(vp, -fz, fx, m[i].x, m[i].ground, m[i].z, half[i], raw > 0 ? (m[i].rhi[1] - m[i].lo[1]) * m[i].tall / raw : m[i].tall, box);
+        }
+        if (seen) break;
+    }
+    title_pulled = 1;   /* (shown: eased there from where it stands) */
+}
+
+/* the cast's job, polled each frame once the place is up, whether the place is drawn live or still: a changed save
+ * starts it again; its models are uploaded one a frame; then it replaces the one shown. Returns 1 when it uploaded or
+ * changed the cast this frame (that frame's time is not the place's cost; a still place is drawn again). */
+static int cast_poll(SDL_Renderer* ren, const Place* pl)
+{
+    if (cast.save[0] && cast.nforced < 0 && cast.checked++ % 120 == 0) {   /* (the save's time every two seconds) */
+        struct stat st;
+        const long long stamp = stat(cast.save, &st) ? 0 : (long long)st.st_mtime * 1000003 + st.st_size;
+        if (stamp != cast.stamp) { cast.stamp = stamp; cast_start(); return 1; }
+    }
+    /* another hero (or its colours) asked for: the cast again, once the one being made is up (never a job joined here) */
+    if (!cast.on && !cast.loading && (cast.hero_n != cast.job_n || cast.hero_mk.key != cast.job_mk.key || cast.hero_mk.make != cast.job_mk.make ||
+                                      memcmp(cast.hero_spec, cast.job_spec, cast.hero_n))) {
+        cast_start();
+        return 1;
+    }
+    if (cast.on && __atomic_load_n(&cast.done, __ATOMIC_ACQUIRE)) { pthread_join(cast.thread, NULL); cast.on = 0; cast.loading = 1; }
+    if (!cast.loading) return 0;
+    if (cast.nnext > 0 && cast.next[cast.nnext - 1].m && !dexmodel_upload(cast.next[cast.nnext - 1].m, slice_ms())) return 1;   /* (its buffers, a share a frame) */
+    if (cast.nnext < cast.np) {
+        const int i = cast.nnext;
+        char why[160] = "";
+        Member* m = &cast.next[i];
+        memset(m, 0, sizeof *m);
+        const int hero = cast.party ? cast.what[i] == -1 : pl->star[cast.what[i]].actor == pl->hero;
+        /* the shown cast's model of the same Pokémon (or the same hero: only another's colours changed), taken over, not
+         * uploaded again (tens of ms on the console) */
+        int j = -1;
+        if (cast.party == cast.now_party && (!hero || cast.hero_key == cast.key_now))
+            for (int k = 0; k < cast.n && j < 0; k++)
+                if (!cast.kept[k] && cast.now[k].m && cast.now[k].what == cast.what[i]) j = k;
+        if (j >= 0) {
+            cast.kept[j] = 1;
+            m->m = cast.now[j].m;
+            free(cast.payload[i]);
+            cast.payload[i] = NULL;
+            dexmodel_bounds(m->m, m->lo, m->hi); dexmodel_reach(m->m, m->rlo, m->rhi); m->right = (float)cast.what[i]; m->metres = cast.metres[i]; m->what = cast.what[i];
+            cast.nnext++;
+            return 0;   /* (nothing uploaded: this frame's time is the place's as any other) */
+        }
+        const Uint64 up = SDL_GetTicks64();
+        dexmodel_defer_meshes = 1;   /* (its mesh buffers in the next frames) */
+        m->m = dexmodel_load(ren, cast.payload[i], cast.size[i], why, sizeof why);
+        cast.payload[i] = NULL;
+        if (!m->m && hero && cast.hero_alt) {   /* (the hero made doesn't load: the game's own) */
+            colo_log("mapbg: the title's hero doesn't load (%s): the game's own\n", why);
+            m->m = dexmodel_load(ren, cast.hero_alt, cast.alt_size, why, sizeof why);
+            cast.hero_alt = NULL;
+            cast.hero_key = 0;
+        }
+        dexmodel_defer_meshes = 0;
+        {
+            DexLoadStats ls;
+            dexmodel_load_stats(&ls);
+            colo_log("mapbg: the title's cast: %d up in %d ms (textures %d in %.0f ms, programs %d of %d compiled in %.0f ms)\n", i,
+                     (int)(SDL_GetTicks64() - up), ls.textures, ls.tex_ms, ls.compiled, ls.programs, ls.prog_ms);
+        }
+        if (m->m) { dexmodel_bounds(m->m, m->lo, m->hi); dexmodel_reach(m->m, m->rlo, m->rhi); m->right = (float)cast.what[i]; m->metres = cast.metres[i]; m->what = cast.what[i]; }
+        else colo_log("mapbg: the title's cast: %s\n", why);
+        cast.nnext++;
+        return 1;
+    }
+    int kept = 0;   /* (one that didn't load is left out) */
+    for (int i = 0; i < cast.nnext; i++) if (cast.next[i].m) cast.next[kept++] = cast.next[i];
+    const int hero_ok = cast.nnext > 0 && cast.next[0].m && cast.next[0].right == -1;
+    cast.nnext = kept; cast.np = 0; cast.loading = 0;
+    free(cast.hero_alt); cast.hero_alt = NULL;
+    memset(cast.kept, 0, sizeof cast.kept);
+    if (cast.party && !hero_ok) { cast_drop_but(cast.next, &cast.nnext, cast.now, cast.n); return 1; }
+    cast_arrange(cast.next, kept, cast.party, pl);
+    cast_drop_but(cast.now, &cast.n, cast.next, kept);
+    memcpy(cast.now, cast.next, sizeof cast.now); cast.n = kept;
+    memset(cast.next, 0, sizeof cast.next); cast.nnext = 0;
+    cast.now_party = cast.party;
+    cast.key_now = cast.hero_key;
+    colo_log("mapbg: the title's cast is up (%d)%s\n", kept, bg.mode == BG_STILL ? ", on a still place" : "");
+    return 1;
+}
+
+void mapbg_party(const char* save)
+{
+    if (!save || !strcmp(save, cast.save)) return;
+    snprintf(cast.save, sizeof cast.save, "%s", save);
+    cast.stamp = -1; cast.checked = 0;   /* (read at the next poll) */
+}
+void mapbg_party_test(const int* national, int n)
+{
+    cast.nforced = n;
+    if (n > 0) memcpy(cast.forced, national, sizeof(int) * (size_t)(n < TB_PARTY ? n : TB_PARTY));
+    if (bg.state == S_UP) cast_start();
+}
+
+void mapbg_hero(const MapbgHeroMaker* make, const void* spec, size_t n)
+{
+    if (!make || n > MAPBG_HERO_SPEC) { memset(&cast.hero_mk, 0, sizeof cast.hero_mk); cast.hero_n = 0; return; }
+    cast.hero_mk = *make;
+    if (n != cast.hero_n || memcmp(spec, cast.hero_spec, n)) { memcpy(cast.hero_spec, spec, n); cast.hero_n = n; }
+}
+int mapbg_hero_shown(unsigned long long* key)
+{
+    if (key) *key = cast.key_now;
+    return !cast.on && !cast.loading && cast.n > 0;
+}
+
+void mapbg_title(void) { bg.want_title = 1; }
+int mapbg_cast(void) { return !cast.on && !cast.loading && cast.n > 0; }
+int mapbg_revealed(void) { return bg.mode == BG_OFF || bg.state == S_FAILED || (bg.state == S_UP && bg.revealed); }
+int mapbg_coming(void) { return bg.mode != BG_OFF && bg.state != S_FAILED; }
+int mapbg_up(int xd) { return bg.mode != BG_OFF && bg.state == S_UP && bg.xd == (xd != 0); }
+
+int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, double now, int dark, float px)
+{
+    xd = xd != 0;
+    const int title = bg.want_title;
+    bg.want_title = 0;
+    if (!offscreen) showing_black = !bg.revealed;
+    if (bg.mode < 0) bg.mode = read_mode(dir);
+    if (bg.mode == BG_OFF || !iso || !iso[0]) return 0;
+    if (bg.state != S_IDLE && (bg.xd != xd || strcmp(bg.iso, iso))) free_current();   /* (another game shown) */
+    if (bg.state == S_IDLE) {
+        bg.xd = xd; bg.quit = 0; bg.done = 0; bg.revealed = 0;
+        snprintf(bg.iso, sizeof bg.iso, "%s", iso);
+        snprintf(bg.dir, sizeof bg.dir, "%s", dir);
+        bg.title = bg.title_to = title ? 1.0f : 0.0f;
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, 512 * 1024);
+        bg.thread_on = pthread_create(&bg.thread, &a, reader, (void*)(intptr_t)shown_slot) == 0;
+        pthread_attr_destroy(&a);
+        bg.state = bg.thread_on ? S_READING : S_FAILED;
+        return 0;
+    }
+    if (bg.state == S_READING) {
+        if (!__atomic_load_n(&bg.done, __ATOMIC_ACQUIRE)) return 0;
+        pthread_join(bg.thread, NULL);
+        bg.thread_on = 0;
+        bg.state = bg.nsets ? S_UPLOAD : S_FAILED;
+        if (!bg.nsets) colo_log("mapbg: no background: %s\n", bg.why);
+        return 0;
+    }
+    if (bg.state == S_UPLOAD) {   /* one part a frame (its textures and shaders need this thread), its mesh buffers a share a frame, then the Pokémon */
+        char why[160] = "";
+        const Uint64 from = SDL_GetTicks64();
+        if (bg.nmodels > 0 && !dexmodel_upload(bg.model[bg.nmodels - 1], slice_ms())) return 0;
+        if (bg.next < bg.nsets) {
+            const int i = bg.next++;
+            dexmodel_sharp = 1;   /* (mipmaps, trilinear, anisotropic: the ground is seen flat) */
+            dexmodel_defer_meshes = 1;
+            DexModel* m = dexmodel_load(ren, bg.payload[i], bg.size[i], why, sizeof why);
+            dexmodel_sharp = 0; dexmodel_defer_meshes = 0;
+            bg.payload[i] = NULL;   /* (the model's now, or freed) */
+            /* the fence before the lab (two meshes of the map's seventh part) and its shadow (two of the fifth) */
+            if (xd && i == 4) { dexmodel_hide(m, 2); dexmodel_hide(m, 3); }
+            if (xd && i == 6) { dexmodel_hide(m, 234); dexmodel_hide(m, 239); }
+            if (m) bg.model[bg.nmodels++] = m;
+            else colo_log("mapbg: part %d: %s\n", i, why);
+        } else {
+            bg.cground = ground_at(PLACES[xd].title.tx, PLACES[xd].title.tz);
+            drop_payloads();
+            if (!cast.save[0] || cast.nforced >= 0) cast_start();   /* (with a save: the first poll starts it) */
+            bg.state = bg.nmodels ? S_UP : S_FAILED;
+            bg.since = bg.up_at = now; bg.revealed = 0; bg.warm = 0;
+        }
+        if (bg.state == S_UPLOAD) {
+            DexLoadStats ls;
+            dexmodel_load_stats(&ls);
+            colo_log("mapbg: part %d up in %d ms (textures %d in %.0f ms, programs %d of %d compiled in %.0f ms, meshes %.0f ms)\n", bg.next - 1,
+                     (int)(SDL_GetTicks64() - from), ls.textures, ls.tex_ms, ls.compiled, ls.programs, ls.prog_ms, ls.mesh_ms);
+        }
+        return 0;
+    }
+    if (bg.state != S_UP) return 0;
+
+    /* ---- the camera: eased over to the title's shot or back */
+    const Place* pl = &PLACES[xd];
+    if (!offscreen && !bg.seen) { bg.seen = 1; bg.since = now - 0.5; }   /* (first on the screen: moving, but from its start) */
+    const float dt = bg.last > 0 ? (float)fmin(0.1, now - bg.last) : 0;
+    bg.last = now;
+    if (!offscreen) {   /* the screen's real rate with the place up, and where a frame's time went, every 600 frames */
+        static float sum, worst; static int frames, late;
+        if (dt > 0) { sum += dt; frames++; late += dt > 0.020f; if (dt > worst) worst = dt; }
+        if (frames == 600) {
+            DexStats ds;
+            dexmodel_stats(&ds);
+            const int r = ds.renders > 0 ? ds.renders : 1;
+            char gpu[32] = "not measured";
+            if (ds.gpu_n) snprintf(gpu, sizeof gpu, "%.2f ms", ds.gpu_ms / ds.gpu_n);
+            colo_log("mapbg: %.1f fps, %d of 600 frames late, worst %.0f ms\n", frames / sum, late, worst * 1000);
+            /* the main thread per drawn place: SDL's queue before it, moving vertices, the meshes' GL calls, the shadows'; the
+             * GPU's time for it (timer query) */
+            colo_log("mapbg: a frame: place %dx%d, %.2f ms (flush %.2f, skin %.2f, draw %.2f, shadows %.2f; %d draws, %lld vertices moved), gpu %s\n",
+                     bg.tw, bg.th, bg.costs ? bg.cost / bg.costs : 0.0, ds.flush_ms / r, ds.skin_ms / r, ds.draw_ms / r, ds.shadow_ms / r, ds.draws / r, ds.verts / r,
+                     gpu);
+            bg.cost = 0; bg.costs = 0;
+            sum = worst = 0; frames = late = 0;
+        }
+    }
+    bg.title_to = title ? 1.0f : 0.0f;
+    title_pulled += (title_pull - title_pulled) * fminf(1, dt * 3);
+    const float step = dt / 2.4f;   /* 2.4 s for the move */
+    bg.title = bg.title < bg.title_to ? fminf(bg.title_to, bg.title + step) : fmaxf(bg.title_to, bg.title - step);
+    const float k = ease(bg.title);
+    float eye[3], at[3], view[16], proj[16];
+    camera(pl, k, bg.mode == BG_STILL ? 0 : now - bg.since, eye, at);
+    look_at(view, eye, at);
+    projection(proj, sqrtf((eye[0] - at[0]) * (eye[0] - at[0]) + (eye[1] - at[1]) * (eye[1] - at[1]) + (eye[2] - at[2]) * (eye[2] - at[2])));
+
+    /* ---- the place */
+    DexActor parts[MAX_SETS + CAST_MAX];
+    for (int i = 0; i < bg.nmodels; i++) {
+        memset(&parts[i], 0, sizeof parts[i]);
+        parts[i].m = bg.model[i];
+        parts[i].place[0] = parts[i].place[5] = parts[i].place[10] = parts[i].place[15] = 1;
+        parts[i].seconds = fmod(now - bg.since, 119.0 / 30);   /* (the ball's clip: one of its three waves, without the rests between) */
+    }
+    const int moving = bg.title != bg.title_to;
+    const int still = bg.mode == BG_STILL;
+    /* The cast's uploads (one model a frame, tens of ms each on the console) were polled only in frames the place was
+     * drawn, and their time counted as the place's: the first 240 frames' average went over 24 ms on the console with
+     * Colosseum, the place turned still, a still place never polled again, so the title stayed without its Pokémon
+     * (and unmoving) until the camera moved to the menu. Now: polled every frame, a frame that uploaded is not
+     * measured, and a new cast is drawn even on a still place. */
+    const int cast_busy = cast_poll(ren, pl);
+    if (cast_busy) bg.still_made = 0;
+    const float super = bg.title_to >= 0.5f ? SUPER : SUPER_MENU;
+    const int w = (int)(1280 * px * super), h = (int)(720 * px * super);
+    if (!target(ren, &bg.tex, &bg.tw, &bg.th, w, h)) return 0;
+    const int offscreen_idle = offscreen && (cast.on || cast.loading);   /* (made off the screen: drawn only once its cast is in, to compile) */
+    if (!offscreen_idle && (!still || !bg.still_made || moving)) {   /* (live: every frame, never frozen; still only as settings.txt asks) */
+        const Uint64 from = SDL_GetPerformanceCounter();
+        const int nc = cast_actors(pl, now - bg.since, parts + bg.nmodels);   /* (in the menus too) */
+        {   /* the shadows fall towards the title camera and to its left, where they show (fixed in the room, so they
+             * don't turn as the camera moves) */
+            float te[3], ta[3];
+            camera(pl, 1, 0, te, ta);
+            const float fx = te[0] - ta[0], fz = te[2] - ta[2], l = fmaxf(1e-3f, sqrtf(fx * fx + fz * fz));
+            const float bx = fx / l, bz = fz / l, rx = bz, rz = -bx;   /* towards the camera, and its right */
+            dexmodel_shadows(bg.nmodels, cast_floor, bx * 0.45f - rx * 0.55f, bz * 0.45f - rz * 0.55f);
+        }
+        if (!dexmodel_draw_scene(ren, bg.tex, w, h, view, proj, parts, bg.nmodels + nc)) return 0;
+        bg.still_made = !moving && !dexmodel_waiting();   /* (a part still compiling: drawn again until it is in) */
+        if (!cast_busy) { bg.cost += (SDL_GetPerformanceCounter() - from) * 1000.0 / SDL_GetPerformanceFrequency(); bg.costs++; }
+        /* (It used to turn to every second frame over 6 ms, and to a frozen picture over 24: the console's title froze. Its
+         * cost is now in the log above, part by part, and goes down at its causes.) */
+    }
+    if (!bg.revealed) {   /* (unseen until the cast is read, loaded and compiled; 6 s at most. Its clock runs meanwhile: the
+                           * camera's swing and the Pokémon move already when it fades in; it used to start at the reveal) */
+        if (!((cast.on || cast.loading || dexmodel_waiting() || (hold_reveal && !offscreen)) && now - bg.up_at < (hold_reveal ? 9 : 6))) { bg.revealed = 1; bg.shown = now; if (!offscreen) showing_black = 0; }
+    } else if (bg.warm < 1000) bg.warm++;
+    if (offscreen) return 1;   /* (mapbg_prepare: made and moving, not shown) */
+    const float in = bg.revealed ? ease((float)(now - bg.shown) / 0.8f) : 0;
+    SDL_SetTextureAlphaMod(bg.tex, (Uint8)(255 * in));
+    if (still && !moving) {   /* the picture pans and breathes a little instead */
+        const float t = (float)fmod((now - bg.since) * 6.2831853 / 40, 6.2831853), z = 1.04f + 0.03f * sinf(t);
+        const float ww = 1280 * z, hh = 720 * z;
+        SDL_RenderCopyF(ren, bg.tex, NULL, &(SDL_FRect){640 - ww / 2 + 18 * sinf(t * 0.5f), 360 - hh / 2, ww, hh});
+    } else SDL_RenderCopyF(ren, bg.tex, NULL, &(SDL_FRect){0, 0, 1280, 720});
+
+    /* ---- the title's Pokémon, faded with the move */
+
+
+    /* ---- the tint: the menus' text reads over it in both skins; the title keeps it clear but for its foot */
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    const Uint8 c = dark ? 8 : 250, menu = (Uint8)((dark ? 105 : 120) * (1 - k) * in);   /* (the menus' cards carry the text; this only quiets the place) */
+    if (menu) { SDL_SetRenderDrawColor(ren, c, c, dark ? 16 : 252, menu); SDL_RenderFillRectF(ren, &(SDL_FRect){0, 0, 1280, 720}); }
+    if (k > 0.01f) {   /* the title: darker toward its top (the logo) and its foot (the prompt) */
+        SDL_Vertex v[8];
+        const Uint8 a = (Uint8)(90 * k * in);
+        const SDL_Color e = {0, 0, 0, a}, z = {0, 0, 0, 0};
+        v[0] = (SDL_Vertex){{0, 0}, e, {0, 0}}; v[1] = (SDL_Vertex){{1280, 0}, e, {0, 0}};
+        v[2] = (SDL_Vertex){{0, 200}, z, {0, 0}}; v[3] = (SDL_Vertex){{1280, 200}, z, {0, 0}};
+        v[4] = (SDL_Vertex){{0, 560}, z, {0, 0}}; v[5] = (SDL_Vertex){{1280, 560}, z, {0, 0}};
+        v[6] = (SDL_Vertex){{0, 720}, e, {0, 0}}; v[7] = (SDL_Vertex){{1280, 720}, e, {0, 0}};
+        const int idx[12] = {0, 1, 2, 1, 3, 2, 4, 5, 6, 5, 7, 6};
+        SDL_RenderGeometry(ren, NULL, v, 8, idx, 12);
+    }
+    return 1;
+}

@@ -1,8 +1,8 @@
 # Nintendo Switch port (minimal)
 
-> **Experimental.** Pokémon Colosseum and Pokémon XD as Switch homebrew (Atmosphère), with a short text menu in front:
-> resolution, widescreen, frame rate, anti-aliasing, anisotropic filter, volumes, intro movies, renderer, Start.
-> No online, no launcher pages, no PC launcher code.
+> **Experimental.** Pokémon Colosseum and Pokémon XD as Switch homebrew (Atmosphère), started from the Orre Launcher: game
+> picker, the PC launcher's settings, saves and backups, the Pokémon page (edit, import, trade between your own two games),
+> Story editor, Customize, Pokédex, jukebox, Manage game, split-screen co-op. Offline only.
 
 **No game files come with this.** You need your own North American discs as unpacked ISOs.
 
@@ -14,12 +14,16 @@ Linux, `git`, `podman`, `node`.
 cd switch-port
 ./setup.sh                  # fetch, build container, Mesa, Colosseum
 COLO_GAME=xd ./setup.sh     # Pokémon XD
+./setup.sh orre             # the Orre Launcher (after both games)
 ```
 
-| Game | NRO | Goes to (SD card) |
+The Orre Launcher draws with deko3d, as the games do (lgfx on gldk; its compiled shaders in `switch/orre-launcher/cache/dk-shaders.bin`, the first start compiles them). `LAUNCHER_GL=1 ./setup.sh orre` builds the old OpenGL (Mesa) one instead.
+
+| Program | NRO | Goes to (SD card) |
 | --- | --- | --- |
-| Colosseum | `games/work/colosseum/tree/build/colosseum.nro` | `switch/colosseum/colosseum.nro` |
-| XD | `games/work/xd/tree/build/xd-game/xd.nro` | `switch/pokemon-xd/xd.nro` |
+| Orre Launcher | `launcher/orre/work/orre-launcher.nro` | `switch/orre-launcher/orre-launcher.nro` |
+| Colosseum | `games/work/colosseum/tree/build/colosseum.nro` | `switch/orre-launcher/colosseum/colosseum.nro` |
+| XD | `games/work/xd/tree/build/xd-game/xd.nro` | `switch/orre-launcher/pokemon-xd/xd.nro` |
 
 ## Data on the SD card
 
@@ -29,11 +33,88 @@ COLO_GAME=xd ./setup.sh     # Pokémon XD
 | XD | `switch/orre-launcher/pokemon-xd/` | your `GXXE01` ISO, the same three |
 
 `bindings.txt` and the seeds are in `games/` (XD's `shader-keys-seed-xd.bin` is named `shader-keys-seed.bin` on the card);
-`settings.txt` templates are in `sd-card/`. A line in `settings.txt` wins over the menu. Start from a game held with R
-(title mode): Album mode has too little memory. The first start compiles the shaders and takes a few minutes.
+`settings.txt` templates are in `sd-card/`. A line in `settings.txt` wins over the launcher.
+
+Settings: the Display and Graphics tabs and the menu language are one set for both games (`orre-launcher/graphics.txt`,
+`ui-language.txt`); Frame Tap, output size and the menu language also go into both games' `launcher.env`, so a game NRO
+started directly has them too (`ss_console_rows` in `launcher/src/host/ui/sharedsettings.h`). A change on a game's
+own Settings screen holds for that game only and is kept (`<game folder>/ingame.txt`), until the same setting is changed
+in the launcher. Order, last wins: launcher, in-game, `settings.txt`. Test: `sh launcher/test/sharedsettings-test.sh`. Start the Orre Launcher from the
+Homebrew Menu held with R (title mode): Album mode has too little memory. The first start compiles the shaders and takes a few
+minutes. A game NRO started directly goes straight into the game with the last Play's settings.
+
+**Dolphin saves:** copy `.gci` files to `switch/orre-launcher/gci/` (one folder for both games), then Saves > Import in the
+launcher. The save goes into the save slot in use, which is backed up first. Same checks as the PC launcher
+(`launcher/test/gci-test.sh <test folder>` compares the two byte for byte). North American saves only.
+
+`sd-extras.js` makes on a PC, from your own disc, what the console can't: later generations, the Story editor's and the
+Pokémon editor's data, pronoun dialogue, language packs and hero models (see its header).
+
+Customize recolours the heroes and, in Colosseum, Rui and the motorcycle. At Play the launcher repaints the story's textures
+from your disc (`cache/hero-paint.bin`) and the game shows them in the disc's place (port patch 83); a repainted texture is
+not replaced by an HD pack. Rui and the motorcycle are coloured byte for byte as the PC launcher does it:
+`launcher/test/herocolor-test.sh <Colosseum iso>`.
+
+**Your own character (both games):** copy a rigged `.glb` to `switch/orre-launcher/imported-models/` on the SD card
+(made if you open the dialog once), then Customize > Your own characters > Import. The story is played as it, in Wes's or
+Michael's place: in the field, in battles (XD: with the Snag Ball throw) and on the world map's motorcycle or scooter; not
+online. The same dialog picks which of the model's animations it stands, walks and runs with (the ones named for that by
+default, else the game's hero's moves) and removes it. A game's files are made the first time the character is picked or
+played there. Converter and game files are the PC launcher's (`launcher/test/glbimport-test.sh <Colosseum iso> <XD iso>`):
+in a PC build of the C they are byte for byte in Colosseum, and in XD a few animation key bytes differ by 1e-14 or less (the
+two maths libraries differ in the last bit). The console's build rounds differently again, in both games.
+Limits (PC: none but the triangles): `.glb` up to 48 MB, textures read up to 4096 px, 512 joints, 150 000 triangles, 256
+animations and materials, all animations together about 13 minutes at 65 joints, converted model up to 24 MB. A JPEG
+texture is decoded by another library than on the PC and can differ by a few levels.
+
+## Game language packs
+
+With Settings, Language set to anything but English, Play downloads the pack if it isn't on the SD card (or is an older
+download) and then starts the game: the PC launcher's packs for both games (`src/language-packs.json`,
+`src/xd-language-packs.json`; 1 to 4 MB each), into `orre-launcher/<game>/languages/<code>/`. HTTPS only with certificate
+and host name checked, size and SHA-256 as the catalog says, installed only when complete; B cancels. A pack put there
+by hand (no `.release` file) is used as it is. Test on a PC: `launcher/test/langpack-test.sh`.
+
+## Menu language
+
+The Orre Launcher and the texts the port adds inside the games (Settings, Quit, Saves, Custom Start, Game Corner, Exp-All,
+banners, loading screens, the cheat and warp menus) read their texts from a file (not the game's own dialogue and names:
+those are a language pack). To add a language:
+
+1. Copy `sd-card/switch/orre-launcher/lang/` to the SD card's `switch/orre-launcher/lang/` (`de.txt` is German).
+2. For another language, copy `template.txt` to a new name there (`fr.txt`) and write each translation after `=>`. Empty
+   lines stay English. UTF-8. Fill in its line `# name: ` with your language's own name (`# name: Français`): that is
+   what the Menu language list shows; without it the list shows the file name. The file name stays the language's code
+   (`fr.txt`): the Pokédex takes the Pokémon names of the language pack and the ROM names file of that code.
+3. In the launcher: Settings, Launcher, Menu language. One choice for both games; the games get it at the next Play.
+
+The English text is the key, so a text an update changes shows in English until its line is redone. Keep every `%s`, `%d` in
+the English order (`%.0s` in place of a `%s` drops that word, e.g. a plural `s`): a line whose conversions differ is not
+used. Limits: 256 KiB a file, 8 KiB a line, 4000 lines. A long translation can be cut off (two lines of hint in the in-game
+screens; fixed-width buttons in the launcher).
+
+The font is Inter: Latin (also Vietnamese), Greek and Cyrillic draw; Japanese, Chinese, Korean, Arabic, Hebrew, Thai and
+Indic scripts do not.
+
+For maintainers: `node launcher/i18n-template.js` (after a build) writes `template.txt` anew; `--check <file>` lists what a
+translation lacks. Tests: `launcher/test/i18n-test.sh` (the reader and the shipped files), `python3 launcher/test/i18n-keys-test.py`
+(every template text has a line in every language file, same `%`/`{..}` conversions, no stale lines, no English text left
+in the launcher's code; `launcher/test/i18n-find.py`), `launcher/test/i18n-ingame-test.sh` (the in-game texts fit the game's
+message windows). A text that means two things in English needs its own key: end one with `\s` in the language file and a
+space in the code (`"Speed "` is the stat, Initiative; `Speed` the setting, Tempo). In the games new visible text goes
+through `TR()`/`TRF()` (`games/src/host/trtext.h`); the launcher's through `text()`, `say()` and `TRF()`.
+
+## In-game menus
+
+Settings, Quit, the save picker, Exp-All, notices, the loading screens, the performance overlay and the warp and cheat menus
+are drawn in the Orre Launcher's look (colours and sizes in `games/src/host/orrelook.h`, checked against the launcher's by
+`games/tests/panels/run.sh`, which also checks that the PC build is unchanged), with the menu sounds and a short fade. No
+touch in the games. Footers show the Switch buttons the game's buttons sit on in `bindings.txt`. Cheat menu: both sticks
+pressed; warp menu: ZL and both sticks, or `-` while the performance overlay is open. Y in the launcher switches game: the
+other game's title scene is made behind the black of the start, so the first switch is at once.
 
 ## Layout
 
-`minimal/src/host/minimal.c` the menu. `games/` patches and Switch-only files for both games (the PC port is never changed):
-one purpose per patch with a `# why:` line; after editing `games/work/<game>/tree`, `games/refresh-patches.py`.
-`pins.env` the PC port and decomp commits (`pins.js`).
+`launcher/` the Orre Launcher (`src/host` in C, `gen.js` makes its data from the PC launcher's `../src`). `games/` patches and
+Switch-only files for both games (the PC port is never changed): one purpose per patch with a `# why:` line; after editing
+`games/work/<game>/tree`, `games/refresh-patches.py`. `pins.env` the PC port and decomp commits (`pins.js`).

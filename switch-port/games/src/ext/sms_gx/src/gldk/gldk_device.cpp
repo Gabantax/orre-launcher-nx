@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
@@ -35,8 +36,7 @@ Mem g_qmem;
 Mem g_bnmem;  // COLO_BOTTLENECK: two 16-byte reports per segment (null: off)
 std::vector<uint32_t> g_qfree;
 std::map<std::string, int> g_smpIds;
-constexpr uint32_t kHeapMiB = 1024;  // why: the texture pack (SMS_TEXTURE_PACK_MB 640) + texture cache + render targets; 384 filled up after 5 minutes (HW log 2026-12-17: black textures)
-constexpr uint32_t kQueries = 4096;
+constexpr uint32_t kQueries = 8192;  // (99zn: SMS_GX_GPU_TIMES takes up to 2 x 2048 of them for one frame)
 constexpr uint32_t kSubmitDraws = 256;  // a segment is sent after this many draws or kMaxSplits full barriers (400 and 150 failed when uploads piled up gpfifo entries)
 
 void onDebug(void*, const char* ctx, DkResult r, const char* msg) {
@@ -254,6 +254,42 @@ void noteDraw() {
     if (++D.seg[D.cur].draws >= kSubmitDraws || D.seg[D.cur].splits >= kMaxSplits) submit();
 }
 
+// why (99zt, SMS_GX_DK_TILED=1 on, off by default until seen on the console): deko3d 0.5.0 sets the tiled cache up
+// (128x128 tiles, gpu_3d_base.cpp) but never turns it on. With it the GPU bins a pass's primitives by screen tile and
+// keeps a tile's colour and depth in the L2 while it draws all of them: the 5-8x overdraw of a battle frame (log
+// 2026-12-20) then costs ROP/depth bandwidth about once per tile instead of once per layer (fragment shading stays the
+// same). Every barrier flushes it first (barrier() in gldk_impl.h), deko3d itself at fences. SMS_GX_DK_TILE_SIZE=WxH
+// (powers of two, 16-16384; default 128x128) for a sweep. SwitchWakerHD has the same switch (WWHD_DK_TILED_CACHE), also
+// unmeasured.
+bool tiledCache() {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("SMS_GX_DK_TILED");
+        on = e && *e && atoi(e) != 0;
+        logmsg("gldk: tiled cache %s (SMS_GX_DK_TILED)", on ? "on" : "off");
+    }
+    return on != 0;
+}
+static void tiledCacheSetup() {
+    static int w = 0, h = 0;
+    if (!w) {
+        w = h = 128;
+        if (const char* e = getenv("SMS_GX_DK_TILE_SIZE")) {
+            int a = 0, b = 0;
+            const int n = sscanf(e, "%dx%d", &a, &b);
+            if (n == 1) b = a;
+            auto pow2 = [](int v) { return v >= 16 && v <= 16384 && !(v & (v - 1)); };
+            if (n >= 1 && pow2(a) && pow2(b)) { w = a; h = b; }
+            else logmsg("gldk: SMS_GX_DK_TILE_SIZE=%s left out (WxH, powers of two from 16 to 16384)", e);
+        }
+        if (tiledCache()) logmsg("gldk: tiled cache tiles %dx%d", w, h);
+    }
+    if (tiledCache()) {
+        if (w != 128 || h != 128) dkCmdBufSetTileSize(cmd(), uint32_t(w), uint32_t(h));
+        dkCmdBufTiledCacheOp(cmd(), DkTiledCacheOp_Enable);
+    }
+}
+
 void startList() {
     Segment& bs = D.seg[D.cur];
     // (made at the first list after the counter came on: the setting is read at the game's first frame, after the device)
@@ -264,6 +300,7 @@ void startList() {
         bs.bnCpu = colo_bn_tick();
         dkCmdBufReportCounter(bs.cmd, DkCounter_Timestamp, g_bnmem.gpu + D.cur * 32);
     }
+    tiledCacheSetup();  // (99zt)
     dkCmdBufBindImageDescriptorSet(cmd(), D.desc.gpu, kImgDescs);
     dkCmdBufBindSamplerDescriptorSet(cmd(), D.desc.gpu + kImgDescs * sizeof(DkImageDescriptor), kSmpDescs);
     D.descDirty = true;
@@ -354,7 +391,7 @@ bool makeImage(Texture& t, DkImageFormat fmt, uint32_t w, uint32_t h, uint32_t l
     if (!heapAlloc(size, align, off)) {
         waitIdle();  // frees what the GPU was still using
         if (!heapAlloc(size, align, off)) {
-            logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, kHeapMiB, w, h);
+            logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, D.heapMiB, w, h);
             return false;
         }
     }
@@ -397,6 +434,7 @@ uint32_t imageDescriptor(Texture& t) {
     DkImageView v = t.view;
     v.mipLevelOffset = uint8_t(base);
     v.mipLevelCount = uint8_t(count);
+    for (int c = 0; c < 4; c++) v.swizzle[c] = t.swz[c];  // (99zv) only for sampling: render targets bind t.view
 
     dkImageDescriptorInitialize(&D.imgDesc[i], &v, false, false);
     D.descDirty = true;
@@ -614,6 +652,7 @@ bool deviceInit(const InitInfo& info) {
     D.vsync = info.vsync;
     D.winW = std::max<uint32_t>(info.width, 16);
     D.winH = std::max<uint32_t>(info.height, 16);
+    D.heapMiB = info.heapMiB ? info.heapMiB : 1024;
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     dm.cbDebug = onDebug;
@@ -635,7 +674,7 @@ bool deviceInit(const InitInfo& info) {
         s.stage.slab = newMem(kStageSlab, kCpuGpu);
         if (!s.cmd || !s.uni.slab.b || !s.stage.slab.b) return fail("no command buffer memory");
     }
-    D.heap = newMem(uint64_t(kHeapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    D.heap = newMem(uint64_t(D.heapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (!D.heap.b) return fail("no image memory");
     D.heapFree[0] = D.heap.size;
     D.desc = newMem(kImgDescs * sizeof(DkImageDescriptor) + kSmpDescs * sizeof(DkSamplerDescriptor), kCpuGpu);
@@ -643,6 +682,7 @@ bool deviceInit(const InitInfo& info) {
     if (!D.desc.b || !g_qmem.b) return fail("no descriptor memory");
     D.imgDesc = reinterpret_cast<DkImageDescriptor*>(D.desc.cpu);
     D.smpDesc = reinterpret_cast<DkSamplerDescriptor*>(D.desc.cpu + kImgDescs * sizeof(DkImageDescriptor));
+    g_qfree.clear();  // (a second init in one process: the launcher makes its screen again on a dock change)
     for (uint32_t i = kQueries; i-- > 0;) g_qfree.push_back(i);
     snprintf(D.name, sizeof D.name, "NVIDIA Tegra X1 (deko3d)");
     D.cur = 0;

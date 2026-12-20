@@ -1,0 +1,21 @@
+# why (Switch): GSmodel's animation sets the rate of every AObj of every animated model each frame through HSD_ForeachAnim(..., HSD_AObjSetRate, AOBJ_ARG_AF, rate) (modelSyncAObjRate), one call through a function pointer per AObj (colo_fn's lookup, the call, the poll counter). For that function the walk now does its body itself, aobj->framerate = rate (the walk only passes AObjs that are not NULL): the same stores in the same order. Console profile 2026-12-20, Gateon Port field: the AObj walks were ~6 % of the game thread.
+diff --git a/src/game/maximum/GSAPI/baselib/aobj.cpp b/src/game/maximum/GSAPI/baselib/aobj.cpp
+index 6ad7cc9..7b0d338 100644
+--- a/src/game/maximum/GSAPI/baselib/aobj.cpp
++++ b/src/game/maximum/GSAPI/baselib/aobj.cpp
+@@ -149,6 +149,15 @@ inline static void callbackForeachFunc(HSD_AObj* aobj, void* obj, HSD_Type type,
+         (*(void (*)(HSD_AObj*)) func)(aobj);
+         return;
+     case AOBJ_ARG_AF:
++#ifdef COLO_SWITCH
++        /* (port, Switch) HSD_AObjSetRate, which GSmodel's animation calls this way for every AObj of every animated
++         * model each frame (modelSyncAObjRate): its body here (aobj is never NULL), without the call through a
++         * function pointer per AObj */
++        if (func == (void*)HSD_AObjSetRate) {
++            aobj->framerate = arg->f;
++            return;
++        }
++#endif
+         (*(void (*)(HSD_AObj*, f32)) func)(aobj, arg->f);
+         return;
+     case AOBJ_ARG_AV:

@@ -1,0 +1,82 @@
+# why: the game units' IR is made at -O0 (befix.py needs every memory access), where clang marks each function
+# noinline, so the -O2 lowering inlined nothing: every small HSD helper (JObj/TObj/MObj getters, matrix dirty checks)
+# stayed a call, in a game thread that is CPU-bound in Gateon Port. The attribute is now dropped before the lowering,
+# so clang inlines within a unit as it would at -O2 (console, XD Gateon Port 2026-12-20: game thread 16.24 -> 15.70 ms
+# a frame, no stubs, no faults seen). The functions the host replaces (link/weaken.txt: weakened game copies) keep
+# noinline, and link_switch.py refuses to link if the host replaces one more than the objects were made for. Every
+# function stays defined (llvm.used, linkonce_odr as weak_odr): the host, the retail function table and other units
+# still name them. Build setting COLO_GAME_INLINE=0: the build as before (switch/build-impl.sh makes the objects
+# again when the setting changes).
+diff --git a/tools/cc_unit.py b/tools/cc_unit.py
+--- a/tools/cc_unit.py
++++ b/tools/cc_unit.py
+@@ -53,11 +53,52 @@ def script(name, argv):
+         sys.argv = old
+ 
+ 
++# COLO_GAME_INLINE (Switch, a build switch, default on; =0 the build as before; switch/build-impl.sh rebuilds the objects when it changes): the game's
++# functions may be inlined into their callers within a unit. The IR is made at -O0, where clang marks every function
++# noinline, so the -O2 lowering below inlined nothing at all. The functions the host's own definitions replace
++# (build/link/weaken.txt, tools/link_switch.py: the game's copy is weakened, every call has to reach the host's) stay
++# noinline; link_switch.py refuses objects made without a name it weakens now.
++INLINE = SWITCH and os.environ.get('COLO_GAME_INLINE', '1') != '0'
++
++
++def inline_ir(path, out_path):
++    """the unit's IR with its functions inlinable, but for those the host replaces; and that list"""
++    link = os.path.join(out_path[:out_path.rindex('/obj/')], 'link', 'weaken.txt')
++    keep = set(open(link).read().split()) if os.path.exists(link) else set()
++    lines = open(path, errors='surrogateescape').read().split('\n')
++    # every function stays defined, as it did when nothing was inlined: a C++ inline function, a static one or a
++    # gnu89 inline one inlined everywhere in its unit would otherwise be dropped, and the host, the function table
++    # (retail addresses, tools/link.py) or another unit still names it (a stub would answer: GSvecSet, OSClearContext)
++    used = []
++    for i, l in enumerate(lines):
++        if l.startswith('attributes #') and ' noinline' in l:
++            lines[i] = l.replace(' noinline', '', 1)
++        elif l.startswith('define '):
++            m = re.match(r'define [^@]*(@(?:"[^"]*"|[-\w.$]+))\(', l)
++            if not m or ' available_externally ' in l: continue
++            used.append(m.group(1))
++            if l.startswith('define linkonce_odr '): l = lines[i] = 'define weak_odr ' + l[len('define linkonce_odr '):]
++            if m.group(1).strip('@"') in keep:
++                lines[i] = re.sub(r'( #\d+)? \{$', lambda x: ' noinline' + (x.group(1) or '') + ' {', l)
++        elif l.startswith('@llvm.used = appending global'):
++            used += re.findall(r'ptr (@(?:"[^"]*"|[-\w.$]+))', l)
++            lines[i] = ''
++    used = list(dict.fromkeys(used))
++    if used:
++        lines.append('@llvm.used = appending global [%d x ptr] [%s], section "llvm.metadata"'
++                     % (len(used), ', '.join('ptr ' + u for u in used)))
++    return '\n'.join(lines), sorted(keep)
++
++
+ mode = sys.argv[1]
+ if mode == 'obj':
+     inp, out = sys.argv[2], sys.argv[3]
+     b = out[:-2]
+-    key = unit_cache.digest('obj', unit_cache.tool_id('obj'), *LOWER, *ASSEMBLE, unit_cache.read(inp)) if unit_cache.DIR else None
++    if INLINE:
++        text, keep = inline_ir(inp, out)
++        with open(b + '.inl.ll', 'w', errors='surrogateescape') as f: f.write(text)
++        inp = b + '.inl.ll'
++    key = unit_cache.digest('obj', unit_cache.tool_id('obj'), *LOWER, *ASSEMBLE, *(['inline'] + keep if INLINE else []), unit_cache.read(inp)) if unit_cache.DIR else None
+     if key and unit_cache.fetch(key, [('.o', out)]):
+         unit_cache.count(True)
+         sys.exit(0)
+diff --git a/tools/link_switch.py b/tools/link_switch.py
+--- a/tools/link_switch.py
++++ b/tools/link_switch.py
+@@ -47,6 +47,12 @@ def link(g):
+     host_obj_defs = {n for n, ws in hwhere.items() if any('.a:' not in w and '.a[' not in w for w in ws)}
+     weakened = set(open(L + '/weaken.txt').read().split()) if os.path.exists(L + '/weaken.txt') else set()
+     dup = sorted(n for n in host_obj_defs if (n in gwhere or n in weakened and n in g['gd']) and n != 'main')
++    # (COLO_GAME_INLINE, default on, tools/cc_unit.py: the objects kept these noinline as weaken.txt named them when they were made)
++    if os.environ.get('COLO_GAME_INLINE', '1') != '0' and set(dup) - weakened:
++        write_if_changed(L + '/weaken.txt', ''.join(n + '\n' for n in dup))
++        raise SystemExit('the host now replaces game functions the game objects may have inlined: %s\nBuild again '
++                         '(switch/build-impl.sh rebuilds the objects when the inline mode changes; touch the .be.ll files to force it).'
++                         % ', '.join(sorted(set(dup) - weakened)))
+     write_if_changed(L + '/weaken.txt', ''.join(n + '\n' for n in dup))
+     weak_objs = sorted({o for n in dup for o in gwhere.get(n, ())})
+     def weaken(o):

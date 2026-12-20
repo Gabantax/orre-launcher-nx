@@ -1,0 +1,27 @@
+# why: SMS_GX_GPU_TIMES timed a texture copy together with its clear. On the console (2026-12-20, Colosseum battle) a
+# 948x720 copy took 0.82 ms with RGBA8 and with R8 targets (SMS_GX_COPY_R8) alike, four of them a frame: the time is
+# not in writing the copy. A copy that clears is now marked after its draw too, so the log gives the copy and the clear
+# apart ("clear after copy N", and the frame's clears beside the copies). Diagnostics only: nothing changes on screen,
+# and without SMS_GX_GPU_TIMES the call returns at once. Switch-only (__SWITCH__); gx_gputime.cpp in games/src.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3012,6 +3012,8 @@ void gputimeBatch(unsigned prog, uint32_t indices, bool blend, int stages, int t
+ void gputimeCopy(bool display);
+ // (99zr) what the next gputimeCopy is: its size in pixels, GX copy format (+16 intensity, +32 depth; -1 the display copy), its clear
+ void gputimeCopyInfo(int w, int h, int mode, bool clear);
++// (99zw) a texture copy with a clear is drawn, its clear comes next: the next gputimeCopy times the clear alone
++void gputimeCopyDrawn();
+ // the GPU beside the CPU on Tegra (gx_tegra.cpp): flushes during a frame
+ void tegraBatchDone();
+ #endif
+@@ -4263,6 +4265,9 @@ static void copyEfb(uint32_t ctrl) {
+         s_stats.efbCopies++;
+         writeBackCopy(dest, tex, ow, oh, tw, th, map, copyLayout(fmt, zcopy));
+     }
++#ifdef __SWITCH__
++    if (clear && !disp) gputimeCopyDrawn();  // (99zw) the copy's own time apart from its clear's
++#endif
+     if (clear) {
+         // The clear also takes the columns a scissor of the copied rectangle
+         // gives the draws it copies: the scissor is rounded out to whole EFB

@@ -24,6 +24,8 @@ struct Item {
     uint32_t kind = 0;  // 0 value, 1 sampler
     int n = 0;          // array length (0: single)
     uint32_t off = 0, comps = 1, count = 1;
+    uint32_t cols = 0;     // a matrix (mat3, mat4): its columns, each one vec4 in std140; 0: not a matrix
+    uint32_t stride = 16;  // bytes from one array element to the next (std140: 16, a matrix 16 per column)
 };
 
 struct Rewritten {
@@ -32,6 +34,7 @@ struct Rewritten {
     std::vector<std::string> blocks;
     uint32_t looseBytes = 0, slots = 0;
     int32_t clipOff = -1;
+    std::map<std::string, int> attribs;  // every vertex input and the location it got (glGetAttribLocation)
     std::string error;
 };
 

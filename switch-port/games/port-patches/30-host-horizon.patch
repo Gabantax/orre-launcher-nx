@@ -27,6 +27,7 @@ index ee2a55c..4169092 100644
      const u64 period = 5000000ull;   /* 160 frames at 32 kHz */
      s16 buf[BLOCK_FRAMES * 2];
 diff --git a/host/colo.h b/host/colo.h
+index a917035..349e52e 100644
 --- a/host/colo.h
 +++ b/host/colo.h
 @@ -16,11 +16,15 @@
@@ -87,7 +88,7 @@ diff --git a/host/colo.h b/host/colo.h
  #ifdef __cplusplus
  extern "C"
  #endif
-@@ -125,7 +145,7 @@ void colo_hang_write(const char* text);   /* host/crash.c: a note for the hang f
+@@ -128,7 +148,7 @@ void colo_hang_write(const char* text);   /* host/crash.c: a note for the hang f
  void colo_gsmem_summary(char* out, size_t n);   /* the game's heap in a line (sdk.c) */
  void colo_crash_message(const char* what) __attribute__((noreturn));   /* report and exit */
  void colo_crash_mark(u64 addr, u64 size); /* the range a report's memory map should point out */
@@ -96,7 +97,7 @@ diff --git a/host/colo.h b/host/colo.h
  void colo_crash_install(void);            /* the exception handler */
  #else
  void colo_crash_signal(int sig, siginfo_t* si, void* uc) __attribute__((noreturn));
-@@ -218,6 +238,11 @@ int colo_vsnprintf(char* buf, u32 n, const char* fmt, void* va);
+@@ -224,6 +244,11 @@ int colo_vsnprintf(char* buf, u32 n, const char* fmt, void* va);
  int colo_vsnprintf_sysv(char* buf, u32 n, const char* fmt, const void* sysv_va);
  #define COLO_GAME_VA __attribute__((sysv_abi))
  #define COLO_GAME_VA_FORMAT(buf, n, fmt) do { __builtin_sysv_va_list ap_; __builtin_sysv_va_start(ap_, fmt);     colo_vsnprintf_sysv((buf), (n), (fmt), ap_); __builtin_sysv_va_end(ap_); } while (0)
@@ -109,6 +110,7 @@ diff --git a/host/colo.h b/host/colo.h
  #define COLO_GAME_VA
  #define COLO_GAME_VA_FORMAT(buf, n, fmt) do { va_list ap_; va_start(ap_, fmt); vsnprintf((buf), (n), (fmt), ap_); va_end(ap_); } while (0)
 diff --git a/host/crash.c b/host/crash.c
+index ca22b07..28938cf 100644
 --- a/host/crash.c
 +++ b/host/crash.c
 @@ -12,6 +12,7 @@
@@ -119,7 +121,7 @@ diff --git a/host/crash.c b/host/crash.c
  #include <errno.h>
  #include <fcntl.h>
  #include <pthread.h>
-@@ -563,7 +564,7 @@ static void report(const char* reason, const char* fault, const Machine* mc)
+@@ -765,7 +766,7 @@ static void report(const char* reason, const char* fault, const Machine* mc)
  #ifdef _WIN32
      emit("(game code passes arguments in rcx, rdx, r8, r9 and xmm0-3, then on the stack; game memory is big-endian)\n");
  #else
@@ -128,12 +130,13 @@ diff --git a/host/crash.c b/host/crash.c
      emit("(game code passes arguments in x0-x7 and v0-v7; a game address x is at %#llx + x, and game memory is big-endian)\n", COLO_BASE);
  #else
      emit("(game code passes arguments in rdi, rsi, rdx, rcx, r8, r9 and xmm0-7; game memory is big-endian)\n");
-@@ -792,3 +793,4 @@ COLO_GAME_VA void __wrap_fn_800060F0(const char* file, s32 line, const char* fmt
+@@ -1028,3 +1029,4 @@ COLO_GAME_VA void __wrap_fn_800060F0(const char* file, s32 line, const char* fmt
      char m[1400]; snprintf(m, sizeof m, "The game stopped with an error (game panic): %s  [%s:%d]", b, file ? file : "?", line);
      colo_crash_message(m);
  }
 +#endif
 diff --git a/host/fn.c b/host/fn.c
+index 0ca21fc..fb5ff37 100644
 --- a/host/fn.c
 +++ b/host/fn.c
 @@ -20,12 +20,26 @@ static int lookup(u32 a)
@@ -165,6 +168,7 @@ diff --git a/host/fn.c b/host/fn.c
          const u32* c = (const u32*)(void*)colo_fntab[i].fn;
          if ((c[0] & 0xFFE0001Fu) != 0xD2800010u || (c[1] & 0xFFE0001Fu) != 0xF2A00010u ||
 diff --git a/host/gsthread.c b/host/gsthread.c
+index be7aa20..ca86dc2 100644
 --- a/host/gsthread.c
 +++ b/host/gsthread.c
 @@ -15,8 +15,8 @@
@@ -179,7 +183,7 @@ diff --git a/host/gsthread.c b/host/gsthread.c
  typedef ColoCtx CoCtx;
  #define swapcontext(from, to) colo_ctx_swap((from), (to))
 diff --git a/host/main.c b/host/main.c
-index 94284fd..1776b8f 100644
+index f543362..8891e4d 100644
 --- a/host/main.c
 +++ b/host/main.c
 @@ -16,6 +16,11 @@
@@ -195,8 +199,8 @@ index 94284fd..1776b8f 100644
  #include <sys/mman.h>
  #include <fcntl.h>
 @@ -263,6 +268,8 @@ static void map_memory(void)
-     VirtualAlloc(G(0xCC000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-     VirtualAlloc(G(0xE0000000), 0x00010000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+     if (!colo_win32_fixed_page(0xCC000000u)) colo_log("warning: no hardware registers' page at 0xCC000000\n");
+     if (!colo_win32_fixed_page(0xE0000000u)) colo_fatal("cannot map the locked cache at 0xE0000000: something else has its addresses");
  }
 +#elif defined(__SWITCH__)
 +/* colo_print_addr, colo_backtrace: horizon.c */
@@ -221,25 +225,25 @@ index 94284fd..1776b8f 100644
  #else
      struct sigaction sa = {0}; sa.sa_sigaction = on_signal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
      sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGFPE, &sa, NULL); sigaction(SIGABRT, &sa, NULL);
-@@ -374,7 +383,7 @@ int colo_host_main(int argc, char** argv)
-     if (want > base) map_more(memfd, base, want);
-     mmap(G(0xCC000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-     mmap(G(0xE0000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+@@ -377,7 +386,7 @@ int colo_host_main(int argc, char** argv)
+         colo_log("warning: no hardware registers' page at 0xCC000000\n");
+     if (mmap(G(0xE0000000), 0x00010000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != G(0xE0000000))
+         colo_fatal("cannot map the locked cache at 0xE0000000: something else has its addresses");
 -#if COLO_BASE
 +#if COLO_WINDOW
      /* On the console a pointer wraps at 4 GiB; here game code's arithmetic does not, so a file
       * offset plus a base in MEM1 (the i32 index a large unsigned value makes negative) or a
       * physical address plus 0x80000000 can land just outside the window. MEM1 is there too,
-@@ -395,7 +404,7 @@ int colo_host_main(int argc, char** argv)
-     low_memory();
-     window_icon();
-     extern void colo_apply_fixups(void); colo_apply_fixups();
+@@ -401,7 +410,7 @@ int colo_host_main(int argc, char** argv)
+ #if !COLO_XD
+     extern void colo_summary_size_layout(void); colo_summary_size_layout();   /* (host/pokemonsize.c) */
+ #endif
 -#if COLO_BASE
 +#if COLO_WINDOW
      extern void colo_fntab_resolve(void); colo_fntab_resolve();
  #endif
      colo_os_start(game_entry);
-@@ -404,6 +413,17 @@ int colo_host_main(int argc, char** argv)
+@@ -410,6 +419,17 @@ int colo_host_main(int argc, char** argv)
  
  int main(int argc, char** argv)
  {
@@ -257,7 +261,7 @@ index 94284fd..1776b8f 100644
  #ifdef __APPLE__
      colo_macos_load_game();   /* the game's code and data (macos.c): before anything calls them */
      setvbuf(stderr, NULL, _IONBF, 0);
-@@ -451,6 +471,11 @@ __attribute__((section(".rdata$colo_fixups_a"), aligned(4))) const u32 colo_fixu
+@@ -457,6 +477,11 @@ __attribute__((section(".rdata$colo_fixups_a"), aligned(4))) const u32 colo_fixu
  __attribute__((section(".rdata$colo_fixups_z"), aligned(4))) const u32 colo_fixups_z[1] = {0};
  #define __start_colo_fixups colo_section_bound(colo_fixups_a + 1)   /* (as the constructors' table: GCC may drop the walk) */
  #define __stop_colo_fixups colo_section_bound(colo_fixups_z)
@@ -269,7 +273,7 @@ index 94284fd..1776b8f 100644
  #else
  extern u32 __start_colo_fixups[] __attribute__((weak));
  extern u32 __stop_colo_fixups[] __attribute__((weak));
-@@ -458,7 +483,7 @@ extern u32 __stop_colo_fixups[] __attribute__((weak));
+@@ -464,7 +489,7 @@ extern u32 __stop_colo_fixups[] __attribute__((weak));
  void colo_apply_fixups(void)
  {
      int n = 0;
@@ -278,7 +282,7 @@ index 94284fd..1776b8f 100644
      /* a pointer is 8 bytes here and the slots are words: the table holds slot and address */
      typedef struct { u32* slot; const void* target; } Fixup;
      for (const Fixup* p = (const Fixup*)__start_colo_fixups; p < (const Fixup*)__stop_colo_fixups; p++) {
-@@ -474,7 +499,7 @@ void colo_apply_fixups(void)
+@@ -480,7 +505,7 @@ void colo_apply_fixups(void)
  #endif
      colo_log("fixups: %d\n", n);
  }
@@ -288,7 +292,7 @@ index 94284fd..1776b8f 100644
  void colo_ga_outside(const void* p)
  {
 diff --git a/host/os.c b/host/os.c
-index b90884e..243e15a 100644
+index a58706e..dfd3d6d 100644
 --- a/host/os.c
 +++ b/host/os.c
 @@ -25,6 +25,30 @@
@@ -322,7 +326,7 @@ index b90884e..243e15a 100644
  #else
  #include <sys/mman.h>
  #ifdef __APPLE__   /* colo_mmap_noreplace (macos.c) */
-@@ -151,6 +175,9 @@ gptr colo_low_alloc(u32 size)
+@@ -169,6 +193,9 @@ gptr colo_low_alloc(u32 size)
  #ifdef __APPLE__
      /* the region is reserved (colo_macos_load_game); what is not handed out stays a guard */
      int ok = mprotect(G(a), size, PROT_READ | PROT_WRITE) == 0;
@@ -332,16 +336,16 @@ index b90884e..243e15a 100644
  #else
      int ok = low_reserved ? mprotect(G(a), size, PROT_READ | PROT_WRITE) == 0
                            : mmap(G(a), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == G(a);
-@@ -704,7 +731,7 @@ void OSExitThread(u32 val)
-     reschedule();
-     if (me->detached) me->state = 0;
+@@ -748,7 +775,7 @@ void OSExitThread(u32 val)
+     if (me->detached && me->state == TS_MORIBUND) me->state = 0;   /* (not the slot's next thread's) */
+     spare_locked(stack);
      pthread_mutex_unlock(&L);
 -#ifdef _WIN32
 +#if defined(_WIN32) || defined(__SWITCH__)
      colo_thread_exit();
  #else
  #ifdef __APPLE__
-@@ -876,6 +903,9 @@ int colo_clock_tenths(void)
+@@ -920,6 +947,9 @@ int colo_clock_tenths(void)
  static void* retrace_thread(void* p)
  {
      (void)p;
@@ -351,7 +355,7 @@ index b90884e..243e15a 100644
      struct timespec next; clock_gettime(CLOCK_MONOTONIC, &next);
      double speed = getenv("COLO_SPEED") ? atof(getenv("COLO_SPEED")) : 1.0;   /* testing: run the console's clock faster */
      if (speed <= 0) speed = 1.0;
-@@ -886,7 +916,10 @@ static void* retrace_thread(void* p)
+@@ -930,7 +960,10 @@ static void* retrace_thread(void* p)
          int tenths = colo_clock_tenths();
          long p = period * 10 / tenths;
          next.tv_nsec += p; while (next.tv_nsec >= 1000000000) { next.tv_nsec -= 1000000000; next.tv_sec++; }
@@ -363,7 +367,7 @@ index b90884e..243e15a 100644
          colo_sleep_until(&next);
  #else
          clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
-@@ -1153,8 +1186,9 @@ void colo_os_start(void (*entry)(void))
+@@ -1345,8 +1378,9 @@ void colo_os_start(void (*entry)(void))
          const int stuck = e ? atoi(e) : 10;
          if (stuck > 0) { pthread_t st; pthread_create(&st, NULL, stuck_thread, (void*)(intptr_t)stuck); }
      }
@@ -376,7 +380,7 @@ index b90884e..243e15a 100644
      colo_run_on_stack(t->stack, t->stack_size, boot_main, t);
  #else
 diff --git a/host/sdk.c b/host/sdk.c
-index 9108c0b..ed3e252 100644
+index 3494360..513f0e1 100644
 --- a/host/sdk.c
 +++ b/host/sdk.c
 @@ -103,7 +103,11 @@ int colo_vsnprintf(char* buf, u32 n, const char* fmt, void* va);
@@ -404,6 +408,7 @@ index 9108c0b..ed3e252 100644
      colo_crash_message(m);
  }
 diff --git a/host/xd/gsthread.c b/host/xd/gsthread.c
+index 4afd4ac..645abfb 100644
 --- a/host/xd/gsthread.c
 +++ b/host/xd/gsthread.c
 @@ -8,7 +8,7 @@

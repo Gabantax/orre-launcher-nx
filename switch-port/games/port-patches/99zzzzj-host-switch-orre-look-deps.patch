@@ -1,0 +1,16 @@
+# why: link.py rebuilds the in-game screens when the Orre look's headers (games/src/host/orre*.h, orrelook.h, orrepanel.h) change: they are included, and link.py only knows the headers it is told of
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -137,6 +137,11 @@
+ # (the panels' text goes through the menu language: rebuilt when it changes)
+ if SWITCH: INCLUDES.update({f: [P + '/host/panelkit.h', P + '/host/i18n.h'] for f in ('arrival.c', 'settingsmenu.c', 'quitmenu.c')})
+ if SWITCH: INCLUDES['main.c'] = INCLUDES['settings.c'] = [P + '/host/ingame.h']   # (the kept in-game settings)
++# (the in-game screens' Orre Launcher look, games/src/host/orre*.h: rebuilt when it changes)
++if SWITCH:
++    for _f, _own in (('settingsmenu.c', 'orresettings.h'), ('quitmenu.c', 'orrequit.h'), ('saveslots.c', 'orresaves.h'), ('exppanel.c', ''),
++                     ('gamecorner.c', ''), ('orrepanel.c', ''), ('arrival.c', '')):
++        INCLUDES[_f] = INCLUDES.get(_f, []) + [P + '/host/' + h for h in ('orrepanel.h', 'orrelook.h', 'i18n.h', 'panelkit.h', _own) if h]
+ INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ def cc(src):
+     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

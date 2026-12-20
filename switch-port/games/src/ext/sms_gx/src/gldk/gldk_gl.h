@@ -19,6 +19,10 @@ Texture* colorOf(GLuint fbo);
 Texture* depthOf(GLuint fbo);
 void imageBarrier();                         // before something reads what a copy or draw wrote
 extern bool g_imagesDirty, g_zcullDirty;
+bool leanBarriers();                         // (99zo) SMS_GX_DK_LEAN_BARRIERS, default on: no L2 flush between GPU units
+extern DkGpuAddr g_lastColor, g_lastDepth;   // (99zo) the images the last barrier'd bind of render targets had
+bool compressTargets();
+bool leanClears();                           // (99zs) SMS_GX_DK_LEAN_CLEARS, default on: no full barrier after a clear                      // (99zp) SMS_GX_DK_COMPRESS=1: render targets with the GPU's compression
 
 // draws (gldk_draw.cpp)
 bool bindTargets();

@@ -1,11 +1,12 @@
 diff --git a/tools/link.py b/tools/link.py
+index d7dca2f..3a5a7d7 100644
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -115,6 +115,7 @@ INCLUDES = {'gx_glue.cpp': [P + '/host/shader_keys.inc', P + '/host/xd/shader_ke
-             'randomizer.c': [P + '/host/trainer_sets.h'],   # (Difficulty's Showdown sets: tools/sets/make_trainer_sets.js)
-             # the custom soundtrack's decoder, whose struct both share
-             'music.c': [P + '/host/musicdecode.h'], 'musicdecode.c': [P + '/host/musicdecode.h']}
+@@ -126,6 +126,7 @@ INCLUDES['gamecorner.c'] = glob.glob(P + '/host/gamecorner*.h') + [P + '/host/'
+     ('gamecorner_tms.inc', 'tm_items.inc', 'tmbag.h', 'gametex.h', 'panelkit.h')]
+ INCLUDES['gen4.c'] += [P + '/host/tm_items.inc', P + '/host/tmbag.h']
+ INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
 +if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
+ INCLUDES['gametex.c'] = [P + '/host/gametex.h']
  def cc(src):
      o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'
-     deps = HEADERS + INCLUDES.get(os.path.basename(src), [])

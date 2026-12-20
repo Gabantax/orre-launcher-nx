@@ -1,0 +1,17 @@
+# why: upstream's stuck check (29e01b4) writes a hang file (crashes/crash-<time>-hang.txt) when the game hasn't read its controllers
+# for 2-10 s. On the Switch the game waits that long, at a first start minutes, behind the shader and packs loading screens, and
+# it stops reading them while out of focus (HOME menu) or asleep: every XD start left a false "the game stopped answering" file
+# (2026-12-20). Those looks don't count and the timer starts again after them (horizon.c colo_switch_stuck_paused, stuckpause.h).
+--- a/host/os.c
++++ b/host/os.c
+@@ -1381,6 +1381,10 @@
+         struct timespec w = {0, 250000000}; nanosleep(&w, NULL);
+         const double now = stuck_now();
+         const u32 r = colo_pad_reads();
++#ifdef __SWITCH__
++        /* behind a loading screen, out of focus, across a sleep: no look counts, and the timer starts again after it */
++        { extern int colo_switch_stuck_paused(double now, int shaders); if (colo_switch_stuck_paused(now, wait_quiet)) { changed = now; continue; } }
++#endif
+         const double blocked = colo_log_blocked();
+         const int tee = blocked > 1 ? 2 : 1;   /* (with the log's output waiting, the lines go to the hang file alone) */
+         if (r != last) {

@@ -23,6 +23,9 @@ bool* capFlag(GLenum cap) {
         case GL_COLOR_LOGIC_OP: return &S.logicOp;
         case GL_DEPTH_CLAMP: return &S.depthClamp;
         case GL_STENCIL_TEST: return &S.stencil;
+        case GL_POLYGON_OFFSET_FILL: return &S.polyFill;
+        case GL_POLYGON_OFFSET_LINE: return &S.polyLine;
+        case GL_POLYGON_OFFSET_POINT: return &S.polyPoint;
         default: return nullptr;
     }
 }
@@ -30,7 +33,7 @@ bool* capFlag(GLenum cap) {
 void setCap(GLenum cap, bool on) {
     if (bool* f = capFlag(cap)) {
         *f = on;
-        if (on && (cap == GL_COLOR_LOGIC_OP || cap == GL_STENCIL_TEST)) note("glEnable(" + std::to_string(cap) + ") left out");
+        if (on && cap == GL_COLOR_LOGIC_OP) note("glEnable(" + std::to_string(cap) + ") left out");
     } else if (cap >= GL_CLIP_DISTANCE0 && cap < GL_CLIP_DISTANCE0 + 8) {
         const uint32_t bit = 1u << (cap - GL_CLIP_DISTANCE0);
         S.clip = on ? S.clip | bit : S.clip & ~bit;
@@ -65,6 +68,21 @@ void x_glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
     S.clearColor[0] = r; S.clearColor[1] = g; S.clearColor[2] = b; S.clearColor[3] = a;
 }
 void x_glClearDepth(GLdouble d) { S.clearDepth = d; }
+void x_glClearDepthf(GLfloat d) { S.clearDepth = d; }
+void x_glClearStencil(GLint v) { S.clearStencil = v; }
+void x_glStencilFunc(GLenum f, GLint ref, GLuint mask) {
+    S.stencilFunc = f; S.stencilRef = ref; S.stencilValueMask = mask;
+}
+void x_glStencilOp(GLenum fail, GLenum zfail, GLenum zpass) {
+    S.stencilFail = fail; S.stencilZFail = zfail; S.stencilZPass = zpass;
+}
+void x_glStencilMask(GLuint m) { S.stencilWriteMask = m; }
+void x_glPolygonOffset(GLfloat factor, GLfloat units) { S.polyFactor = factor; S.polyUnits = units; }
+GLboolean x_glIsEnabled(GLenum cap) {
+    if (bool* f = capFlag(cap)) return *f ? GL_TRUE : GL_FALSE;
+    if (cap >= GL_CLIP_DISTANCE0 && cap < GL_CLIP_DISTANCE0 + 8) return (S.clip >> (cap - GL_CLIP_DISTANCE0)) & 1 ? GL_TRUE : GL_FALSE;
+    return GL_FALSE;
+}
 void x_glDepthRange(GLdouble n, GLdouble f) { S.depthRange[0] = float(n); S.depthRange[1] = float(f); }
 void x_glLineWidth(GLfloat w) { S.lineWidth = w; }
 void x_glPointSize(GLfloat s) { S.pointSize = s; }
@@ -170,7 +188,76 @@ void x_glGetIntegerv(GLenum pname, GLint* v) {
         case GL_BLEND_EQUATION_ALPHA: *v = GLint(S.beqA); break;
         case GL_CULL_FACE_MODE: *v = GLint(S.cullFace); break;
         case GL_FRONT_FACE: *v = GLint(S.frontFace); break;
+        case GL_STENCIL_FUNC: *v = GLint(S.stencilFunc); break;
+        case GL_STENCIL_REF: *v = S.stencilRef; break;
+        case GL_STENCIL_VALUE_MASK: *v = GLint(S.stencilValueMask); break;
+        case GL_STENCIL_WRITEMASK: *v = GLint(S.stencilWriteMask); break;
+        case GL_STENCIL_FAIL: *v = GLint(S.stencilFail); break;
+        case GL_STENCIL_PASS_DEPTH_FAIL: *v = GLint(S.stencilZFail); break;
+        case GL_STENCIL_PASS_DEPTH_PASS: *v = GLint(S.stencilZPass); break;
+        case GL_STENCIL_CLEAR_VALUE: *v = S.clearStencil; break;
+        case 0x0D57: *v = 8; break;   // GL_STENCIL_BITS (compatibility profile: not in glcorearb.h)
+        case 0x0D56: *v = 24; break;  // GL_DEPTH_BITS
         default: *v = 0; break;
+    }
+}
+
+void x_glGetFloatv(GLenum pname, GLfloat* v) {
+    switch (pname) {
+        case GL_COLOR_CLEAR_VALUE: memcpy(v, S.clearColor, sizeof S.clearColor); return;
+        case GL_BLEND_COLOR: memcpy(v, S.blendColor, sizeof S.blendColor); return;
+        case GL_DEPTH_CLEAR_VALUE: *v = float(S.clearDepth); return;
+        case GL_DEPTH_RANGE: v[0] = S.depthRange[0]; v[1] = S.depthRange[1]; return;
+        case GL_LINE_WIDTH: *v = S.lineWidth; return;
+        case GL_POINT_SIZE: *v = S.pointSize; return;
+        case GL_POLYGON_OFFSET_FACTOR: *v = S.polyFactor; return;
+        case GL_POLYGON_OFFSET_UNITS: *v = S.polyUnits; return;
+        case GL_VIEWPORT: case GL_SCISSOR_BOX: case GL_COLOR_WRITEMASK: {
+            GLint i[4];
+            x_glGetIntegerv(pname, i);
+            for (int k = 0; k < 4; k++) v[k] = float(i[k]);
+            return;
+        }
+        default: {
+            GLint i = 0;
+            x_glGetIntegerv(pname, &i);
+            *v = float(i);
+        }
+    }
+}
+void x_glGetBooleanv(GLenum pname, GLboolean* v) {
+    GLint i[4] = {};
+    x_glGetIntegerv(pname, i);
+    const int n = pname == GL_COLOR_WRITEMASK ? 4 : 1;  // (the only multi-valued one asked as booleans)
+    for (int k = 0; k < n; k++) v[k] = i[k] ? GL_TRUE : GL_FALSE;
+}
+void x_glGetVertexAttribiv(GLuint index, GLenum pname, GLint* v) {
+    *v = 0;
+    Vao* vao = g_vaos.peek(S.vao);
+    if (index >= kAttribs) return;
+    if (pname == GL_CURRENT_VERTEX_ATTRIB) {
+        if (S.attrConstInt[index]) {
+            memcpy(v, S.attrConst[index], 16);
+        } else {
+            for (int k = 0; k < 4; k++) {
+                float f;
+                memcpy(&f, &S.attrConst[index][k], 4);
+                v[k] = GLint(f);
+            }
+        }
+        return;
+    }
+    if (!vao) return;
+    const Attr& a = vao->a[index];
+    switch (pname) {
+        case GL_VERTEX_ATTRIB_ARRAY_ENABLED: *v = a.on ? 1 : 0; break;
+        case GL_VERTEX_ATTRIB_ARRAY_SIZE: *v = GLint(a.size); break;
+        case GL_VERTEX_ATTRIB_ARRAY_STRIDE: *v = GLint(a.stride); break;
+        case GL_VERTEX_ATTRIB_ARRAY_TYPE: *v = GLint(a.type); break;
+        case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED: *v = a.norm ? 1 : 0; break;
+        case GL_VERTEX_ATTRIB_ARRAY_INTEGER: *v = a.integer ? 1 : 0; break;
+        case GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING: *v = GLint(a.buf); break;
+        default: break;
     }
 }
 
@@ -207,6 +294,19 @@ DkBlendOp opOf(GLenum e) {
     }
 }
 
+DkStencilOp stencilOpOf(GLenum o) {
+    switch (o) {
+        case GL_ZERO: return DkStencilOp_Zero;
+        case GL_REPLACE: return DkStencilOp_Replace;
+        case GL_INCR: return DkStencilOp_Incr;
+        case GL_DECR: return DkStencilOp_Decr;
+        case GL_INVERT: return DkStencilOp_Invert;
+        case GL_INCR_WRAP: return DkStencilOp_IncrWrap;
+        case GL_DECR_WRAP: return DkStencilOp_DecrWrap;
+        default: return DkStencilOp_Keep;
+    }
+}
+
 bool attribFormat(const Attr& a, DkVtxAttribSize& size, DkVtxAttribType& type, uint32_t& bytes) {
     static const DkVtxAttribSize k32[4] = {DkVtxAttribSize_1x32, DkVtxAttribSize_2x32, DkVtxAttribSize_3x32, DkVtxAttribSize_4x32};
     static const DkVtxAttribSize k16[4] = {DkVtxAttribSize_1x16, DkVtxAttribSize_2x16, DkVtxAttribSize_3x16, DkVtxAttribSize_4x16};
@@ -238,7 +338,16 @@ bool bindTargets() {
     imageBarrier();
     if (!g_rtDirty) return true;
     // what was drawn before is read by later draws or copies
-    barrier(DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    // why (99zo, SMS_GX_DK_LEAN_BARRIERS=0 off): g_rtDirty is also set at every segment's start (every 256 draws) and the
+    // barrier came with an L2 flush and invalidate each time. The GPU's own units (ROP, texture, copy and 2D engines) all go
+    // through the L2, so a target read after it was drawn needs the fragment barrier and the texture cache dropped only;
+    // what the CPU wrote is made visible by deko3d itself after every queue flush (Queue::postSubmitFlush). A segment
+    // that goes on drawing into the same images needs no barrier at all.
+    const DkGpuAddr ca = c ? dkImageGetGpuAddr(&c->img) : 0, za = z ? dkImageGetGpuAddr(&z->img) : 0;
+    if (!leanBarriers() || ca != g_lastColor || za != g_lastDepth)
+        barrier(DkBarrier_Fragments, DkInvalidateFlags_Image | (leanBarriers() ? 0 : DkInvalidateFlags_L2Cache));
+    g_lastColor = ca;
+    g_lastDepth = za;
     const DkImageView* colors[1] = {c ? &c->view : nullptr};
     dkCmdBufBindRenderTargets(cmd(), colors, c ? 1 : 0, z ? &z->view : nullptr);
     g_rtDirty = false;
@@ -379,13 +488,26 @@ bool drawPrepare() {
                                                     : DkFace_Back;
     rs.frontFace = S.frontFace == GL_CW ? DkFrontFace_CW : DkFrontFace_CCW;
     rs.depthClampEnable = S.depthClamp;
+    // (polygon offset and stencil: recorded only while on, so a draw without them records what it did before they existed)
+    const uint32_t bias = (S.polyFill ? DkPolygonFlag_Fill : 0u) | (S.polyLine ? DkPolygonFlag_Line : 0u) | (S.polyPoint ? DkPolygonFlag_Point : 0u);
+    rs.depthBiasEnableMask = bias;
     dkCmdBufBindRasterizerState(cmd(), &rs);
+    if (bias) dkCmdBufSetDepthBias(cmd(), S.polyUnits, 0.0f, S.polyFactor);  // (deko3d doubles the units as Mesa's nvc0 does)
     DkDepthStencilState ds;
     dkDepthStencilStateDefaults(&ds);
     ds.depthTestEnable = S.depthTest;
     ds.depthWriteEnable = S.depthTest && S.depthMask;
     ds.depthCompareOp = DkCompareOp(S.depthFunc - GL_NEVER + DkCompareOp_Never);
+    if (S.stencil) {
+        ds.stencilTestEnable = 1;
+        ds.stencilFrontFailOp = ds.stencilBackFailOp = stencilOpOf(S.stencilFail);
+        ds.stencilFrontDepthFailOp = ds.stencilBackDepthFailOp = stencilOpOf(S.stencilZFail);
+        ds.stencilFrontPassOp = ds.stencilBackPassOp = stencilOpOf(S.stencilZPass);
+        ds.stencilFrontCompareOp = ds.stencilBackCompareOp = DkCompareOp(S.stencilFunc - GL_NEVER + DkCompareOp_Never);
+    }
     dkCmdBufBindDepthStencilState(cmd(), &ds);
+    if (S.stencil)
+        dkCmdBufSetStencil(cmd(), DkFace_FrontAndBack, uint8_t(S.stencilWriteMask), uint8_t(std::clamp(S.stencilRef, 0, 255)), uint8_t(S.stencilValueMask));
     DkColorState cs;
     dkColorStateDefaults(&cs);
     dkColorStateSetBlendEnable(&cs, 0, S.blend);
@@ -453,9 +575,16 @@ void doClear(GLbitfield mask) {
     Texture* z = depthOf(S.drawFbo);
     if ((mask & GL_COLOR_BUFFER_BIT) && S.colorMask && c)
         dkCmdBufClearColorFloat(cmd(), 0, S.colorMask, S.clearColor[0], S.clearColor[1], S.clearColor[2], S.clearColor[3]);
-    if ((mask & GL_DEPTH_BUFFER_BIT) && S.depthMask && z) dkCmdBufClearDepthStencil(cmd(), true, float(S.clearDepth), 0, 0);
-    if (mask & GL_STENCIL_BUFFER_BIT) note("stencil clear left out");
-    g_imagesDirty = true;
+    // (every depth image is Z24S8: the stencil bit clears its stencil, under glStencilMask)
+    const bool clearZ = (mask & GL_DEPTH_BUFFER_BIT) && S.depthMask;
+    const uint8_t clearS = (mask & GL_STENCIL_BUFFER_BIT) ? uint8_t(S.stencilWriteMask) : 0;
+    if ((clearZ || clearS) && z) dkCmdBufClearDepthStencil(cmd(), clearZ, float(S.clearDepth), clearS, uint8_t(S.clearStencil));
+    // why (99zs, SMS_GX_DK_LEAN_CLEARS=0 off): this made the next draw wait for the whole GPU (a full barrier), at every EFB
+    // copy's clear (4-7 a frame in a battle, 2026-12-20 log). A clear writes the bound targets through the ROP, in order with
+    // the draws into them; a texture read of a cleared image comes only after a bind of other targets, whose barrier
+    // (bindTargets: fragments, texture cache) orders it. Needs the lean barriers' rule of a barrier at each change of targets,
+    // which the old rule (a barrier at every bind) also gives.
+    if (!leanClears()) g_imagesDirty = true;
 }
 
 void doBlit(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter) {
@@ -568,6 +697,8 @@ void x_glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenu
 
 #define P(n) {#n, reinterpret_cast<void*>(&x_##n)}
 const ProcEntry kDrawProcs[] = {
+    P(glClearDepthf), P(glClearStencil), P(glStencilFunc), P(glStencilOp), P(glStencilMask), P(glPolygonOffset), P(glIsEnabled),
+    P(glGetFloatv), P(glGetBooleanv), P(glGetVertexAttribiv),
     P(glGetError), P(glGetString), P(glGetStringi), P(glGetIntegerv), P(glGetIntegeri_v), P(glGetInteger64i_v), P(glEnable), P(glDisable), P(glViewport), P(glScissor),
     P(glBlendFuncSeparate), P(glBlendEquationSeparate), P(glBlendColor), P(glLogicOp), P(glDepthFunc), P(glDepthMask),
     P(glColorMask), P(glCullFace), P(glFrontFace), P(glClearColor), P(glClearDepth), P(glClear), P(glDepthRange),
@@ -603,7 +734,7 @@ bool init(const InitInfo& info) {
     glInit();
     shaderCacheOpen(info.cacheDir);
     g_active = true;
-    logmsg("gldk: deko3d, %u MiB for images, window %ux%u%s", 384u, D.winW, D.winH, D.headless ? " (headless)" : "");
+    logmsg("gldk: deko3d, %u MiB for images, window %ux%u%s", D.heapMiB, D.winW, D.winH, D.headless ? " (headless)" : "");
     return true;
 }
 

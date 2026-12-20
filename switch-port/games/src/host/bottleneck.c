@@ -169,6 +169,12 @@ static void judge(BnFrame* f, double t)
             hitch_t = t; skipped = 0;
         } else skipped++;
     }
+    {   /* a load's line (bottleneck_line.h bn_span_step); colo_fsys_cuts: XD's decompression slices cut off
+         * (host/horizon.c colo_fsys_slice_over), 0 in Colosseum */
+        extern volatile unsigned colo_fsys_cuts;
+        static BnSpan span;
+        if (bn_span_step(&span, f, t, colo_fsys_cuts, line, sizeof line)) colo_log("%s\n", line);
+    }
     add_frame(&sum, f);
     with[0] += f->game >= 0; with[1] += f->gx >= 0; with[2] += f->gl >= 0; with[3] += f->gpu >= 0;
     if (f->frame > max) max = f->frame;

@@ -1,0 +1,69 @@
+# why: the Switch had no COLO_SETTINGS_SAVE, so a change on the game's Settings screen was lost at exit. Each change is kept in the game's ingame.txt (host/ingame.h) and applied at each start over launcher.env, under settings.txt. link.py: main.c and settings.c rebuild when ingame.h changes.
+diff --git a/host/main.c b/host/main.c
+index 6a6a501..dfc9314 100644
+--- a/host/main.c
++++ b/host/main.c
+@@ -447,12 +447,15 @@ int colo_host_main(int argc, char** argv)
+  * run.sh and the launcher set on a PC: SMS_GX_SCALE, COLO_FPS, SMS_TEXTURE_PACKS ...); what it does
+  * not set gets the defaults below, chosen for the console: 60 fps (movies at their own 30), 2x internal
+  * resolution docked (1080p output), 1x handheld (720p), OpenGL (Mesa), HD texture packs from the SD card. */
++#include "ingame.h"
+ static void switch_settings(void)
+ {
+     /* the launcher's choices first (launcher.c writes them at Play, as the launcher sets them on a PC), then
+      * settings.txt: a line there wins */
+     static const char* const files[] = {COLO_SWITCH_DIR "/launcher.env", COLO_SWITCH_DIR "/settings.txt"};
+     for (int i = 0; i < 2; i++) {
++        /* what the player changed on the game's Settings screen: over the launcher's choices, under settings.txt */
++        if (i == 1) ig_apply(COLO_SWITCH_DIR);
+         FILE* f = fopen(files[i], "r");
+         if (!f) continue;
+         /* a Story party's COLO_ONLINE_MEMBERS is one line of up to 2600 characters (launcher team/teambuild.h TbChosen): a shorter
+diff --git a/host/settings.c b/host/settings.c
+index 59eb6e4..3d59c01 100644
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -21,6 +21,10 @@
+  * them, so the next game starts with them (src/game-settings.js). */
+ #include "colo.h"
+ #include "settings.h"
++#ifdef __SWITCH__
++#include "horizon.h"
++#include "ingame.h"
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -345,6 +349,9 @@ static int nkept;
+ 
+ int colo_settings_kept(void)
+ {
++#ifdef __SWITCH__
++    return 1;
++#endif
+     const char* path = getenv("COLO_SETTINGS_SAVE");
+     return path && *path;
+ }
+@@ -362,6 +369,10 @@ static void json_string(FILE* f, const char* s)
+ 
+ static void keep(const char* id, const char* value)
+ {
++#ifdef __SWITCH__
++    if (!ig_keep(COLO_SWITCH_DIR, id, value)) colo_log("settings: could not write " COLO_SWITCH_DIR "/ingame.txt\n");
++    return;
++#endif
+     if (!colo_settings_kept()) return;
+     int i = 0;
+     while (i < nkept && strcmp(kept[i].id, id)) i++;
+diff --git a/tools/link.py b/tools/link.py
+index 00361d6..d807282 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -136,6 +136,7 @@ INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
+ if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
+ # (the panels' text goes through the menu language: rebuilt when it changes)
+ if SWITCH: INCLUDES.update({f: [P + '/host/panelkit.h', P + '/host/i18n.h'] for f in ('arrival.c', 'settingsmenu.c', 'quitmenu.c')})
++if SWITCH: INCLUDES['main.c'] = INCLUDES['settings.c'] = [P + '/host/ingame.h']   # (the kept in-game settings)
+ INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ def cc(src):
+     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

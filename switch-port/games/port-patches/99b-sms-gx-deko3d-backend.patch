@@ -1,7 +1,8 @@
 diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+index c4e25fe..319f086 100644
 --- a/ext/sms_gx/CMakeLists.txt
 +++ b/ext/sms_gx/CMakeLists.txt
-@@ -91,6 +91,15 @@
+@@ -91,6 +91,15 @@ if(NINTENDO_SWITCH)
      target_sources(sms_gx PRIVATE src/gx_gputime.cpp)
      # the GPU beside the CPU: flushes during a frame
      target_sources(sms_gx PRIVATE src/gx_tegra.cpp)
@@ -18,9 +19,10 @@ diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
  # The SDK functions here that compute in floats round every operation as the
  # DOL's objects do, which MWCC built without contraction: no host compiler may
 diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+index f62343d..0d72b87 100644
 --- a/ext/sms_gx/src/gx_platform.cpp
 +++ b/ext/sms_gx/src/gx_platform.cpp
-@@ -67,7 +67,11 @@
+@@ -68,7 +68,11 @@
  #include <SDL_metal.h>
  #endif
  #ifdef SMS_GX_HAVE_VULKAN
@@ -32,7 +34,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
  #ifdef SMS_GX_HAVE_SDL2
  #include <SDL_vulkan.h>
  #endif
-@@ -190,7 +194,8 @@
+@@ -196,7 +200,8 @@ bool wantVulkan() {
      if (s_wantVulkan < 0) {
          const char* e = getenv("SMS_GX_BACKEND");
          // (when Metal could not start: Vulkan is next)
@@ -42,7 +44,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
      }
  #ifdef SMS_GX_HAVE_VULKAN
      return s_wantVulkan == 1;
-@@ -712,7 +717,11 @@
+@@ -746,7 +751,11 @@ void windowDrawableSize(int* w, int* h) {
  #endif
  #ifdef SMS_GX_HAVE_VULKAN
      if (s_vulkan) {
@@ -54,7 +56,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
          return;
      }
  #endif
-@@ -721,6 +730,11 @@
+@@ -939,6 +948,11 @@ bool x11Ready(bool vulkan) {
  }
  #endif
  
@@ -66,7 +68,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
  // `vulkan` and `metal`: which backend (neither: OpenGL).
  bool openWindow(float scale, bool vulkan, bool metal = false) {
      const bool native = vulkan || metal;  // not a GL context
-@@ -819,7 +833,7 @@
+@@ -1070,7 +1084,7 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
      const bool textInput = SDL_IsTextInputActive();
      if (textInput) SDL_StopTextInput();
      s_window = SDL_CreateWindow(s_title.c_str(), layout.x, layout.y, layout.w, layout.h,
@@ -75,7 +77,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
                                  SDL_WINDOW_HIDDEN);
      if (s_window && textInput) SDL_StartTextInput();
      if (!s_window) {
-@@ -985,8 +999,8 @@
+@@ -1257,8 +1271,8 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
                 (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP ? "exclusive" : "desktop",
                 display, s_videoDriver, scale, deviceWord);
      else
@@ -86,7 +88,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
      s_windowFailure = WF_NONE;
      if (!native) showVulkanNotice();
      s_mouseCamera = !getenv("SMS_MOUSE_CAMERA") || !*getenv("SMS_MOUSE_CAMERA") || envTrue("SMS_MOUSE_CAMERA");
-@@ -1056,6 +1070,7 @@
+@@ -1328,6 +1342,7 @@ bool openWindowAnyBackend(float scale) {
  #if !defined(_WIN32) && !defined(__APPLE__)
      findDesktop();
  #endif
@@ -94,7 +96,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
      if (wantMetal()) {
          if (openWindow(scale, false, true)) return true;
          if (s_windowFailure != WF_WINDOW) return false;
-@@ -1759,6 +1774,9 @@
+@@ -2086,6 +2101,9 @@ void GXPC_Present(const void* xfb) {
              const gx::PresentJob job = gx::presentPrepare(xfb, w, h);
              const int fw = w, fh = h;
              glt::post([=] {
@@ -104,7 +106,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
                  gx::presentDraw(job);
                  gx::g_presentJob = true;   // (the overlays: gx_internal.h)
                  modLayerRender(fw, fh);
-@@ -1774,6 +1792,9 @@
+@@ -2101,6 +2119,9 @@ void GXPC_Present(const void* xfb) {
                  gx::g_presentJob = false;
                  captureWindow(s_frame, fw, fh);
                  COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
@@ -114,9 +116,27 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
                  SDL_GL_SwapWindow(s_window);
                  COLO_FT(FT_L_SWAP_E, 0);  // COLO_FT
                  gx::g_presentsShown.fetch_add(1, std::memory_order_release);
+diff --git a/host/main.c b/host/main.c
+index 16a3af6..b33a288 100644
+--- a/host/main.c
++++ b/host/main.c
+@@ -471,9 +471,9 @@ static void switch_settings(void)
+     mkdir(COLO_SWITCH_DIR "/cache", 0755);
+     int docked = colo_horizon_docked();
+     static const char* const def[][2] = {
+-        {"SMS_GX_BACKEND", "opengl"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
++        {"SMS_GX_BACKEND", "deko3d"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
+         {"SMS_FULLSCREEN", "0"},   /* the window is the screen; desktop fullscreen took a 1080p mode in handheld too, cut off */
+-        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
++        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "640"}, {"SMS_MSAA", "0"},   /* the pack lives in gldk's image heap (1 GiB), beside the render targets and the texture cache */
+         /* the warm-up's list is another game's (sms_gx came from the Super Mario Sunshine port): this
+          * game's own programs are kept as keys and compiled in the background at start instead */
+         {"SMS_GX_SHADER_WARMUP", "0"}, {"SMS_GX_KEY_CACHE", COLO_SWITCH_DIR "/cache/shader-keys.bin"}, {"SMS_GX_ASYNC_SHADERS", "1"},
+diff --git a/tools/link_switch.py b/tools/link_switch.py
+index 1b9e1ef..7834095 100644
 --- a/tools/link_switch.py
 +++ b/tools/link_switch.py
-@@ -210,6 +210,10 @@
+@@ -215,6 +215,10 @@ def link(g):
      mesa_dir = os.environ.get('COLO_MESA_LIB', '')
      mesa = ['-L' + mesa_dir] if mesa_dir and os.path.isdir(mesa_dir) else []
      print('mesa:', mesa_dir if mesa else "devkitPro's (no shader cache)")
@@ -127,7 +147,7 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
      exe = g['game'].EXE   # colosseum, or xd (tools/game.py)
      elf = B + '/' + exe + '.elf'
      # sms_gx's GX thread (gx_gxthread.cpp, SMS_GX_THREAD=1): every __wrap_<name> it defines is linked with
-@@ -221,7 +225,7 @@
+@@ -230,7 +234,7 @@ def link(g):
      cmd = g['HOSTCXX'] + ['-specs=' + DKP + '/libnx/switch.specs', '-g'] + g['SWITCH_ARCH'] + ['-o', elf, '-Wl,-Map,' + L + '/host.map',
             '-Wl,--gc-sections', '-Wl,--wrap=threadCreate'] + ['-Wl,--wrap=' + n for n in gxt] + \
            ['-Wl,--defsym=%s=%s' % (b, a) for a, b in aliases] + host_objs + gen_objs + [L + '/game_switch.o'] + \
@@ -136,16 +156,3 @@ diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
      open(L + '/cmd.rsp', 'w').write(g['rsp'](cmd[len(g['HOSTCXX']):]))
      r = subprocess.run(g['HOSTCXX'] + ['@' + L + '/cmd.rsp'], capture_output=True, text=True)
      open(L + '/link.log', 'w').write(r.stderr)
-diff --git a/host/main.c b/host/main.c
---- a/host/main.c
-+++ b/host/main.c
-@@ -462,7 +462,7 @@
-     mkdir(COLO_SWITCH_DIR "/cache", 0755);
-     int docked = colo_horizon_docked();
-     static const char* const def[][2] = {
--        {"SMS_GX_BACKEND", "opengl"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
-+        {"SMS_GX_BACKEND", "deko3d"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
-         {"SMS_FULLSCREEN", "0"},   /* the window is the screen; desktop fullscreen took a 1080p mode in handheld too, cut off */
--        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
-+        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "640"}, {"SMS_MSAA", "0"},   /* the pack lives in gldk's image heap (1 GiB), beside the render targets and the texture cache */
-         /* the warm-up's list is another game's (sms_gx came from the Super Mario Sunshine port): this

@@ -225,6 +225,8 @@ def link(g):
     print('gx thread: %d calls wrapped' % len(gxt))
     gxt.append('socketInitialize')   # (host/horizon.c: more bsd sessions)
     gxt.append('fsFileRead')   # (host/bottleneck.c: COLO_BOTTLENECK times every file read)
+    # (host/horizon.c, Close Game back to the launcher: the waits, where threads end; the GPU driver's objects)
+    gxt += ['condvarWaitTimeout', 'svcSleepThread', 'svcWaitSynchronization', 'threadClose', 'nvOpen', 'nvClose', 'nvMapCreate', 'nvMapClose']
     cmd = g['HOSTCXX'] + ['-specs=' + DKP + '/libnx/switch.specs', '-g'] + g['SWITCH_ARCH'] + ['-o', elf, '-Wl,-Map,' + L + '/host.map',
            '-Wl,--gc-sections', '-Wl,--wrap=threadCreate'] + ['-Wl,--wrap=' + n for n in gxt] + \
           ['-Wl,--defsym=%s=%s' % (b, a) for a, b in aliases] + host_objs + gen_objs + [L + '/game_switch.o'] + \

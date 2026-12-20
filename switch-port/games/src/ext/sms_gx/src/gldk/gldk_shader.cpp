@@ -28,37 +28,57 @@
 
 namespace gldk {
 
+// ------------------------------------------------------------------ uam on its own thread
+// A program's stages that the cache lacks go to the worker as one job. SMS_GX_DK_ASYNC_LINK (default 1):
+// glLinkProgram returns at once and GL_COMPLETION_STATUS_KHR stays false till uam is done, so sms_gx's
+// background compiles (SMS_GX_ASYNC_SHADERS) no longer hold the GL thread, and with it the frame, for
+// uam's 80-330 ms; anything else that looks at the program (link status, a draw) waits as before.
+// 0: every link waits for its compile, as before. The worker runs on SMS_GX_DK_COMPILE_CORE (default 2,
+// the audio core, which idles most of a frame) below every other thread; -1: the process's default core.
+
+struct LinkJob {
+    std::vector<rw::StageSrc> stages;  // the rewritten program
+    std::vector<uint64_t> hash;
+    std::vector<char> need;            // stage not in the cache: compiled by the worker
+    std::vector<uam::Result> res;
+    bool done = false, started = false;  // (under g_mu)
+};
+
 namespace {
 
-// ------------------------------------------------------------------ uam on its own thread
-
-struct Job {
-    uam::Stage stage;
-    const std::string* src;
-    uam::Result res;
-};
 Thread g_thr;
 Mutex g_mu;
 CondVar g_cvJob, g_cvDone;
-Job* g_job;
-bool g_thrUp, g_quit, g_haveJob, g_jobDone;
+std::vector<std::shared_ptr<LinkJob>> g_queue;  // oldest first (under g_mu)
+bool g_thrUp, g_quit;
 
 void worker(void*) {
     uam::init(true);
     mutexLock(&g_mu);
     for (;;) {
-        while (!g_haveJob && !g_quit) condvarWait(&g_cvJob, &g_mu);
+        while (g_queue.empty() && !g_quit) condvarWait(&g_cvJob, &g_mu);
         if (g_quit) break;
-        Job* j = g_job;
+        std::shared_ptr<LinkJob> j = g_queue.front();
+        g_queue.erase(g_queue.begin());
+        j->started = true;
         mutexUnlock(&g_mu);
-        j->res = uam::compile(j->stage, j->src->c_str());
+        for (size_t k = 0; k < j->stages.size(); k++) {
+            if (!j->need[k]) continue;
+            const uint32_t st = j->stages[k].st;
+            const uam::Stage us = st == DkStage_Vertex ? uam::Stage::Vertex : st == DkStage_Geometry ? uam::Stage::Geometry : uam::Stage::Fragment;
+            j->res[k] = uam::compile(us, j->stages[k].src.c_str());
+        }
         mutexLock(&g_mu);
-        g_haveJob = false;
-        g_jobDone = true;
+        j->done = true;
         condvarWakeAll(&g_cvDone);
     }
     mutexUnlock(&g_mu);
     uam::shutdown();
+}
+
+int envInt(const char* name, int def) {
+    const char* e = getenv(name);
+    return e && *e ? atoi(e) : def;
 }
 
 bool startWorker() {
@@ -66,11 +86,15 @@ bool startWorker() {
     mutexInit(&g_mu);
     condvarInit(&g_cvJob);
     condvarInit(&g_cvDone);
-    g_quit = g_haveJob = g_jobDone = false;
+    g_quit = false;
+    const int core = envInt("SMS_GX_DK_COMPILE_CORE", 2);
     // uam's GLSL front end recurses deeply: 8 MiB of stack
-    if (R_FAILED(threadCreate(&g_thr, worker, nullptr, nullptr, 8 << 20, 0x2C, -2))) return false;
+    if (R_FAILED(threadCreate(&g_thr, worker, nullptr, nullptr, 8 << 20, core >= 0 ? 0x3B : 0x2C, core >= 0 ? core : -2)) &&
+        R_FAILED(threadCreate(&g_thr, worker, nullptr, nullptr, 8 << 20, 0x2C, -2)))
+        return false;
     threadStart(&g_thr);
     g_thrUp = true;
+    logmsg("gldk: shader compiles on %s%s", core >= 0 ? "core " : "the default core", core >= 0 ? std::to_string(core).c_str() : "");
     return true;
 }
 
@@ -111,40 +135,8 @@ bool codeTake(const std::vector<uint8_t>& dksh, DkShader& out) {
     return dkShaderIsValid(&out);
 }
 
-bool compileStage(uint32_t st, const std::string& glsl, std::vector<uint8_t>& dksh, std::string& log) {
-    const uint64_t h = hashOf(st, glsl);
-    auto it = g_cache.find(h);
-    if (it != g_cache.end()) {
-        dksh = it->second;
-        g_stats.programsCached++;
-        return true;
-    }
-    if (!startWorker()) {
-        log = "no compile thread";
-        return false;
-    }
-    Job job;
-    job.stage = st == DkStage_Vertex ? uam::Stage::Vertex : st == DkStage_Geometry ? uam::Stage::Geometry : uam::Stage::Fragment;
-    job.src = &glsl;
-    const uint64_t t0 = armGetSystemTick();
-    mutexLock(&g_mu);
-    g_job = &job;
-    g_haveJob = true;
-    g_jobDone = false;
-    condvarWakeOne(&g_cvJob);
-    while (!g_jobDone) condvarWait(&g_cvDone, &g_mu);
-    mutexUnlock(&g_mu);
-    g_stats.compileSeconds += armTicksToNs(armGetSystemTick() - t0) / 1e9;
-    if (colo_bn_on) {
-        colo_bn_add(BN_COMPILE, armGetSystemTick() - t0);
-        colo_bn_add(BN_COMPILE_N, 1);
-    }
-    if (!job.res.ok) logmsg("gldk: compile failed: %s", job.res.log.c_str());
-    if (!job.res.ok || job.res.dksh.empty()) {
-        log = job.res.log;
-        return false;
-    }
-    dksh = std::move(job.res.dksh);
+void cacheAdd(uint64_t h, const std::vector<uint8_t>& dksh) {
+    if (g_cache.count(h)) return;  // (two programs in flight with one stage: the first one done keeps it)
     g_cache[h] = dksh;
     if (g_cacheFile) {
         const uint32_t len = uint32_t(dksh.size());
@@ -152,6 +144,39 @@ bool compileStage(uint32_t st, const std::string& glsl, std::vector<uint8_t>& dk
         fwrite(&len, 4, 1, g_cacheFile);
         fwrite(dksh.data(), 1, dksh.size(), g_cacheFile);
     }
+}
+
+// GL thread: the job's code into the program; the program is linked (or failed) after it
+bool finishLink(Program& p, LinkJob& j) {
+    std::vector<std::vector<uint8_t>> dksh(j.stages.size());
+    for (size_t k = 0; k < j.stages.size(); k++) {
+        if (!j.need[k]) {
+            dksh[k] = g_cache[j.hash[k]];
+            continue;
+        }
+        if (colo_bn_on) colo_bn_add(BN_COMPILE_N, 1);
+        uam::Result& r = j.res[k];
+        if (!r.ok) logmsg("gldk: compile failed: %s", r.log.c_str());
+        if (!r.ok || r.dksh.empty()) {
+            p.log = "stage " + std::to_string(j.stages[k].st) + " does not compile: " + r.log;
+            g_stats.programsFailed++;
+            return false;
+        }
+        cacheAdd(j.hash[k], r.dksh);
+        dksh[k] = std::move(r.dksh);
+    }
+    for (size_t k = 0; k < j.stages.size() && k < 3; k++) {
+        if (!codeTake(dksh[k], p.sh[p.nsh])) {
+            p.log = "deko3d takes no shader from stage " + std::to_string(j.stages[k].st);
+            g_stats.programsFailed++;
+            return false;
+        }
+        p.stageMask |= 1u << j.stages[k].st;
+        p.shp[p.nsh] = &p.sh[p.nsh];
+        p.nsh++;
+    }
+    p.linked = p.ok = true;
+    g_stats.programs++;
     return true;
 }
 
@@ -209,7 +234,9 @@ void shaderShutdown() {
     if (g_thrUp) {
         mutexLock(&g_mu);
         g_quit = true;
+        g_queue.clear();
         condvarWakeOne(&g_cvJob);
+        condvarWakeAll(&g_cvDone);
         mutexUnlock(&g_mu);
         threadWaitForExit(&g_thr);
         threadClose(&g_thr);
@@ -226,9 +253,11 @@ void shaderFlush() {
 }
 
 bool linkProgram(Program& p, GLuint name) {
+    p.pending.reset();
     p.linked = p.ok = false;
     p.log.clear();
     p.locs.clear();
+    p.attribOut.clear();
     p.uniformLoc.clear();
     p.blockNames.clear();
     p.nsh = p.stageMask = 0;
@@ -250,6 +279,7 @@ bool linkProgram(Program& p, GLuint name) {
         return false;
     }
     p.blockNames = rwp.blocks;
+    for (const auto& a : rwp.attribs) p.attribOut[a.first] = a.second;
     p.looseBytes = rwp.looseBytes;
     p.slots = rwp.slots;
     p.clipOff = rwp.clipOff;
@@ -264,8 +294,10 @@ bool linkProgram(Program& p, GLuint name) {
         for (uint32_t e = 0; e < it.count; e++) {
             Loc l;
             l.kind = it.kind;
-            l.off = it.kind == 1 ? it.off + e : it.off + e * 16;
+            l.off = it.kind == 1 ? it.off + e : it.off + e * it.stride;
             l.comps = it.comps;
+            l.cols = it.cols;
+            l.stride = it.stride;
             l.remaining = it.count - e;
             p.locs[base + GLint(e)] = l;
         }
@@ -274,31 +306,73 @@ bool linkProgram(Program& p, GLuint name) {
     p.uniformNames.clear();
     for (const rw::Item& it : rwp.items)
         if (it.name != "gldk_clip") p.uniformNames[it.name] = it.n ? it.n : 1;
-    std::vector<std::vector<uint8_t>> dksh;
-    for (const rw::StageSrc& s : rwp.stages) {
-        std::vector<uint8_t> d;
-        std::string log;
-        if (!compileStage(s.st, s.src, d, log)) {
-            p.log = "stage " + std::to_string(s.st) + " does not compile: " + log;
-            g_stats.programsFailed++;
-            return false;
-        }
-        dksh.push_back(std::move(d));
+    auto j = std::make_shared<LinkJob>();
+    j->stages = std::move(rwp.stages);
+    size_t need = 0;
+    for (const rw::StageSrc& s : j->stages) {
+        const uint64_t h = hashOf(s.st, s.src);
+        const bool have = g_cache.count(h) != 0;
+        if (have) g_stats.programsCached++;
+        j->hash.push_back(h);
+        j->need.push_back(!have);
+        need += !have;
     }
-    for (size_t k = 0; k < rwp.stages.size() && k < 3; k++) {
-        if (!codeTake(dksh[k], p.sh[p.nsh])) {
-            p.log = "deko3d takes no shader from stage " + std::to_string(rwp.stages[k].st);
-            g_stats.programsFailed++;
-            return false;
-        }
-        p.stageMask |= 1u << rwp.stages[k].st;
-        p.shp[p.nsh] = &p.sh[p.nsh];
-        p.nsh++;
-    }
-    p.linked = p.ok = true;
-    g_stats.programs++;
+    j->res.resize(j->stages.size());
     (void)name;
-    return true;
+    if (!need) return finishLink(p, *j);
+    if (!startWorker()) {
+        p.log = "no compile thread";
+        g_stats.programsFailed++;
+        return false;
+    }
+    mutexLock(&g_mu);
+    g_queue.push_back(j);
+    condvarWakeOne(&g_cvJob);
+    mutexUnlock(&g_mu);
+    p.pending = j;
+    static const bool async = envInt("SMS_GX_DK_ASYNC_LINK", 1) != 0;
+    if (!async) {
+        linkWait(p);
+        return p.ok;
+    }
+    return true;  // (link status and draws wait for it: linkWait through g_programs.get)
+}
+
+void linkWait(Program& p) {
+    std::shared_ptr<LinkJob> j = std::move(p.pending);
+    p.pending.reset();
+    if (!j) return;
+    mutexLock(&g_mu);
+    if (!j->done) {
+        const uint64_t t0 = armGetSystemTick();
+        if (!j->started) {  // the one waited for goes first
+            auto it = std::find(g_queue.begin(), g_queue.end(), j);
+            if (it != g_queue.end()) {
+                g_queue.erase(it);
+                g_queue.insert(g_queue.begin(), j);
+            }
+        }
+        while (!j->done && !g_quit) condvarWait(&g_cvDone, &g_mu);
+        const uint64_t dt = armGetSystemTick() - t0;
+        g_stats.compileSeconds += armTicksToNs(dt) / 1e9;
+        if (colo_bn_on) colo_bn_add(BN_COMPILE, dt);  // (only what a thread waited: the frame's cost)
+    }
+    const bool done = j->done;
+    mutexUnlock(&g_mu);
+    if (!done) {  // (shut down meanwhile)
+        p.log = "the compile thread ended";
+        return;
+    }
+    if (!finishLink(p, *j)) logmsg("gldk: program does not link: %.400s", p.log.c_str());
+}
+
+bool linkDone(Program& p) {
+    if (!p.pending) return true;
+    mutexLock(&g_mu);
+    const bool done = p.pending->done;
+    mutexUnlock(&g_mu);
+    if (done) linkWait(p);
+    return done;
 }
 
 }  // namespace gldk

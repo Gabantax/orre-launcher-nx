@@ -1,0 +1,107 @@
+# why: XD records its GX commands into a FIFO ring in game memory; each BP/CP/XF command of the API went through a staging
+# buffer, a pipeWrite call and a memcpy into the ring (pipeWrite + its memcpy ~3.5 % of the game thread in the 930-draw
+# field, console profile xd-20261220-032938). With SMS_GX_XF_DIRECT=1 the command is byte-swapped straight into the ring
+# where pipePut would store it at once (same condition), else as before. Same bytes, write pointer and wrap count.
+# Default off (A/B on the console); the log says which way it runs ("FIFO recording: commands ..."). Test: games/tests/opt/xfdirect_test.py.
+diff --git a/ext/sms_gx/src/gx_api.cpp b/ext/sms_gx/src/gx_api.cpp
+--- a/ext/sms_gx/src/gx_api.cpp
++++ b/ext/sms_gx/src/gx_api.cpp
+@@ -14,6 +14,7 @@
+ #endif
+ 
+ #include <math.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "port_fpu.h"  // port_cvt_fp2unsigned: MWCC's __cvt_fp2unsigned, as the SDK converts
+@@ -58,13 +59,28 @@ static inline uint8_t* putBE32(uint8_t* p, uint32_t v) {
+     memcpy(p, &v, 4);
+     return p + 4;
+ }
++// SMS_GX_XF_DIRECT=1: the command's bytes go straight into XD's FIFO ring where pipePut would store them at once
++// (pipeStoreAt), without the staging buffer, the pipeWrite call and its memcpy. Same bytes, same write pointer.
++static inline uint8_t* storeAt(uint32_t n) {
++    static const bool on = [] {
++        const char* e = getenv("SMS_GX_XF_DIRECT");
++        const bool v = e && atoi(e) != 0;
++        logmsg("FIFO recording: commands %s (SMS_GX_XF_DIRECT)", v ? "stored straight into the ring" : "through the staging buffer");
++        return v;
++    }();
++    return on ? pipeStoreAt(n) : nullptr;
++}
+ #endif
+ 
+ static void apiBP(uint32_t reg, uint32_t data) {
+     uint32_t v = (reg << 24) | (data & 0xFFFFFF);
+     if (s_recording) {
+ #ifdef __SWITCH__
+-        if (pipeDirect()) {
++        uint8_t* d;
++        if (pipeDirect() && (d = storeAt(5))) {
++            d[0] = 0x61;
++            putBE32(d + 1, v);
++        } else if (pipeDirect()) {
+             uint8_t b[5] = {0x61};
+             putBE32(b + 1, v);
+             pipeWrite(b, 5);
+@@ -90,7 +106,12 @@ static void bpField(uint32_t reg, int size, int shift, uint32_t v) { apiBP(reg,
+ static void apiCP(uint8_t reg, uint32_t v) {
+     if (s_recording) {
+ #ifdef __SWITCH__
+-        if (pipeDirect()) {
++        uint8_t* d;
++        if (pipeDirect() && (d = storeAt(6))) {
++            d[0] = 0x08;
++            d[1] = reg;
++            putBE32(d + 2, v);
++        } else if (pipeDirect()) {
+             uint8_t b[6] = {0x08, reg};
+             putBE32(b + 2, v);
+             pipeWrite(b, 6);
+@@ -154,7 +175,12 @@ extern "C" void GXPC_CallDisplayListCopy(const void* key, const void* data, u32
+ static void apiXF(uint16_t addr, uint32_t n, const uint32_t* w) {
+     if (s_recording) {
+ #ifdef __SWITCH__
+-        if (pipeDirect()) {
++        uint8_t* d;
++        if (pipeDirect() && (d = storeAt(5 + 4 * n))) {
++            d[0] = 0x10;
++            uint8_t* p = putBE32(d + 1, ((n - 1) << 16) | addr);
++            for (uint32_t i = 0; i < n; i++) p = putBE32(p, w[i]);
++        } else if (pipeDirect()) {
+             uint8_t b[5 + 4 * 32];
+             b[0] = 0x10;
+             uint8_t* p = putBE32(b + 1, ((n - 1) << 16) | addr);
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1935,6 +1935,16 @@
+ }
+ 
+ void pipeWrite(const uint8_t* bytes, uint32_t n) { pipePut(bytes, n); }
++#ifdef __SWITCH__
++// Where the API may store an n-byte command itself (gx_api.cpp, SMS_GX_XF_DIRECT=1): the ring's write pointer, moved
++// past the command, when pipePut would store it at once (the condition of its first branch), else null.
++uint8_t* pipeStoreAt(uint32_t n) {
++    uint8_t* at = s_redirect;
++    if (!at || at >= s_ringFast || n >= uint32_t(s_ringFast - at)) return nullptr;
++    s_redirect = at + n;
++    return at;
++}
++#endif
+ 
+ #ifdef __SWITCH__
+ void pipeTakeOver() {
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -138,6 +138,9 @@
+ uint32_t runCommandsUsed(const uint8_t* data, uint32_t size);   // what parsed: up to an incomplete command
+ void callDisplayList(const uint8_t* data, uint32_t size);  // GXCallDisplayList: runCommands, cached
+ void pipeWrite(const uint8_t* bytes, uint32_t n);
++#ifdef __SWITCH__
++uint8_t* pipeStoreAt(uint32_t n);  // gx_fifo.cpp (SMS_GX_XF_DIRECT)
++#endif
+ bool pipeIdle();
+ void setPipeRedirect(uint8_t* dest);
+ void setPipeRedirectRing(uint8_t* dest, uint8_t* base, uint8_t* end);   // a GPU FIFO: wraps at end

@@ -72,5 +72,29 @@ int main(void)
     memset(small, 7, sizeof small);
     bn_hitch_line(small, 32, 1.0, &read, 0);
     assert(strlen(small) < 32 && small[32] == 7 && small[39] == 7);
+
+    /* a load: two reading frames 10 frames apart, one slow decompressing frame, then quiet; closed after
+     * BN_SPAN_QUIET quiet frames, the trailing quiet frames left out of its length */
+    BnSpan sp = {0};
+    double t = 1.0;
+    unsigned cuts = 5;
+    int closed = 0;
+    for (int i = 0; i < 60 && !closed; i++) {
+        BnFrame f = frame(i == 4 ? 33.4 : 16.7, 5, 3, 3, 6);
+        if (i == 0 || i == 10) { f.files = 2; f.fileKiB = 512; f.filems = 8; }
+        if (i == 4) { f.decomps = 3; f.decompms = 9; cuts += 3; }
+        t += f.frame / 1e3;
+        closed = bn_span_step(&sp, &f, t, cuts, line, sizeof line);
+        if (closed) assert(i == 10 + BN_SPAN_QUIET);
+    }
+    assert(closed);
+    printf("[123] %s\n", line);
+    assert(strstr(line, "bn: load t=1.0 ") && strstr(line, " frames=11 slow=1 ") && strstr(line, " file=4/1024/16.0 "));
+    assert(strstr(line, " decomp=3/9.0 slices-cut=3 ") && strstr(line, " s=0.20 "));
+    /* nothing loading: no line, no span */
+    BnSpan idle = {0};
+    BnFrame calm = frame(16.7, 5, 3, 3, 6);
+    for (int i = 0; i < 100; i++) assert(!bn_span_step(&idle, &calm, 2.0 + i / 60.0, 0, line, sizeof line));
+    assert(!idle.on);
     return 0;
 }

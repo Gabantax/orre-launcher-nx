@@ -26,6 +26,14 @@ $PY -I "$P/tools/units.py" > /dev/null
 $PY -I "$P/tools/unit_cache.py" id
 $PY -I "$P/tools/decomp_patch.py" apply
 $PY -I "$P/tools/gen_build.py"
+# COLO_GAME_INLINE (default 1; 0: as before): game functions inlined within their units (tools/cc_unit.py, port patch 99zya); the objects are
+# made again when the mode changes (ninja does not see the setting)
+want=${COLO_GAME_INLINE:-1}
+if [ -d "$GB/obj" ] && [ "$(cat "$GB/game-inline.mode" 2>/dev/null || echo 0)" != "$want" ]; then
+    echo "== game inline mode $want: the game objects are made again"
+    find "$GB/obj" -name '*.be.ll' -exec touch {} +
+fi
+echo "$want" > "$GB/game-inline.mode"
 ninja -C "$GB" -f build.ninja -j"$JOBS" game
 $PY -I "$P/tools/check_calls.py"
 [ -n "$COLO_GAME_ONLY" ] && exit 0

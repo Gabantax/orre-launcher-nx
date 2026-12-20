@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// PORT_CHANNEL=switch (pins.env, 2026-12-20): the pins are pins.env's own, set by hand; see the switch branch below.
 // The game pins of pins.env come from the PC launcher's release, never typed by hand: PORT_CHANNEL=stable is the newest
 // v*.*.* tag of the upstream launcher, whose src/game-release.json and src/xd-release.json name the games it builds, so the
 // Switch has that release's battle version and can play online with it.
@@ -28,7 +29,25 @@ const stop = (m, fix) => {
 const check = process.argv.includes('--check');
 let text = fs.readFileSync(FILE, 'utf8');
 const get = key => (text.match(new RegExp(`^${key}=(.*)$`, 'm')) || [])[1];
-if (get('PORT_CHANNEL') !== 'stable') { console.error('pins.js: pins.env PORT_CHANNEL has to be stable'); process.exit(1); }
+const channel = get('PORT_CHANNEL');
+if (channel !== 'stable' && channel !== 'switch') { console.error('pins.js: pins.env PORT_CHANNEL has to be stable or switch'); process.exit(1); }
+// PORT_CHANNEL=switch: the Switch port's own release schedule (2026-12-20). The game pins are set by hand in pins.env and are left as
+// they are; no comparison with the launcher's stable release or its battle version (online play is only with other Switch builds of
+// the same pins). --check stops only when a game checkout is not at its pin.
+if (channel === 'switch') {
+  if (check) {
+    const xdGame = process.env.COLO_GAME === 'xd';
+    const dir = path.join(__dirname, 'work', xdGame ? 'pokemon-colosseum-xd' : 'pokemon-colosseum');
+    const pin = get(xdGame ? 'XD_PORT_COMMIT' : 'PORT_COMMIT');
+    const fix = './setup.sh fetch' + (xdGame ? ' (COLO_GAME=xd)' : '');
+    let head = '';
+    try { head = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+    catch (e) { stop(`${dir} is no git checkout: ${e.message.split('\n')[0]}`, fix); }
+    if (head && head !== pin) stop(`the game checkout is at ${head.slice(0, 8)}, pins.env says ${pin.slice(0, 8)}: the build would mix two games`, fix);
+    if (head === pin) console.log(`pins.js: switch channel: game at its pin ${pin.slice(0, 8)}`);
+  } else console.log('pins.js: switch channel: pins.env pins kept as they are');
+  process.exit(0);
+}
 
 // The built game against the stable release's: its checkout is at the pin, and its host/battleversion.h (what the room's build id
 // "colosseum-battle-N" is made of) is the one the release's own game commit has, read from the same repository's history.

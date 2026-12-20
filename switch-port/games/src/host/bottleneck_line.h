@@ -122,4 +122,57 @@ static inline void bn_window_line(char* b, int cap, double t, unsigned n, const 
     for (int i = 0; i < BNV_N && at < cap; i++) at += snprintf(b + at, (size_t)(cap - at), " v_%s=%u", bn_verdict_name[i], count[i]);
 }
 
+/* A load, from the first frame that read or decompressed a file to the last one, closed by BN_SPAN_QUIET frames with
+ * neither ("bn: load ..."): how long it took on the clock, in how many frames, how many of them were slow, and how
+ * much of it was reading and decompressing. Frames at 60 fps with little load time in them mean the game's own steps
+ * (fades, window animations, XD's decompression cut into slices, `cuts`) set the length, not the console. */
+enum { BN_SPAN_QUIET = 30 };
+typedef struct {
+    int on;
+    double t0, tlast;                  /* seconds: the first frame's start, the last load frame's end */
+    unsigned frames, slow, quiet, slowq; /* frames up to the last load frame, of them over 17.7 ms; quiet frames since
+                                          * (slowq: of those, slow) */
+    double filems, files, KiB, bgms, bgfiles, decompms, decomps, upms;
+    unsigned cuts0, cuts;              /* XD's slice counter at the start, and at the last load frame */
+} BnSpan;
+
+/* One judged frame `f` that ended at `t` s; `cuts` is XD's running count of decompression slices cut off (0 in
+ * Colosseum). Returns 1 with the line in `b` when a load just closed. */
+static inline int bn_span_step(BnSpan* s, const BnFrame* f, double t, unsigned cuts, char* b, int cap)
+{
+    const int load = f->files > 0 || f->bgfiles > 0 || f->decomps > 0;
+    if (load && !s->on) {
+        const BnSpan z = {0};
+        *s = z;
+        s->on = 1;
+        s->t0 = t - f->frame / 1e3;
+        s->cuts0 = s->cuts = cuts;
+    }
+    if (!s->on) return 0;
+    if (!load) {
+        s->slowq += f->frame > 17.7;
+        if (++s->quiet < BN_SPAN_QUIET) return 0;
+        s->on = 0;
+        const double secs = s->tlast - s->t0;
+        snprintf(b, (size_t)cap,
+                 "bn: load t=%.1f s=%.2f frames=%u slow=%u file=%.0f/%.0f/%.1f bgfile=%.0f/%.1f decomp=%.0f/%.1f "
+                 "slices-cut=%u upload=%.1f other=%.2f",
+                 s->t0, secs, s->frames, s->slow, s->files, s->KiB, s->filems, s->bgfiles, s->bgms, s->decomps,
+                 s->decompms, s->cuts - s->cuts0, s->upms, secs - (s->filems + s->decompms) / 1e3);
+        return 1;
+    }
+    /* quiet frames between two load frames belong to the load */
+    s->frames += s->quiet + 1;
+    s->quiet = 0;
+    s->slow += s->slowq + (f->frame > 17.7);
+    s->slowq = 0;
+    s->tlast = t;
+    s->filems += bn_max0(f->filems); s->files += bn_max0(f->files); s->KiB += bn_max0(f->fileKiB) + bn_max0(f->bgKiB);
+    s->bgms += bn_max0(f->bgms); s->bgfiles += bn_max0(f->bgfiles);
+    s->decompms += bn_max0(f->decompms); s->decomps += bn_max0(f->decomps);
+    s->upms += bn_max0(f->upms);
+    s->cuts = cuts;
+    return 0;
+}
+
 #endif

@@ -16,8 +16,7 @@ import os, shutil, subprocess, sys, filecmp
 
 S = os.path.dirname(os.path.abspath(__file__))
 R = os.path.dirname(S)
-# Switch-only files: games/src, and the text menu in front of the game (switch-port/minimal/src)
-SRCS = [os.path.join(S, 'src'), os.path.join(os.path.dirname(os.path.realpath(S)), 'minimal', 'src')]
+SRCS = [os.path.join(S, 'src')]   # Switch-only files (the launcher is its own NRO: launcher/orre)
 # one folder for both games: the game is the checkout this switch/ link sits in, or COLO_GAME
 GAME = 'xd' if os.environ.get('COLO_GAME') == 'xd' or os.path.basename(R) == 'pokemon-colosseum-xd' else 'colosseum'
 # (run as switch-port/games/<script> in the launcher repo, where the port is fetched to switch-port/work)

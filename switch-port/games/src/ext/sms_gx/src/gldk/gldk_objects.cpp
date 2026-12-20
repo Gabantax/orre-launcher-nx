@@ -1,6 +1,8 @@
 // gldk: the GL objects (buffers, textures, samplers, framebuffers, queries, sync objects, shaders, programs and
 // their uniforms) and the entry points that make them. State, draws and the table of entry points are in
 // gldk_draw.cpp. See gldk.h.
+#include <stdlib.h>
+
 #include <algorithm>
 
 #include "gldk_gl.h"
@@ -519,6 +521,25 @@ void setSamplerParam(SamplerParams& p, GLenum pname, uint32_t iv, float fv, bool
 void texParam(GLenum target, GLenum pname, uint32_t iv, float fv, bool isFloat) {
     Texture* t = boundTex2D(target);
     if (!t) return;
+    if (pname >= GL_TEXTURE_SWIZZLE_R && pname <= GL_TEXTURE_SWIZZLE_A && !isFloat) {  // (99zv)
+        DkImageSwizzle s = DkImageSwizzle_Red;
+        switch (iv) {
+            case GL_RED: s = DkImageSwizzle_Red; break;
+            case GL_GREEN: s = DkImageSwizzle_Green; break;
+            case GL_BLUE: s = DkImageSwizzle_Blue; break;
+            case GL_ALPHA: s = DkImageSwizzle_Alpha; break;
+            case GL_ZERO: s = DkImageSwizzle_Zero; break;
+            case GL_ONE: s = DkImageSwizzle_One; break;
+            default: note("a texture swizzle gldk does not know: left as it was"); return;
+        }
+        DkImageSwizzle& at = t->swz[pname - GL_TEXTURE_SWIZZLE_R];
+        if (at != s) {
+            at = s;
+            for (auto& d : t->descs) freeImageDesc(d.second);  // descriptors made with the old swizzle
+            t->descs.clear();
+        }
+        return;
+    }
     if (pname == GL_TEXTURE_BASE_LEVEL) t->baseLevel = int(isFloat ? fv : float(int32_t(iv)));
     else if (pname == GL_TEXTURE_MAX_LEVEL) t->maxLevel = int(isFloat ? fv : float(int32_t(iv)));
     else setSamplerParam(t->p, pname, iv, fv, isFloat);
@@ -598,16 +619,18 @@ GLuint* attachSlot(GLenum target, GLenum attachment) {
     Fbo* fb = g_fbos.make(f);
     if (attachment == GL_COLOR_ATTACHMENT0) return &fb->color;
     if (attachment == GL_DEPTH_ATTACHMENT || attachment == GL_DEPTH_STENCIL_ATTACHMENT) return &fb->depth;
+    if (attachment == GL_STENCIL_ATTACHMENT) return &fb->stencil;  // (the depth image's stencil is the one used: Fbo::stencil)
     note("a framebuffer attachment other than color 0 and depth: left out");
     return &(none = 0);
 }
 void x_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum, GLuint tex, GLint level) {
     if (level != 0) note("an attachment of a level other than 0: taken as level 0");
-    if (tex) g_textures.make(tex);
+    if (tex) g_textures.make(tex)->rt = true;
     *attachSlot(target, attachment) = tex;
     if (target != GL_READ_FRAMEBUFFER) g_rtDirty = true;
 }
 void x_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum, GLuint rb) {
+    if (rb) g_textures.make(rb)->rt = true;
     *attachSlot(target, attachment) = rb;
     if (target != GL_READ_FRAMEBUFFER) g_rtDirty = true;
 }
@@ -701,6 +724,41 @@ void x_glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint* v) {
     *v = uint32_t(std::min<uint64_t>(samples, 0xFFFFFFFFull));
 }
 
+// why (99zn): SMS_GX_GPU_TIMES (gx_gputime.cpp) took glQueryCounter from SDL, i.e. Mesa's, which has no context under deko3d:
+// every "gpu times" line read 0.00 ms. A timestamp is deko3d's ROP-side timer report (written once the work before it has
+// passed the ROP, as a GL timestamp); kFragmentInvocations reports the fragment shader invocations counter there instead.
+void x_glQueryCounter(GLuint id, GLenum target) {
+    Query* q = g_queries.make(id);
+    if (!q->haveSlot) {
+        q->slot = queryAlloc();
+        q->haveSlot = q->slot != ~0u;
+    }
+    if (!q->haveSlot) {
+        note("out of query slots");
+        return;
+    }
+    q->timestamp = target == GL_TIMESTAMP;
+    dkCmdBufReportCounter(cmd(), q->timestamp ? DkCounter_Timestamp : DkCounter_FragmentShaderInvocations, queryGpu(q->slot));
+    q->active = false;
+    q->issued = true;
+    q->serial = currentSerial();
+}
+void x_glGetQueryObjectui64v(GLuint id, GLenum pname, GLuint64* v) {
+    Query* q = g_queries.get(id);
+    *v = 0;
+    if (!q || !q->issued) return;
+    if (pname == GL_QUERY_RESULT_AVAILABLE) {
+        *v = serialDone(q->serial) ? 1 : 0;
+        return;
+    }
+    waitSerial(q->serial);
+    queryInvalidate(q->slot);
+    uint64_t r[2];  // (a four-word report: the value, then the GPU timer)
+    memcpy(r, queryCpu(q->slot), 16);
+    // the timer ticks at 384/625 GHz (bottleneck.c measures 1.6273 ns a tick against the CPU's clock)
+    *v = q->timestamp ? GLuint64(r[1] / 384u * 625u + r[1] % 384u * 625u / 384u) : GLuint64(r[0]);
+}
+
 GLsync x_glFenceSync(GLenum, GLbitfield) {
     Sync* s = new Sync;
     s->serial = currentSerial();
@@ -757,13 +815,17 @@ void x_glLinkProgram(GLuint p) {
     if (!linkProgram(*pr, p)) logmsg("gldk: program %u does not link: %.400s", p, pr->log.c_str());
 }
 void x_glGetProgramiv(GLuint p, GLenum pname, GLint* v) {
-    Program* pr = g_programs.get(p);
     *v = 0;
+    if (pname == 0x91B1) {  // GL_COMPLETION_STATUS_KHR: asked without waiting (SMS_GX_DK_ASYNC_LINK, shader.cpp)
+        Program* pr = g_programs.peek(p);
+        *v = pr && !linkDone(*pr) ? GL_FALSE : GL_TRUE;
+        return;
+    }
+    Program* pr = g_programs.get(p);
     if (!pr) return;
     switch (pname) {
         case GL_LINK_STATUS: *v = pr->linked ? GL_TRUE : GL_FALSE; break;
         case GL_INFO_LOG_LENGTH: *v = GLint(pr->log.size() + 1); break;
-        case 0x91B1: *v = GL_TRUE; break;  // GL_COMPLETION_STATUS_KHR: linked in glLinkProgram already
         default: break;
     }
 }
@@ -803,6 +865,12 @@ GLint x_glGetUniformLocation(GLuint p, const GLchar* name) {
     if (it == pr->uniformLoc.end() || n == pr->uniformNames.end() || idx < 0 || idx >= n->second) return -1;
     return it->second + idx;
 }
+GLint x_glGetAttribLocation(GLuint p, const GLchar* name) {
+    Program* pr = g_programs.get(p);
+    if (!pr || !name || !pr->linked) return -1;
+    auto it = pr->attribOut.find(name);
+    return it == pr->attribOut.end() ? -1 : GLint(it->second);
+}
 GLuint x_glGetUniformBlockIndex(GLuint p, const GLchar* name) {
     Program* pr = g_programs.get(p);
     if (!pr || !name) return GL_INVALID_INDEX;
@@ -823,6 +891,10 @@ void setUniform(GLint loc, uint32_t comps, uint32_t count, const uint32_t* words
         return;
     }
     const Loc& L = it->second;
+    if (L.cols) {
+        note("a glUniform*v at a matrix's location (glUniformMatrix*fv sets those)");
+        return;
+    }
     count = std::min(count, L.remaining);
     for (uint32_t e = 0; e < count; e++) {
         if (L.kind == 1) {
@@ -837,6 +909,35 @@ void setUniform(GLint loc, uint32_t comps, uint32_t count, const uint32_t* words
         }
     }
 }
+// glUniformMatrix*fv: count matrices of cols x cols floats (column-major, or row-major with transpose), each column into its
+// std140 vec4
+void setUniformMatrix(GLint loc, uint32_t cols, uint32_t count, GLboolean transpose, const GLfloat* v) {
+    Program* p = g_programs.get(S.prog);
+    if (!p || loc < 0 || !v) return;
+    auto it = p->locs.find(loc);
+    if (it == p->locs.end() || it->second.cols != cols) {
+        note("a glUniformMatrix at a location that is not a matrix of that size");
+        return;
+    }
+    const Loc& L = it->second;
+    count = std::min(count, L.remaining);
+    for (uint32_t e = 0; e < count; e++) {
+        const GLfloat* m = v + size_t(e) * cols * cols;
+        for (uint32_t c = 0; c < cols; c++) {
+            float col[4] = {0, 0, 0, 0};
+            for (uint32_t r = 0; r < cols; r++) col[r] = transpose ? m[r * cols + c] : m[c * cols + r];
+            const size_t at = L.off + size_t(e) * L.stride + size_t(c) * 16;
+            const size_t n = size_t(cols) * 4;
+            if (at + n <= p->shadow.size() && memcmp(&p->shadow[at], col, n)) {
+                memcpy(&p->shadow[at], col, n);
+                p->dirty = true;
+            }
+        }
+    }
+}
+void x_glUniformMatrix3fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* v) { setUniformMatrix(loc, 3, uint32_t(n), t, v); }
+void x_glUniformMatrix4fv(GLint loc, GLsizei n, GLboolean t, const GLfloat* v) { setUniformMatrix(loc, 4, uint32_t(n), t, v); }
+void x_glUniform3fv(GLint loc, GLsizei n, const GLfloat* v) { setUniform(loc, 3, uint32_t(n), reinterpret_cast<const uint32_t*>(v)); }
 void x_glUniform1i(GLint loc, GLint v) { setUniform(loc, 1, 1, reinterpret_cast<const uint32_t*>(&v)); }
 void x_glUniform1f(GLint loc, GLfloat v) { setUniform(loc, 1, 1, reinterpret_cast<const uint32_t*>(&v)); }
 void x_glUniform2f(GLint loc, GLfloat a, GLfloat b) {
@@ -868,12 +969,14 @@ const ProcEntry kObjectProcs[] = {
     P(glFramebufferRenderbuffer), P(glCheckFramebufferStatus), P(glGenRenderbuffers), P(glDeleteRenderbuffers),
     P(glBindRenderbuffer), P(glRenderbufferStorage), P(glRenderbufferStorageMultisample),
     P(glGenQueries), P(glDeleteQueries), P(glBeginQuery), P(glEndQuery), P(glGetQueryObjectuiv),
+    P(glQueryCounter), P(glGetQueryObjectui64v),
     P(glFenceSync), P(glClientWaitSync), P(glDeleteSync),
     P(glCreateShader), P(glShaderSource), P(glCompileShader), P(glGetShaderiv), P(glGetShaderInfoLog), P(glDeleteShader),
     P(glCreateProgram), P(glAttachShader), P(glLinkProgram), P(glGetProgramiv), P(glGetProgramInfoLog), P(glUseProgram),
     P(glDeleteProgram), P(glBindAttribLocation), P(glBindFragDataLocation), P(glGetUniformLocation),
     P(glGetUniformBlockIndex), P(glUniformBlockBinding), P(glUniform1i), P(glUniform1iv), P(glUniform2iv), P(glUniform4iv),
     P(glUniform1f), P(glUniform2f), P(glUniform1fv), P(glUniform2fv), P(glUniform4fv),
+    P(glGetAttribLocation), P(glUniform3fv), P(glUniformMatrix3fv), P(glUniformMatrix4fv),
     P(glProgramParameteri), P(glMaxShaderCompilerThreadsKHR),
 };
 #undef P
@@ -887,6 +990,7 @@ DkImageFormat dkFormat(GLenum f, bool& compressed, bool& depth, uint32_t& bpp) {
     switch (f) {
         case GL_RGBA8: case GL_RGBA: return DkImageFormat_RGBA8_Unorm;
         case GL_RGBA32F: bpp = 16; return DkImageFormat_RGBA32_Float;
+        case GL_R8: bpp = 1; return DkImageFormat_R8_Unorm;  // (99zv) single-channel EFB copies (SMS_GX_COPY_R8)
         case GL_DEPTH_COMPONENT24: case GL_DEPTH_COMPONENT: case GL_DEPTH24_STENCIL8: case GL_DEPTH_COMPONENT32:
         case GL_DEPTH_COMPONENT16: case GL_DEPTH_COMPONENT32F:
             depth = true;
@@ -901,10 +1005,43 @@ DkImageFormat dkFormat(GLenum f, bool& compressed, bool& depth, uint32_t& bpp) {
     }
 }
 
+DkGpuAddr g_lastColor = ~DkGpuAddr(0), g_lastDepth = ~DkGpuAddr(0);
+static bool envOn(const char* name, bool def) {
+    const char* e = getenv(name);
+    return e && *e ? atoi(e) != 0 : def;
+}
+bool leanBarriers() {
+    static int on = -1;
+    if (on < 0) {
+        on = envOn("SMS_GX_DK_LEAN_BARRIERS", true) ? 1 : 0;
+        logmsg("gldk: barriers %s (SMS_GX_DK_LEAN_BARRIERS)", on ? "without L2 flushes, none within a render pass" : "as before (L2 flushed at each)");
+    }
+    return on != 0;
+}
+bool leanClears() {
+    static int on = -1;
+    if (on < 0) {
+        on = envOn("SMS_GX_DK_LEAN_CLEARS", true) ? 1 : 0;
+        logmsg("gldk: clears %s (SMS_GX_DK_LEAN_CLEARS)", on ? "without a full barrier after them" : "with a full barrier after them, as before");
+    }
+    return on != 0;
+}
+bool compressTargets() {
+    static int on = -1;
+    if (on < 0) {
+        on = envOn("SMS_GX_DK_COMPRESS", false) ? 1 : 0;
+        logmsg("gldk: render targets %s (SMS_GX_DK_COMPRESS)", on ? "compressed by the GPU" : "uncompressed");
+    }
+    return on != 0;
+}
+
 void imageBarrier() {
     if (!g_imagesDirty) return;
     // Zcull only after a depth was filled by a clear (g_zcullDirty): the invalidate with render targets bound hung the GPU
-    barrier(DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | (g_zcullDirty ? DkInvalidateFlags_Zcull : 0));
+    // (99zo: the L2 only for SMS_GX_DK_LEAN_BARRIERS=0: uploads come from memory the CPU wrote before the segment was
+    // submitted, which deko3d's flush makes visible; the copy engine writes through the L2 like the other GPU units)
+    barrier(DkBarrier_Full, DkInvalidateFlags_Image | (leanBarriers() ? 0 : DkInvalidateFlags_L2Cache) |
+                                (g_zcullDirty ? DkInvalidateFlags_Zcull : 0));
     g_imagesDirty = g_zcullDirty = false;
 }
 
@@ -960,7 +1097,15 @@ bool makeTexture(Texture& t, GLuint name) {
         for (uint32_t d = std::max(t.lv[0].w, t.lv[0].h); d > 1; d >>= 1) chain++;
         n = std::max(n, std::min<uint32_t>(chain, uint32_t(t.maxLevel) + 1));
     }
-    const uint32_t flags = t.compressed ? DkImageFlags_Usage2DEngine : DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;  // the 2D engine does the uploads' copies
+    uint32_t flags = t.compressed ? DkImageFlags_Usage2DEngine : DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;  // the 2D engine does the uploads' copies
+    // why (99zp, SMS_GX_DK_COMPRESS=1 on, off by default until measured on the console): Mesa (nouveau) never used the
+    // GPU's colour and depth compression on the Switch. The EFB, the XFB and their depth take it here: fewer bytes per
+    // depth test, blend and clear at 1.5x and 2x. Only big render targets the game never fills from the CPU (each image
+    // becomes a big page, 128 KiB, of the heap; small EFB copies stay as they were); the GPU's own units read and write a
+    // compressed image through its L2 like any other, only the CPU (never here: the heap has no CPU mapping) and the
+    // display could not, and the window's images are not among them.
+    if (!t.compressed && t.rt && n == 1 && t.lv[0].w >= 512 && t.lv[0].h >= 256 && t.lv[0].data.empty() && compressTargets())
+        flags |= DkImageFlags_HwCompression;
     if (!makeImage(t, t.fmt, t.lv[0].w, t.lv[0].h, n, flags)) return false;
     for (uint32_t l = 0; l < n && l < t.lv.size(); l++) {
         if (t.lv[l].set) uploadLevel(t, l);

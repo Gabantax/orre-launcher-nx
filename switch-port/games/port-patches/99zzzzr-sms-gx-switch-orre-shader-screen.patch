@@ -1,0 +1,43 @@
+# why: the shader screen in the Orre Launcher's look (games/src/host/orrepanel.c orre_loading): Inter on black at 1280 x 720, the gold progress line, as the packs' loading screen (preload.cpp)
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -3,6 +3,9 @@
+ // cached by the bytes of the state that shapes the code; everything numeric
+ // (matrices, colours, references) is a uniform.
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "../../../host/orrepanel.h"   // (the shader screen in the Orre Launcher's look)
++#endif
+ #include "sms_gx/gx_pc.h"
+ #include "gx_glthread.h"
+ #include "gl_funcs.h"
+@@ -1222,6 +1225,20 @@
+ // program costs its compile once on a console and never while the game runs. What was prepared is
+ // kept beside the key cache (<key cache>.prepared); later starts prepare only what is new, and make
+ // the rest in the background from the driver's cache. SMS_GX_PREPARE=0 leaves it out.
++#ifdef __SWITCH__
++// the Orre Launcher's look (games/src/host/orrepanel.c orre_loading): Inter on black, the gold progress line
++static void prepareScreen(size_t done, size_t total, bool fresh) {
++    static OrreCanvas c = {nullptr, 0, 0};
++    char n[64];
++    snprintf(n, sizeof n, "%zu / %zu", done, total);
++    orre_loading(&c, 1280, 720, fresh ? "Preparing shaders" : "Loading shaders",
++                 fresh ? "This happens only on the first start and after new content." : "From this console's shader cache.", n,
++                 total ? double(done) / double(total) : 1.0);
++    if (!c.px) return;
++    const std::vector<uint8_t> px(c.px, c.px + size_t(c.w) * c.h * 4);
++    glt::sync([&] { showStatusImage(px, c.w, c.h); });
++}
++#else
+ static void prepareScreen(size_t done, size_t total, bool fresh) {
+     const int w = 640, h = 360;
+     std::vector<uint8_t> px(size_t(w) * h * 4, 0);
+@@ -1243,6 +1260,7 @@
+     centred(n, 228, grey, 2);
+     glt::sync([&] { showStatusImage(px, w, h); });
+ }
++#endif
+ 
+ static void prepareShaders(std::vector<ProgramKey>& todo, const std::string& preparedPath, bool fresh) {
+     const auto t0 = std::chrono::steady_clock::now();

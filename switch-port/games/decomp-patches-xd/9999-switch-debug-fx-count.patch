@@ -1,0 +1,255 @@
+# why (DEBUG, removable; Switch): XD's Overheat is GPU bound (25-36 ms GPU a heavy frame at 460.8 MHz); to learn on the console whether its particles draw what cannot be seen, COLO_FX_COUNT=1 (host/horizon.c) counts each frame's particles where the GPU's values are made: peParticleContainer::Render (one draw of the container's list) and peParticleNode::Render (a particle on its own) read each drawn quad's corners and colours from the buffer the GPU reads, and count by blend mode those that change nothing (alpha 0 for source-alpha blends, colour 0 for additive and subtracting ones), faint additive ones, quads of no area, and quads drawn again in one frame and layer (same corners, colours, textures, mode); the distortion, shape, model and strip containers drawn are counted too. GSgfxRender hands a frame's counts to the host. Nothing is drawn differently; unset or 0: one test a container. The renderer's counts: port patch 99zzzzf-sms-gx-switch-fx-count.
+diff --git a/src/game/pxdvs/GSAPI/GSgfxM/render.cpp b/src/game/pxdvs/GSAPI/GSgfxM/render.cpp
+index c0b8fbf..94a07f1 100644
+--- a/src/game/pxdvs/GSAPI/GSgfxM/render.cpp
++++ b/src/game/pxdvs/GSAPI/GSgfxM/render.cpp
+@@ -269,7 +269,13 @@ static inline void setupFirstFrameImpl() {
+     GSgfxTokenMarkFrame();
+ }
+ 
++#ifdef COLO_SWITCH
++extern "C" void colo_fx_frame(void);   /* (port, Switch, DEBUG) COLO_FX_COUNT: GSparticle/peParticle.cpp */
++#endif
+ extern "C" void GSgfxRender(void) {
++#ifdef COLO_SWITCH
++    colo_fx_frame();   /* (port, Switch, DEBUG) COLO_FX_COUNT: the frame drawn last is counted */
++#endif
+     f32 dt = GSgfxVideoGetLastRenderTime();
+     GSgfxRenderModuleDoPreUpdate(dt);
+     switch (gsgfx_gpu_mode) {
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/peDistortion.cpp b/src/game/pxdvs/GSAPI/GSparticle/peDistortion.cpp
+index b4de502..90cc729 100644
+--- a/src/game/pxdvs/GSAPI/GSparticle/peDistortion.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/peDistortion.cpp
+@@ -525,12 +525,19 @@ static inline bool canRender(peDistortionContainer* c) {
+ }
+ 
+ extern "C++" {
++#ifdef COLO_SWITCH
++extern "C" s32 colo_fxc_on;                          /* (port, Switch, DEBUG) COLO_FX_COUNT, peParticle.cpp */
++extern "C" void colo_fx_count_container(u32 field);
++#endif
+ void peDistortionContainer::Render() {
+     u32 temp_r31;
+     GSgfxVF *var_r31;
+ 
+     if (THIS_F(u8 *, 0x19, started)) {
+         if (canRender(this)) {
++#ifdef COLO_SWITCH
++            if (colo_fxc_on > 0) colo_fx_count_container(10);   /* COLO_FX_COUNT (peParticle.cpp): a distortion (heat haze) container drawn */
++#endif
+             ((peRenderContainer*)((peRenderContainer *) this))->ResolveMultipleSwap();
+             temp_r31 = GC_AT(u32, THIS_F(u8 **, 0x54, data), 0);
+             if (temp_r31 & 0x100) {
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/peModel.cpp b/src/game/pxdvs/GSAPI/GSparticle/peModel.cpp
+index 43194ac..6348cd2 100644
+--- a/src/game/pxdvs/GSAPI/GSparticle/peModel.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/peModel.cpp
+@@ -473,9 +473,16 @@ inline void peModelNode::Render(_peModel* m) {
+     }
+ }
+ 
++#ifdef COLO_SWITCH
++extern "C" s32 colo_fxc_on;                          /* (port, Switch, DEBUG) COLO_FX_COUNT, peParticle.cpp */
++extern "C" void colo_fx_count_container(u32 field);
++#endif
+ void peModelContainer::Render() {
+     if (started) {
+         if (canRender(this)) {
++#ifdef COLO_SWITCH
++            if (colo_fxc_on > 0) colo_fx_count_container(12);   /* COLO_FX_COUNT (peParticle.cpp): a model container drawn */
++#endif
+             if (!(model->flags & 0x40)) {
+                 GScamera* cam = GScameraGetActiveCamera();
+                 if (cam == 0) {
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/peParticle.cpp b/src/game/pxdvs/GSAPI/GSparticle/peParticle.cpp
+index 2a68fb1..60cba30 100644
+--- a/src/game/pxdvs/GSAPI/GSparticle/peParticle.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/peParticle.cpp
+@@ -730,12 +730,126 @@ static inline bool canRender(peParticleContainer* c) {
+     return false;
+ }
+ 
++#ifdef COLO_SWITCH
++/* (port, Switch, DEBUG removable) COLO_FX_COUNT=1 (host/horizon.c): counts what the particles drawn give the GPU to do
++ * that cannot be seen, nothing drawn differently. Each particle is one quad whose 4 corners and colour(s) the GPU reads
++ * from the container's buffer (out: 4 corners, then colour at 0x30, the second colour at 0x34 when flags bit 25), the same
++ * colour index for all 4 corners, so a particle's TEV result is the texel times one colour (particleEngineSetupTevStages):
++ * alpha RASA*TEXA (the second colour's alpha in the two-colour format without blended textures), colour RASC*TEXC (two
++ * colours: zero only when both are). The alpha compare is ALWAYS and depth is not written (particleEngineSetDefault-
++ * RenderState), so every covered pixel is shaded and blended. Blend modes (particleEngineSetupBlendMode, hw.blend =
++ * type, src, dst, logic op): 0 BLEND SRCALPHA/ONE (no-op at alpha 0 or colour 0), 1 SUBTRACT (no-op at colour 0),
++ * 2 BLEND SRCALPHA/INVSRCALPHA (no-op at alpha 0), 3 ONE/ZERO and 4-7 logic ops: not judged. */
++extern "C" int colo_fx_count_mode(void);                    /* host/horizon.c */
++extern "C" void colo_fx_count_put(u32 field, u32 value);    /* host/horizon.c: one of the frame's counts */
++extern "C" void colo_fx_count_frame(void);                  /* host/horizon.c: the frame's counts are all put */
++enum {
++    COLO_FXC_DRAWN, COLO_FXC_NODE, COLO_FXC_NOOP_ALPHA, COLO_FXC_NOOP_COLOUR, COLO_FXC_FAINT, COLO_FXC_NOT_JUDGED,
++    COLO_FXC_ZERO, COLO_FXC_DUP, COLO_FXC_DUP_REPLACE, COLO_FXC_CONTAINERS, COLO_FXC_DISTORT, COLO_FXC_SHAPE,
++    COLO_FXC_MODEL, COLO_FXC_STRIP, COLO_FXC_LOST, COLO_FXC_MODE0, COLO_FXC_N = COLO_FXC_MODE0 + 8
++};
++extern "C" { s32 colo_fxc_on = -1; }   /* -1 not asked yet, 0 off, 1 counting */
++static u32 colo_fxc[COLO_FXC_N];
++enum { COLO_FXC_HASH_N = 4096 };       /* a frame's particles told apart by a 64-bit hash */
++static u64 colo_fxc_hash[COLO_FXC_HASH_N];
++static u32 colo_fxc_stamp[COLO_FXC_HASH_N];
++static u32 colo_fxc_gen = 1;
++
++/* (GSparticle's other containers' Render, peDistortion/peShape/peModel/peParticleStrip.cpp) one drawn */
++extern "C" void colo_fx_count_container(u32 field) { if (field < COLO_FXC_N) colo_fxc[field]++; }
++
++/* (GSgfxRender, GSgfxM/render.cpp) a frame ends: its counts go to the host */
++extern "C" void colo_fx_frame(void)
++{
++    u32 i;
++    if (colo_fxc_on < 0) colo_fxc_on = colo_fx_count_mode() > 0;
++    if (colo_fxc_on <= 0) return;
++    for (i = 0; i < COLO_FXC_N; i++) {
++        if (colo_fxc[i]) colo_fx_count_put(i, colo_fxc[i]);
++        colo_fxc[i] = 0;
++    }
++    colo_fx_count_frame();
++    if (++colo_fxc_gen == 0) {
++        for (i = 0; i < COLO_FXC_HASH_N; i++) colo_fxc_stamp[i] = 0;
++        colo_fxc_gen = 1;
++    }
++}
++
++static u64 colo_fxc_mix(u64 h, const void* p, u32 n)
++{
++    const u8* b = (const u8*)p;
++    while (n--) h = (h ^ *b++) * 0x100000001B3ull;
++    return h;
++}
++
++/* one particle drawn: `out` its corners and colours as the GPU reads them, tex0/tex1 its textures (tex1 0 without
++ * blended textures) */
++static void colo_fx_count_particle(const char* out, u32 flags, s32 tex0, s32 tex1)
++{
++    const Vec* c = (const Vec*)out;
++    const GSColor* k = (const GSColor*)(out + 0x30);
++    const GSColor* k2 = (const GSColor*)(out + 0x34);
++    const u32 mode = flags & 7, dual = (flags >> 25) & 1;
++    const u32 blendTex = (flags & 0x100000) && (flags & 0xC00000) == 0xC00000;
++    const u32 a = (dual && !blendTex) ? k2->a : k->a;
++    const int rgb0 = k->r == 0 && k->g == 0 && k->b == 0 && (!dual || (k2->r == 0 && k2->g == 0 && k2->b == 0));
++    colo_fxc[COLO_FXC_DRAWN]++;
++    colo_fxc[COLO_FXC_MODE0 + mode]++;
++    if ((mode == 0 || mode == 2) && a == 0) colo_fxc[COLO_FXC_NOOP_ALPHA]++;
++    else if ((mode == 0 || mode == 1) && rgb0) colo_fxc[COLO_FXC_NOOP_COLOUR]++;
++    else if (mode == 0 && !dual) {
++        /* additive with source alpha: what it adds even under a texel of 255 is below half an 8-bit step */
++        u32 m = k->r > k->g ? k->r : k->g;
++        if (k->b > m) m = k->b;
++        if (m * a < 128) colo_fxc[COLO_FXC_FAINT]++;
++    } else if (mode >= 3) colo_fxc[COLO_FXC_NOT_JUDGED]++;
++    {   /* no area: the quad's diagonals' cross product is zero (all of it on a line or a point) */
++        const f32 ax = c[2].x - c[0].x, ay = c[2].y - c[0].y, az = c[2].z - c[0].z;
++        const f32 bx = c[3].x - c[1].x, by = c[3].y - c[1].y, bz = c[3].z - c[1].z;
++        const f32 x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
++        if (x * x + y * y + z * z == 0.0f) colo_fxc[COLO_FXC_ZERO]++;
++    }
++    {   /* drawn again this frame in the same layer: the same corners, colours, textures and blend mode */
++        const s32 layer = M2C_NAMED(g_current_layer, s32 *, 0x28, id);
++        u64 h = 0xCBF29CE484222325ull;
++        u32 i, n;
++        h = colo_fxc_mix(h, out, dual ? 0x38 : 0x34);
++        h = colo_fxc_mix(h, &tex0, 4);
++        h = colo_fxc_mix(h, &tex1, 4);
++        h = colo_fxc_mix(h, &flags, 4);
++        h = colo_fxc_mix(h, &layer, 4);
++        for (i = (u32)(h ^ (h >> 32)) & (COLO_FXC_HASH_N - 1), n = 0; n < 16; n++, i = (i + 1) & (COLO_FXC_HASH_N - 1)) {
++            if (colo_fxc_stamp[i] != colo_fxc_gen) {
++                colo_fxc_stamp[i] = colo_fxc_gen;
++                colo_fxc_hash[i] = h;
++                break;
++            }
++            if (colo_fxc_hash[i] == h) {
++                colo_fxc[mode == 3 ? COLO_FXC_DUP_REPLACE : COLO_FXC_DUP]++;
++                break;
++            }
++        }
++        if (n == 16) colo_fxc[COLO_FXC_LOST]++;
++    }
++}
++#endif
++
+ void peParticleContainer::Render() {
+     if (started) {
+         if (canRender(this)) {
+             ResolveMultipleSwap();
+             u32 flags = GC_AT(u32, data, 0);
+             u32 tex = (flags >> 25) & 1;
++#ifdef COLO_SWITCH
++            if (colo_fxc_on > 0) {   /* COLO_FX_COUNT: the container drawn, and (one draw of its list) its particles */
++                colo_fxc[COLO_FXC_CONTAINERS]++;
++                if (!(flags & 0x100000) && (&bufA)[cur] != NULL) {
++                    const s32 t0 = GC_AT(s32, data, 0x54);
++                    for (peNode* n = activeList; n != 0; n = PE_NODE_LINK28(n))
++                        colo_fx_count_particle((const char*)(&bufA)[cur] + PE_NODE_F(n, u16, 0x30) * (tex ? 0x38 : 0x34), flags, t0, 0);
++                }
++            }
++#endif
+             if (flags & 0x200) {
+                 setCull(g_current_layer, 2);
+             } else {
+@@ -1049,6 +1163,13 @@ void peParticleNode::Render(_peParticle* part, GSgfxDL* dl, char* colors) {
+         s32 t1 = PE_TEXW(tex, frame + 1);
+         particleEngineSetupTexture(0, t1, (flags >> 12) & 3, (flags >> 14) & 3, (flags & 0x80) ? GS_TEXFILTER_LINEAR : GS_TEXFILTER_NEAR,
+                                    (flags & 0x100) ? GS_TEXFILTER_LINEAR : GS_TEXFILTER_NEAR);
++#ifdef COLO_SWITCH
++        if (colo_fxc_on > 0) {   /* COLO_FX_COUNT: this particle, drawn on its own */
++            const s32 t2 = (flags & 0x400000) && ((flags >> 23) & 1) ? PE_TEXW(tex, frame + 2) : 0;
++            colo_fxc[COLO_FXC_NODE]++;
++            colo_fx_count_particle(colors + PE_NODE_F(this, u16, 0x30) * (dual ? 0x38 : 0x34), flags, t1, t2);
++        }
++#endif
+         g_current_layer->beginSurface(4);
+         u16* src;
+         u16 ofs = PE_NODE_F(this, u16, 0x32) * 4;
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/peParticleStrip.cpp b/src/game/pxdvs/GSAPI/GSparticle/peParticleStrip.cpp
+index 581e43a..5487ba0 100644
+--- a/src/game/pxdvs/GSAPI/GSparticle/peParticleStrip.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/peParticleStrip.cpp
+@@ -634,9 +634,16 @@ static inline void setCull(GSgfxLayer* layer, s32 mode) {
+ }
+ 
+ extern "C++" {
++#ifdef COLO_SWITCH
++extern "C" s32 colo_fxc_on;                          /* (port, Switch, DEBUG) COLO_FX_COUNT, peParticle.cpp */
++extern "C" void colo_fx_count_container(u32 field);
++#endif
+ void peParticleStripContainer::Render() {
+     if (started) {
+         if (canRender(this)) {
++#ifdef COLO_SWITCH
++            if (colo_fxc_on > 0) colo_fx_count_container(13);   /* COLO_FX_COUNT (peParticle.cpp): a strip container drawn */
++#endif
+             ResolveMultipleSwap();
+             u32 flags = GC_AT(u32, data, 0);
+             u32 tex = (flags >> 18) & 1;
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/peShape.cpp b/src/game/pxdvs/GSAPI/GSparticle/peShape.cpp
+index 06ab046..778f133 100644
+--- a/src/game/pxdvs/GSAPI/GSparticle/peShape.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/peShape.cpp
+@@ -466,6 +466,10 @@ static inline bool canRender(peShapeContainer* c) {
+ 
+ extern "C++" {
+ #pragma push
++#ifdef COLO_SWITCH
++extern "C" s32 colo_fxc_on;                          /* (port, Switch, DEBUG) COLO_FX_COUNT, peParticle.cpp */
++extern "C" void colo_fx_count_container(u32 field);
++#endif
+ void peShapeContainer::Render() {
+     peShapeNode *var_r30_2;
+     s32 temp_r31;
+@@ -474,6 +478,9 @@ void peShapeContainer::Render() {
+ 
+     if (THIS_F(u8 *, 0x19, started)) {
+         if (canRender(this)) {
++#ifdef COLO_SWITCH
++            if (colo_fxc_on > 0) colo_fx_count_container(11);   /* COLO_FX_COUNT (peParticle.cpp): a shape container drawn */
++#endif
+             temp_r31 = GC_AT(s32, THIS_F(_peShape **, 0x20, shape), 0);
+             if (temp_r31 & 0x800) {
+                 {

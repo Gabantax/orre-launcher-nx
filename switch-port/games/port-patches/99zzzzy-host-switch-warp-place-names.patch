@@ -1,0 +1,75 @@
+# why: the warp menu's place names on the Switch: the game's Latin-1 letters (é, a language pack's ä ö ü ß) kept as UTF-8, as Inter draws them (the old ASCII font made é an e and the rest ?), and the port's own fallback name (Area %u) through the menu language
+diff --git a/host/cheathooks.c b/host/cheathooks.c
+--- a/host/cheathooks.c
++++ b/host/cheathooks.c
+@@ -27,6 +27,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __SWITCH__
++#include "trtext.h"   /* the port's own words through the menu language */
++#endif
+ 
+ extern u32 pokemonGetStatus(gptr pokemon, u32 species, u32 field, u32 index);
+ extern void pokemonSetStatus(gptr pokemon, u32 species, u32 field, u32 index, u32 value);
+@@ -244,7 +247,17 @@ static void text_from_game(char* out, size_t size, gptr s)
+         if (!c) break;
+         if (c == 0xFFFF) { s += 2; continue; }   /* a control code and its argument */
+         if (c >= 0x20 && c < 0x7F) out[n++] = (char)c;
++#ifdef __SWITCH__
++        /* the Switch draws the menu with Inter (host/orrepanel.c): the game's Latin-1 (é, a language pack's ä ö ü ß)
++         * as UTF-8, whole or not at all */
++        else if (c >= 0xA0 && c <= 0xFF) {
++            if (n + 2 >= size) break;
++            out[n++] = (char)(0xC0 | c >> 6);
++            out[n++] = (char)(0x80 | (c & 0x3F));
++        }
++#else
+         else if (c == 0xE9) out[n++] = 'e';   /* stb_easy_font has ASCII only */
++#endif
+         else if (c >= 0x80) out[n++] = '?';
+     }
+     out[n] = 0;
+@@ -271,7 +284,11 @@ void colo_warp_field_tick(void)
+         char place[PORT_WARP_WORLD_LEN];
+         const u32 key = floorDataBiosGetPlaceName(f);
+         text_from_game(place, sizeof place, key ? GSmsgGetGSchar(key) : 0);
++#ifdef __SWITCH__
++        if (!place[0]) snprintf(place, sizeof place, TRF("Area %u"), rd8(f + 1));
++#else
+         if (!place[0]) snprintf(place, sizeof place, "Area %u", rd8(f + 1));
++#endif
+         PortWarpEntry* e = &list[n++];
+         const u32 id = rd32(f + 0xC);
+         snprintf(e->name, sizeof e->name, "%s", place);   /* numbered below if the area has more than one */
+diff --git a/host/xd/cheathooks.c b/host/xd/cheathooks.c
+--- a/host/xd/cheathooks.c
++++ b/host/xd/cheathooks.c
+@@ -29,6 +29,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __SWITCH__
++#include "../trtext.h"   /* the port's own words through the menu language */
++#endif
+ 
+ extern u32 pokemonGetStatus(gptr pokemon, u32 species, u32 field, u32 index);
+ extern gptr savedataGetStatus(u32 index, u32 type);
+@@ -255,7 +258,17 @@ static void text_from_game(char* out, size_t size, gptr s)
+         if (!c) break;
+         if (c == 0xFFFF) { s += 2; continue; }   /* a control code and its argument */
+         if (c >= 0x20 && c < 0x7F) out[n++] = (char)c;
++#ifdef __SWITCH__
++        /* the Switch draws the menu with Inter (host/orrepanel.c): the game's Latin-1 (é, a language pack's ä ö ü ß)
++         * as UTF-8, whole or not at all */
++        else if (c >= 0xA0 && c <= 0xFF) {
++            if (n + 2 >= size) break;
++            out[n++] = (char)(0xC0 | c >> 6);
++            out[n++] = (char)(0x80 | (c & 0x3F));
++        }
++#else
+         else if (c == 0xE9) out[n++] = 'e';   /* stb_easy_font has ASCII only */
++#endif
+         else if (c >= 0x80) out[n++] = '?';
+     }
+     out[n] = 0;

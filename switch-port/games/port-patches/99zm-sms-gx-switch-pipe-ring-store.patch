@@ -1,0 +1,54 @@
+# why: XD records its GX commands into a FIFO ring in game memory, and every GXPC_Write8/16/32 (the game's own pipe
+# writes, colo_GXLoadTexObj) went through pipePut's wrap loop, a memmove call for 1 to 4 bytes (about 0.2-0.3 ms a frame
+# in XD's busy field, estimated from a console profile). A write that ends before the ring's end is stored before the loop. Same bytes, write pointer
+# and wrap count. A/B: SMS_GX_PIPE_STORE=0 in settings.txt. Test: games/tests/opt/pipering_test.py.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -1811,6 +1811,10 @@
+ static uint8_t* s_ringBase = nullptr;
+ static uint8_t* s_ringEnd = nullptr;
+ static uint32_t s_ringWraps = 0;
++#ifdef __SWITCH__
++// The ring's end while a write that ends before it may be stored at once (pipePut), else 0
++static uint8_t* s_ringFast = nullptr;
++#endif
+ }  // namespace gx
+ // the buffer, its length and how far the inline writers may fill it (gx_pc.h)
+ extern "C" {
+@@ -1849,12 +1853,19 @@
+     }
+     s_redirect = s_redirectStart = dest;
+     s_ringBase = s_ringEnd = nullptr;
++#ifdef __SWITCH__
++    s_ringFast = nullptr;
++#endif
+     pipeFastUpdate();
+ }
+ void setPipeRedirectRing(uint8_t* dest, uint8_t* base, uint8_t* end) {
+     setPipeRedirect(dest);
+     s_ringBase = base;
+     s_ringEnd = end;
++#ifdef __SWITCH__
++    static const bool store = [] { const char* e = getenv("SMS_GX_PIPE_STORE"); return !(e && !strcmp(e, "0")); }();
++    s_ringFast = store && base && end > base ? end : nullptr;
++#endif
+ }
+ uint8_t* getPipeRedirect() { return s_redirect; }
+ void getPipeRing(uint8_t** base, uint8_t** end) { *base = s_ringBase; *end = s_ringEnd; }
+@@ -1886,6 +1897,15 @@
+ 
+ static inline void pipePut(const uint8_t* bytes, uint32_t n) {
+     if (s_redirect) {
++#ifdef __SWITCH__
++        // a write that ends before the ring's end, before the loop: with n known here (GXPC_Write8/16/32) it is one
++        // store; in the loop it was a memmove call
++        if (s_redirect < s_ringFast && n < uint32_t(s_ringFast - s_redirect)) {
++            memcpy(s_redirect, bytes, n);
++            s_redirect += n;
++            return;
++        }
++#endif
+         if (s_ringEnd && s_ringBase && s_ringEnd > s_ringBase) {   // the FIFO wraps: on at its base
+             while (n > 0) {
+                 uint32_t space = s_redirect < s_ringEnd ? uint32_t(s_ringEnd - s_redirect) : 0;

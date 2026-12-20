@@ -107,7 +107,7 @@ static void choose_window(void)
 /* What was mapped, so colo_horizon_release can give it back: a homebrew NRO runs in the Homebrew loader's process, and
  * the next NRO it loads (the other game, or the menu) needs the heap pages and addresses this one took. */
 enum { MAP_CODE, MAP_VIEW, MAP_SHARED };
-static struct { u8 kind; u64 dst, src, size; Handle h; } maps[64];
+static struct { u8 kind; u64 dst, src, size; Handle h; } maps[256];
 static int nmaps;
 static void note_map(int kind, u64 dst, u64 src, u64 size, Handle h)
 {
@@ -328,10 +328,15 @@ void colo_horizon_release(void)
         else if (maps[i].kind == MAP_CODE) {
             svcSetProcessMemoryPermission(proc, maps[i].dst, maps[i].size, Perm_Rw);
             rc = svcUnmapProcessCodeMemory(proc, maps[i].dst, maps[i].src, maps[i].size);
-        } else { rc = svcUnmapSharedMemory(maps[i].h, (void*)(uintptr_t)maps[i].dst, maps[i].size); svcCloseHandle(maps[i].h); }
+        } else {
+            rc = svcUnmapSharedMemory(maps[i].h, (void*)(uintptr_t)maps[i].dst, maps[i].size);
+            int more = 0;   /* (MEM1's views share one handle: closed after the last of them) */
+            for (int j = 0; j < i; j++) more |= maps[j].kind == MAP_SHARED && maps[j].h == maps[i].h;
+            if (!more) svcCloseHandle(maps[i].h);
+        }
         if (R_FAILED(rc)) { bad++; colo_log("horizon: cannot give back %llx (%#llx bytes, kind %d): rc %#x\n", (unsigned long long)maps[i].dst, (unsigned long long)maps[i].size, maps[i].kind, rc); }
     }
-    if (mem1 && !use_codemem) { svcCloseHandle(mem1); mem1 = 0; }
+    mem1 = 0;
     if (window_rv) { virtmemLock(); virtmemRemoveReservation(window_rv); virtmemUnlock(); window_rv = NULL; }
     colo_log("horizon: %d mappings given back%s\n", nmaps - bad, bad ? " (some failed)" : "");
     /* what the next NRO needs plain: the loader reads it into the start of the heap, where this NRO was, and maps it as
@@ -487,11 +492,14 @@ int colo_dsp_budget(void)
 }
 static u64 fsys_t0;
 void colo_fsys_slice_start(void) { fsys_t0 = armGetSystemTick(); }
+volatile unsigned colo_fsys_cuts;   /* slices cut off: host/bottleneck.c's "bn: load" lines show them */
 int colo_fsys_slice_over(void)
 {
     static s64 ns = -1;
     if (ns < 0) { const char* e = getenv("COLO_FSYS_SLICE_MS"); ns = (s64)((e ? atof(e) : 3.0) * 1e6); }
-    return ns > 0 && (s64)armTicksToNs(armGetSystemTick() - fsys_t0) > ns;
+    const int over = ns > 0 && (s64)armTicksToNs(armGetSystemTick() - fsys_t0) > ns;
+    if (over) colo_fsys_cuts++;
+    return over;
 }
 
 /* XD's modelShadowRender (decomp-patches-xd 98): wait for last frame's shadow and its model before drawing the shadow
@@ -528,6 +536,128 @@ void colo_horizon_set_core(int core)
     if (R_FAILED(rc)) colo_log("horizon: thread to core %d failed (rc %#x)\n", core, rc);
 }
 
+/* ---------------------------------------------------------------- the threads, and where they end (Close Game)
+ * Close Game back to the Orre Launcher (below, colo_switch_close_game) needs every thread gone: the Homebrew loader
+ * loads the next NRO into this same process. No thread can be ended from outside, so each ends itself: with `closing`
+ * set, every wait (condition variable, sleep, waiting on a handle: all linked with --wrap, tools/link_switch.py) ends
+ * the thread that is in it, and the main thread does the taking apart instead. */
+#define TH_MAX 256
+static struct { Handle h; void* mirror; void* stack; u32* volatile cv; } th[TH_MAX];
+static Mutex th_lock;
+static int th_lost;                 /* a thread not noted: no way back to the launcher then */
+static __thread int th_slot;        /* 1 + this thread's place in th */
+static volatile int closing, main_in;
+static u32* volatile main_cv;       /* the condition variable the main thread waits on */
+static void close_finish(void);
+void __real_svcSleepThread(s64 ns);
+Result __real_svcWaitSynchronization(s32* index, const Handle* handles, s32 count, u64 timeout);
+Result __real_condvarWaitTimeout(CondVar* c, Mutex* m, u64 timeout);
+Result __real_threadClose(Thread* t);
+
+static void close_point(Mutex* held)
+{
+    if (!closing) return;
+    const int is_main = threadGetCurHandle() == envGetMainThreadHandle();
+    if (is_main && main_in) return;   /* (the one taking apart) */
+    if (held) mutexUnlock(held);
+    if (is_main) close_finish();
+    svcExitThread();
+}
+static u32* volatile* cv_slot(void)
+{
+    const Handle me = threadGetCurHandle();
+    if (me == envGetMainThreadHandle()) return &main_cv;
+    if (!th_slot) {
+        mutexLock(&th_lock);
+        for (int i = 0; i < TH_MAX; i++) if (th[i].h == me) { th_slot = i + 1; break; }
+        mutexUnlock(&th_lock);
+    }
+    return th_slot ? &th[th_slot - 1].cv : NULL;
+}
+Result __wrap_condvarWaitTimeout(CondVar* c, Mutex* m, u64 timeout)
+{
+    close_point(m);
+    u32* volatile* slot = cv_slot();
+    if (slot) *slot = (u32*)c;
+    const Result rc = __real_condvarWaitTimeout(c, m, timeout);
+    if (slot) *slot = NULL;
+    close_point(m);
+    return rc;
+}
+void __wrap_svcSleepThread(s64 ns) { close_point(NULL); __real_svcSleepThread(ns); close_point(NULL); }
+Result __wrap_svcWaitSynchronization(s32* index, const Handle* handles, s32 count, u64 timeout)
+{
+    close_point(NULL);
+    const Result rc = __real_svcWaitSynchronization(index, handles, count, timeout);
+    close_point(NULL);
+    return rc;
+}
+Result __wrap_threadClose(Thread* t)
+{
+    const Handle h = t->handle;
+    const Result rc = __real_threadClose(t);
+    if (R_SUCCEEDED(rc)) {
+        mutexLock(&th_lock);
+        for (int i = 0; i < TH_MAX; i++) if (th[i].h == h) { th[i].h = 0; th[i].cv = NULL; break; }
+        mutexUnlock(&th_lock);
+    }
+    return rc;
+}
+
+/* The GPU driver's objects, noted as libnx's users (Mesa) make them: given back at Close Game without Mesa's own
+ * teardown, which crashes (patch 99o). */
+static u32 nv_fds[64];
+static int nv_nfds, nv_lost;
+static NvMap* nv_maps;
+static int nv_nmaps, nv_cap;
+static Mutex nv_lock;
+Result __real_nvOpen(u32* fd, const char* path);
+Result __real_nvClose(u32 fd);
+Result __real_nvMapCreate(NvMap* m, void* cpu_addr, u32 size, u32 align, NvKind kind, bool cacheable);
+void __real_nvMapClose(NvMap* m);
+Result __wrap_nvOpen(u32* fd, const char* path)
+{
+    const Result rc = __real_nvOpen(fd, path);
+    if (R_SUCCEEDED(rc)) {
+        mutexLock(&nv_lock);
+        if (nv_nfds < 64) nv_fds[nv_nfds++] = *fd; else nv_lost = 1;
+        mutexUnlock(&nv_lock);
+    }
+    return rc;
+}
+Result __wrap_nvClose(u32 fd)
+{
+    mutexLock(&nv_lock);
+    for (int i = 0; i < nv_nfds; i++)
+        if (nv_fds[i] == fd) { memmove(nv_fds + i, nv_fds + i + 1, (size_t)(--nv_nfds - i) * sizeof nv_fds[0]); break; }
+    mutexUnlock(&nv_lock);
+    return __real_nvClose(fd);
+}
+Result __wrap_nvMapCreate(NvMap* m, void* cpu_addr, u32 size, u32 align, NvKind kind, bool cacheable)
+{
+    const Result rc = __real_nvMapCreate(m, cpu_addr, size, align, kind, cacheable);
+    if (R_SUCCEEDED(rc)) {
+        mutexLock(&nv_lock);
+        if (nv_nmaps == nv_cap) {
+            NvMap* p = realloc(nv_maps, (size_t)(nv_cap + 1024) * sizeof *p);
+            if (p) { nv_maps = p; nv_cap += 1024; } else nv_lost = 1;
+        }
+        if (nv_nmaps < nv_cap) nv_maps[nv_nmaps++] = *m;
+        mutexUnlock(&nv_lock);
+    }
+    return rc;
+}
+void __wrap_nvMapClose(NvMap* m)
+{
+    if (m->has_init) {
+        mutexLock(&nv_lock);
+        for (int i = nv_nmaps - 1; i >= 0; i--)
+            if (nv_maps[i].handle == m->handle) { nv_maps[i] = nv_maps[--nv_nmaps]; break; }
+        mutexUnlock(&nv_lock);
+    }
+    __real_nvMapClose(m);
+}
+
 /* Every thread libnx makes (pthreads: SDL's audio, Mesa's shader compilers ...) would start on the
  * process's core 0, the game's: they may run on cores 1 and 2 instead, where the kernel balances
  * them (tools/link_switch.py links with --wrap=threadCreate). The game's threads move to core 0
@@ -537,6 +667,14 @@ Result __wrap_threadCreate(Thread* t, ThreadFunc entry, void* arg, void* stack_m
 {
     Result rc = __real_threadCreate(t, entry, arg, stack_mem, stack_sz, prio, cpuid == -2 ? 1 : cpuid);
     if (R_SUCCEEDED(rc) && cpuid == -2) svcSetThreadCoreMask(t->handle, 1, 0x6);
+    if (R_SUCCEEDED(rc)) {
+        mutexLock(&th_lock);
+        int i = 0;
+        while (i < TH_MAX && th[i].h) i++;
+        if (i < TH_MAX) { th[i].h = t->handle; th[i].mirror = t->stack_mirror; th[i].stack = t->stack_mem; th[i].cv = NULL; }
+        else th_lost = 1;
+        mutexUnlock(&th_lock);
+    }
     return rc;
 }
 /* libnx's default gives a process 3 bsd sessions, and a waiting poll() holds one for its whole wait. The online session's threads (the game's port,
@@ -570,7 +708,7 @@ static struct { u64 a; u32 n; } glw_tab[4][48];
 static u32 glw_samples;
 static void prof_gl_wait(const ThreadContext* ctx)
 {
-    const u64 pc = ctx->pc.x, w = (u64)(uintptr_t)&svcWaitSynchronization;
+    const u64 pc = ctx->pc.x, w = (u64)(uintptr_t)&__real_svcWaitSynchronization;
     if (pc < w || pc >= w + 16) return;
     glw_samples++;
     u64 fp = ctx->fp;
@@ -914,6 +1052,16 @@ void port_prep_program(double ms)
     else if (compiling && n == 16 && avg < 8) { compiling = 0; colo_log("horizon: shaders come from the cache again (%.1f ms each)\n", avg); ck_set(ck_load); }
 }
 
+/* host/os.c's stuck check, each look (patch 99zzzzi-host-switch-stuck-check-paused): no count behind a loading screen (shaders:
+ * os.c's wait_quiet, all of gx_shader.cpp's shaderSetup; prep_on: port_boost(1), preload.cpp's packs and cries too), out of
+ * focus, or across a sleep (stuckpause.h) */
+#include "stuckpause.h"
+int colo_switch_stuck_paused(double now, int shaders)
+{
+    static StuckPause p;
+    return stuck_paused(&p, now, shaders || __atomic_load_n(&prep_on, __ATOMIC_RELAXED), appletGetFocusState() == AppletFocusState_InFocus);
+}
+
 void colo_horizon_io_end(void)
 {
     __atomic_sub_fetch(&io_depth, 1, __ATOMIC_SEQ_CST);
@@ -1046,6 +1194,17 @@ static void lg_drain(int wait)
     }
     mutexUnlock(&lg_file_lock);
 }
+/* the performance panel's line (sms_gx gx_overlay.cpp): the clocks as they are now */
+void colo_horizon_perf(char* out, size_t n)
+{
+    const char* mode = colo_horizon_docked() ? "docked" : "handheld";
+    u32 c = 0, g = 0, m = 0;
+    if (clk_ok == 1) {
+        clkrstGetClockRate(&clk_cpu, &c); clkrstGetClockRate(&clk_gpu, &g);
+        if (clk_mem_ok) clkrstGetClockRate(&clk_mem, &m);
+        snprintf(out, n, "CPU %u  GPU %u  RAM %u MHz  %s", c / 1000000, g / 1000000, m / 1000000, mode);
+    } else snprintf(out, n, "%s", mode);
+}
 static void* bg_thread(void* p)
 {
     (void)p;
@@ -1057,9 +1216,10 @@ static void* bg_thread(void* p)
         lg_drain(1);
         if (n % 20 == 0 && !prep_on && ck_play == CK_GPU) ck_play_apply();
         if (n % 300 == 0 && clk_ok == 1) {   /* (every 30 s: the clocks a measurement ran at, whoever set them) */
-            u32 c = 0, g = 0;
+            u32 c = 0, g = 0, m = 0;
             clkrstGetClockRate(&clk_cpu, &c); clkrstGetClockRate(&clk_gpu, &g);
-            colo_log("horizon: clocks now: CPU %u MHz, GPU %.1f MHz, %s\n", c / 1000000, g / 1e6, colo_horizon_docked() ? "docked" : "handheld");
+            if (clk_mem_ok) clkrstGetClockRate(&clk_mem, &m);   /* (99zq: the memory clock too, for A/B runs) */
+            colo_log("horizon: clocks now: CPU %u MHz, GPU %.1f MHz, memory %.1f MHz, %s\n", c / 1000000, g / 1e6, m / 1e6, colo_horizon_docked() ? "docked" : "handheld");
         }
     }
     return NULL;
@@ -1093,9 +1253,34 @@ static void forwarder_check(void)
     }
     free(d);
 }
+/* what was mapped at the start (the loader's, this NRO, libnx's own services): after Close Game's taking apart the
+ * process must hold nothing else but heap */
+static struct { u64 a, b; u32 type; } base_map[512];
+static int nbase;
+static s32 main_prio = 0x2C, main_core;
+static u64 main_mask;
+/* types that may come and go: unmapped, heap (checked on its own), thread locals, reserved */
+static int any_time(u32 type) { return type == MemType_Unmapped || type == MemType_Heap || type == MemType_ThreadLocal || type == MemType_Reserved; }
+static void take_baseline(void)
+{
+    svcGetThreadPriority(&main_prio, CUR_THREAD_HANDLE);
+    svcGetThreadCoreMask(&main_core, &main_mask, CUR_THREAD_HANDLE);
+    for (u64 a = 0;;) {
+        MemoryInfo mi; u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, a))) break;
+        const u32 type = mi.type & 0xFF;
+        if (!any_time(type)) {
+            if (nbase == 512) { nbase = 0; break; }   /* (none: then no way back) */
+            base_map[nbase].a = mi.addr; base_map[nbase].b = mi.addr + mi.size; base_map[nbase].type = type; nbase++;
+        }
+        if (mi.addr + mi.size <= a) break;
+        a = mi.addr + mi.size;
+    }
+}
 static AppletHookCookie exit_cookie;
 static void exit_hook(AppletHookType type, void* arg) { (void)arg; if (type == AppletHookType_OnExitRequest) exit_asked = true; }
-__attribute__((constructor)) static void exit_watch(void) { appletHook(&exit_cookie, exit_hook, NULL); forwarder_check(); }
+__attribute__((constructor)) static void exit_watch(void) { appletHook(&exit_cookie, exit_hook, NULL); forwarder_check(); take_baseline(); }
+static void home_exit(void);
 void userAppExit(void)
 {
     if (!nmaps) return;
@@ -1105,10 +1290,262 @@ void userAppExit(void)
         if (R_SUCCEEDED(rc)) { colo_log("horizon: restarting the app, back to the launcher\n"); bg_exit(); svcSleepThread(5000000000ull); }
         else colo_log("horizon: restart refused (%x): to HOME\n", rc);
     }
+    home_exit();
+}
+/* the process ends: to HOME */
+static void home_exit(void)
+{
     ck_play_exit();   /* (the clocks back: _exit skips atexit) */
     bg_exit();   /* (the log's last lines: _exit skips atexit) */
+    /* a title override (R held on a game): the process is an application, and a bare svcExitProcess there is shown as
+     * a crash. libnx's own way to end one (exit mode 1, as its _appletExitProcess does): the first appletExit only
+     * arms it, the second tells AM to close us and does not return */
+    if (!exit_asked && appletGetAppletType() == AppletType_Application) {
+        extern u32 __nx_applet_exit_mode;
+        __nx_applet_exit_mode = 1;
+        appletUnlockExit();
+        for (int i = 0; i < 4; i++) appletExit();   /* (down to the last reference; more than that does nothing) */
+        if (R_SUCCEEDED(appletInitialize())) appletExit();
+    }
     svcExitProcess();
 }
+/* ---------------------------------------------------------------- Close Game, back to the Orre Launcher
+ * From the Homebrew Menu (title override) the app can't be restarted into the launcher as a forwarder is, so the
+ * Homebrew loader has to load the launcher into this process (envSetNextLoad and a return to it). The loader
+ * (nx-hbloader loadNro) unmaps this NRO, reads the next one to the start of the heap and maps it as code; it needs:
+ * the main thread returning, this NRO's data pages unlocked, the heap plain (no page lent to a service or the GPU,
+ * none mapped elsewhere). The next NRO needs besides: no thread of ours still running, none waiting on a condition
+ * variable in the heap (it would take the next one's wake-up: same heap, same addresses), our mappings gone, the GPU
+ * driver's and the audio's and network's sessions closed. No atexit handler or destructor runs (they crash: 99o).
+ * Everything is checked before the launcher is loaded; anything left: to HOME as before. A watchdog ends the process
+ * if a step hangs. Each step is written to <game folder>/close-game.log before it runs.
+ * COLO_CLOSE_TO_LAUNCHER=0 in settings.txt turns it off. */
+#include <arpa/inet.h>
+#include <switch/runtime/nxlink.h>
+#include <unistd.h>
+void __nx_win_exit(void);   /* libnx's default window (its own exit calls it again, which does nothing then) */
+#define CLOSE_LAUNCHER ORRE_DIR "/orre-launcher.nro"
+static void close_step(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+static void close_step(const char* fmt, ...)
+{
+    char line[256];
+    va_list a;
+    va_start(a, fmt); vsnprintf(line, sizeof line, fmt, a); va_end(a);
+    colo_log("close game: %s\n", line);
+    FILE* f = fopen(COLO_SWITCH_DIR "/close-game.log", "a");
+    if (f) { fprintf(f, "%.3f %s\n", armTicksToNs(armGetSystemTick()) / 1e9, line); fclose(f); }
+}
+/* (a bare thread, no libnx state, its stack in .bss: nothing to map or unmap) */
+static u8 wd_stack[0x4000] __attribute__((aligned(16)));
+static volatile int wd_done;
+static Handle wd;
+static void watchdog(void* arg)
+{
+    (void)arg;
+    for (int i = 0; i < 150 && !wd_done; i++) __real_svcSleepThread(100000000);
+    if (!wd_done) svcExitProcess();
+    svcExitThread();
+}
+static int ended(Handle h) { s32 i; return R_SUCCEEDED(__real_svcWaitSynchronization(&i, &h, 1, 0)); }
+
+static int end_threads(void)
+{
+    int alive = 0;
+    for (int round = 0; round < 600; round++) {   /* 3 s: the sleeps are short, the other waits woken here */
+        alive = 0;
+        mutexLock(&th_lock);
+        for (int i = 0; i < TH_MAX; i++) {
+            if (!th[i].h || ended(th[i].h)) continue;
+            alive++;
+            u32* const cv = th[i].cv;
+            if (cv) svcSignalProcessWideKey(cv, -1);
+            svcCancelSynchronization(th[i].h);
+        }
+        mutexUnlock(&th_lock);
+        if (!alive) return 1;
+        __real_svcSleepThread(5000000);
+    }
+    /* One left waiting for a lock an ended thread held can be left behind, paused: it holds no key the next NRO
+     * signals and no request. Anything else is not safe to leave. */
+    int left = 0, bad = 0;
+    for (int i = 0; i < TH_MAX; i++) {
+        if (!th[i].h || ended(th[i].h)) continue;
+        ThreadContext ctx;
+        if (R_FAILED(svcSetThreadActivity(th[i].h, ThreadActivity_Paused)) || R_FAILED(svcGetThreadContext3(&ctx, th[i].h))) { bad++; continue; }
+        const u64 pc = ctx.pc.x, anchor = (u64)(uintptr_t)&colo_profile_anchor;
+        const int lock = pc == (u64)(uintptr_t)&svcArbitrateLock + 4 || pc == (u64)(uintptr_t)&svcWaitProcessWideKeyAtomic + 4;
+        u32* const cv = th[i].cv;
+        if (lock && cv) svcSignalProcessWideKey(cv, -1);   /* (out of the condition variable's queue) */
+        close_step("thread %d did not end: pc anchor%+lld lr anchor%+lld%s", i, (long long)(pc - anchor), (long long)(ctx.lr - anchor),
+                   lock ? " (waits for a lock: left paused)" : "");
+        if (lock) left++; else bad++;
+    }
+    return !bad && left <= 4;
+}
+
+static int free_stacks(void)
+{
+    int bad = 0, n = 0;
+    for (int i = 0; i < TH_MAX; i++) {
+        if (!th[i].h) continue;
+        MemoryInfo mi; u32 pi;
+        Result rc = svcQueryMemory(&mi, &pi, (u64)(uintptr_t)th[i].mirror);
+        if (R_SUCCEEDED(rc)) rc = svcUnmapMemory(th[i].mirror, th[i].stack, mi.size);
+        if (R_FAILED(rc)) { bad++; close_step("stack of thread %d stays mapped (rc %#x)", i, rc); }
+        svcCloseHandle(th[i].h); th[i].h = 0; n++;
+    }
+    close_step("%d thread stacks unmapped", n - bad);
+    return !bad;
+}
+
+static void free_gpu(void)
+{
+    const u32 nvmap = nvMapGetFd();
+    close_step("GPU: closing %d devices", nv_nfds);
+    for (int i = nv_nfds - 1; i >= 0; i--)   /* channels before the address spaces they use */
+        if (nv_fds[i] != nvmap) __real_nvClose(nv_fds[i]);
+    close_step("GPU: freeing %d buffers", nv_nmaps);
+    for (int i = 0; i < nv_nmaps; i++) { NvMap m = nv_maps[i]; __real_nvMapClose(&m); }
+    nv_nmaps = 0;
+    close_step("GPU: closing the driver");
+    for (int i = 0; i < 16; i++) { nvMapExit(); nvFenceExit(); nvExit(); }
+    nv_nfds = 0;
+}
+
+static int was_mapped(u64 a, u64 b, u32 type)
+{
+    while (a < b) {
+        int i = 0;
+        while (i < nbase && !(base_map[i].type == type && base_map[i].a <= a && a < base_map[i].b)) i++;
+        if (i == nbase) return 0;
+        a = base_map[i].b;
+    }
+    return 1;
+}
+/* what would stop the next NRO; logged when `say` */
+static int leftovers(int say)
+{
+    int n = 0;
+    for (u64 a = 0;;) {
+        MemoryInfo mi; u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, a))) return n + 1;
+        const u32 type = mi.type & 0xFF;
+        const int data = type == MemType_CodeMutable || type == MemType_ModuleCodeMutable;
+        /* (libnx locks its own relro's permissions at start: that bit is every NRO's, the loader unmaps it) */
+        if (!any_time(type) && ((data && (mi.attr & ~(u32)MemAttr_IsPermissionLocked)) || !was_mapped(mi.addr, mi.addr + mi.size, type))) {
+            if (say && n < 16) close_step("left mapped: %llx size %#llx type %#x attr %#x", (unsigned long long)mi.addr, (unsigned long long)mi.size, type, mi.attr);
+            n++;
+        }
+        if (mi.addr + mi.size <= a) break;
+        a = mi.addr + mi.size;
+    }
+    const u64 h0 = (u64)(uintptr_t)envGetHeapOverrideAddr(), h1 = h0 + envGetHeapOverrideSize();
+    for (u64 a = h0; a < h1;) {
+        MemoryInfo mi; u32 pi;
+        if (R_FAILED(svcQueryMemory(&mi, &pi, a)) || mi.addr + mi.size <= a) return n + 1;
+        const u64 end = mi.addr + mi.size < h1 ? mi.addr + mi.size : h1;
+        if ((mi.type & 0xFF) == MemType_Heap && mi.attr == MemAttr_IsUncached)   /* (a GPU buffer's caching not set back) */
+            svcSetMemoryAttribute((void*)(uintptr_t)a, end - a, MemAttr_IsUncached, 0);
+        if ((mi.type & 0xFF) != MemType_Heap || mi.attr || mi.perm != Perm_Rw) {
+            if (say && n < 16) close_step("heap not plain: +%#llx size %#llx type %#x attr %#x perm %#x", (unsigned long long)(a - h0),
+                                          (unsigned long long)(end - a), mi.type & 0xFF, mi.attr, mi.perm);
+            n++;
+        }
+        a = end;
+    }
+    return n;
+}
+
+static void close_give_up(const char* why)
+{
+    close_step("not clean (%s): to HOME instead", why);
+    home_exit();
+}
+
+static void* close_main(void* arg)
+{
+    (void)arg;
+    close_step("ending the threads");
+    if (!end_threads()) close_give_up("threads left");
+    bg_started = 0;   /* (the log thread has ended: nothing to join) */
+    lg_drain(1);
+    if (!free_stacks()) close_give_up("thread stacks");
+    close_step("clocks back");
+    ck_play_exit();
+    if (clk_ok == 1) { clkrstCloseSession(&clk_cpu); clkrstCloseSession(&clk_gpu); if (clk_mem_ok) clkrstCloseSession(&clk_mem); clkrstExit(); clk_ok = clk_mem_ok = 0; }
+    close_step("network closing");
+    fflush(stdout); fflush(stderr);
+    if (__nxlink_host.s_addr) { close(1); close(2); }   /* (the live log is a socket: a line written after socketExit crashed Close Game) */
+    for (int i = 0; i < 4; i++) socketExit();
+    close_step("audio closing");
+    for (int i = 0; i < 4; i++) audrenExit();
+    close_step("window closing");
+    __nx_win_exit();
+    free_gpu();
+    close_step("giving back the game's memory");
+    colo_horizon_release();
+    close_step("checking the memory");
+    int n = 1;
+    for (int i = 0; i < 50 && (n = leftovers(0)); i++) __real_svcSleepThread(100000000);   /* (services let go in their own time) */
+    if (n) { close_step("%d leftovers", leftovers(1)); close_give_up("memory"); }
+    char args[300];
+    if (__nxlink_host.s_addr) snprintf(args, sizeof args, "%s %08x_NXLINK_", CLOSE_LAUNCHER, (unsigned)__nxlink_host.s_addr);
+    else snprintf(args, sizeof args, "%s", CLOSE_LAUNCHER);
+    const Result rc = envSetNextLoad(CLOSE_LAUNCHER, args);
+    if (R_FAILED(rc)) close_give_up("envSetNextLoad");
+    close_step("clean: services closing, then the Homebrew loader starts the launcher");
+    lg_drain(1);
+    if (lg_file) { fclose(lg_file); lg_file = NULL; }
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, main_core, (u32)main_mask);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, main_prio);
+    appletUnlockExit();
+    for (int i = 0; i < 8; i++) hidExit();   /* every reference: the launcher opens these anew */
+    for (int i = 0; i < 8; i++) appletExit();
+    for (int i = 0; i < 8; i++) timeExit();
+    close_step("returning to the loader");
+    for (int i = 0; i < 8; i++) smExit();
+    wd_done = 1;
+    s32 idx;
+    __real_svcWaitSynchronization(&idx, &wd, 1, UINT64_MAX);
+    svcCloseHandle(wd);
+    _exit(0);   /* libnx's own exit, no atexit handlers; userAppExit has nothing left to do (no mappings) */
+}
+
+static void close_finish(void)
+{
+    static u8 stack[0x40000] __attribute__((aligned(16)));   /* (main runs the game on a stack in the window, which goes) */
+    main_in = 1;
+    call_on(stack + sizeof stack, close_main, NULL);
+}
+
+/* From the Quit menu's Close Game (patch 99z), on the game's thread. Returns when this is not the way to leave. */
+void colo_switch_close_game(void)
+{
+    const char* e = getenv("COLO_CLOSE_TO_LAUNCHER");
+    if (e && !atoi(e)) return;
+    if (forwarder || exit_asked || !nmaps || appletGetAppletType() != AppletType_Application || !envHasNextLoad() || !envHasHeapOverride()) return;
+    struct stat st;
+    if (stat(CLOSE_LAUNCHER, &st)) { colo_log("close game: no %s: to HOME\n", CLOSE_LAUNCHER); return; }
+    if (!nbase || th_lost || nv_lost) { colo_log("close game: lists incomplete (%d %d %d): to HOME\n", nbase, th_lost, nv_lost); return; }
+    remove(COLO_SWITCH_DIR "/close-game.log");
+    close_step("start (%s)", COLO_XD ? "xd" : "colosseum");
+    if (R_FAILED(svcCreateThread(&wd, watchdog, NULL, wd_stack + sizeof wd_stack, 0x1C, -2))) return;
+    if (R_FAILED(svcStartThread(wd))) { svcCloseHandle(wd); return; }
+    const Handle main_h = envGetMainThreadHandle();
+    const int on_main = threadGetCurHandle() == main_h;
+    close_step("asked on %s thread", on_main ? "the main" : "another");
+    closing = 1;
+    __sync_synchronize();
+    if (on_main) close_finish();
+    while (!main_in) {   /* wake the main thread: it takes over at its wait */
+        u32* const cv = main_cv;
+        if (cv) svcSignalProcessWideKey(cv, -1);
+        svcCancelSynchronization(main_h);
+        __real_svcSleepThread(5000000);
+    }
+    svcExitThread();
+}
+
 /* Each game its own logs, and the last ten starts kept: COLO_SWITCH_DIR/logs/<game>-YYYYMMDD-HHMMSS.log (game:
  * colosseum or xd), and the profile beside it (COLO_PROFILE=1: the same name, .profile.bin). Older ones go. */
 #include <dirent.h>
@@ -1561,4 +1998,196 @@ int colo_switch_split_pad(int port, bool* btn, int* axis)
     axis[SDL_CONTROLLER_AXIS_TRIGGERLEFT] = (b & HidNpadButton_ZL) ? 32767 : 0;
     axis[SDL_CONTROLLER_AXIS_TRIGGERRIGHT] = (b & HidNpadButton_ZR) ? 32767 : 0;
     return 1;
+}
+
+/* ---------------------------------------------------------------- COLO_DOBJ_STATS=1 (DEBUG, removable with XD decomp
+ * patch 99c-switch-debug-dobj-stats): which models and materials make a field's draws. Every 10 s one window of 60
+ * retraces counts HSD_DObjDisp calls by the GSmodel being drawn (_modelRenderModelSub) and the DObj's MObj, then logs
+ * the materials with the most draws per retrace (model, its position, MObj) and the models
+ * with the most. Nothing is drawn differently; off (unset or 0): one load and a branch per call. */
+enum { DIAG_N = 1024 };
+static int diag_on = -1;
+static gptr diag_model;
+static float diag_pos[3];
+static u32 diag_start, diag_next;
+static int diag_open;
+static struct { gptr model, mobj, image; u32 n; float pos[3]; } diag_tab[DIAG_N];
+static u32 diag_used, diag_total, diag_lost;
+extern u32 VIGetRetraceCount(void);
+static void diag_report(u32 frames)
+{
+    if (!frames) frames = 1;
+    colo_log("dobj stats: %u draws in %u retraces (%.1f a retrace), %u (model, material) pairs%s\n", diag_total, frames,
+             (double)diag_total / frames, diag_used, diag_lost ? " (table full: some left out)" : "");
+    for (int k = 0; k < 16; k++) {   /* the materials with the most draws */
+        int best = -1;
+        for (u32 i = 0; i < diag_used; i++)
+            if (diag_tab[i].n && !(diag_tab[i].n & 0x80000000u) && (best < 0 || diag_tab[i].n > diag_tab[best].n)) best = (int)i;
+        if (best < 0) break;
+        colo_log("dobj stats:   %.1f a retrace: model %08x at (%.1f %.1f %.1f), mobj %08x\n",
+                 (double)diag_tab[best].n / frames, diag_tab[best].model, diag_tab[best].pos[0], diag_tab[best].pos[1],
+                 diag_tab[best].pos[2], diag_tab[best].mobj);
+        diag_tab[best].n |= 0x80000000u;
+    }
+    /* by model: its draws and how many materials */
+    static struct { gptr model; u32 n, mats; float pos[3]; } m[256];
+    u32 nm = 0;
+    for (u32 i = 0; i < diag_used; i++) {
+        u32 j = 0;
+        while (j < nm && m[j].model != diag_tab[i].model) j++;
+        if (j == nm) { if (nm == 256) continue; m[nm].model = diag_tab[i].model; m[nm].n = m[nm].mats = 0; memcpy(m[nm].pos, diag_tab[i].pos, sizeof m[nm].pos); nm++; }
+        m[j].n += diag_tab[i].n & 0x7FFFFFFFu;
+        m[j].mats++;
+    }
+    for (int k = 0; k < 12; k++) {
+        int best = -1;
+        for (u32 j = 0; j < nm; j++) if (m[j].n && (best < 0 || m[j].n > m[best].n)) best = (int)j;
+        if (best < 0) break;
+        colo_log("dobj stats:   model %08x at (%.1f %.1f %.1f): %.1f draws a retrace, %u materials\n", m[best].model,
+                 m[best].pos[0], m[best].pos[1], m[best].pos[2], (double)m[best].n / frames, m[best].mats);
+        m[best].n = 0;
+    }
+}
+static int diag_check(void)
+{
+    if (diag_on < 0) {
+        const char* e = getenv("COLO_DOBJ_STATS");
+        diag_on = e && *e && atoi(e) != 0;
+        if (diag_on) colo_log("dobj stats: on (COLO_DOBJ_STATS): a window of 60 retraces every 10 s\n");
+        diag_next = VIGetRetraceCount() + 300;
+    }
+    if (!diag_on) return 0;
+    const u32 now = VIGetRetraceCount();
+    if (diag_open && now - diag_start >= 60) {
+        diag_report(now - diag_start);
+        diag_open = 0;
+        diag_next = now + 540;
+    } else if (!diag_open && (s32)(now - diag_next) >= 0) {
+        diag_open = 1;
+        diag_start = now;
+        diag_used = diag_total = diag_lost = 0;
+    }
+    return diag_open;
+}
+/* (game, XD: GSmodel.cpp _modelRenderModelSub) the model being drawn, 0 after it */
+void colo_diag_model(gptr model, float x, float y, float z)
+{
+    if (!diag_on) return;
+    diag_model = model;
+    diag_pos[0] = x; diag_pos[1] = y; diag_pos[2] = z;
+}
+/* (game, XD: dobj.cpp HSD_DObjDisp) a DObj drawn with its MObj */
+void colo_diag_dobj(gptr mobj, gptr image)
+{
+    if (!diag_on || !diag_check()) return;
+    diag_total++;
+    u32 i = 0;
+    while (i < diag_used && !(diag_tab[i].model == diag_model && diag_tab[i].mobj == mobj)) i++;
+    if (i == diag_used) {
+        if (diag_used == DIAG_N) { diag_lost++; return; }
+        diag_tab[i].model = diag_model; diag_tab[i].mobj = mobj; diag_tab[i].image = image; diag_tab[i].n = 0;
+        memcpy(diag_tab[i].pos, diag_pos, sizeof diag_pos);
+        diag_used++;
+    }
+    diag_tab[i].n++;
+}
+
+/* ---------------------------------------------------------------- COLO_DOBJ_CULL (XD decomp patch
+ * 999-switch-dobj-frustum-cull): HSD draws every DObj of a model each frame, a room's map whole (Gateon Port: ~570 a
+ * frame), each with its full material setup on the game's thread. 0: as before; 1: each rigid DObj is tested
+ * and counted, nothing left out (a line every 10 s: tested, would be left out, a retrace); 2: a DObj wholly outside the
+ * view is left out before its material is set up (the test and the projection it uses: pobj.cpp). Unset is 2. */
+static int cull_mode = -1;
+static u32 cull_from;
+extern u32 colo_retrace_count(void);   /* (host/vi.c: the retraces, no deterministic poll) */
+int colo_dobj_cull_mode(void)
+{
+    if (cull_mode < 0) {
+        const char* e = getenv("COLO_DOBJ_CULL");
+        cull_mode = e && *e ? atoi(e) : 2;   /* (on by default: console-checked 2026-12-20) */
+        if (cull_mode < 0 || cull_mode > 2) cull_mode = 0;
+        if (cull_mode) colo_log("dobj cull: %s (COLO_DOBJ_CULL=%d)\n", cull_mode == 2 ? "DObjs outside the view left out" : "counted only", cull_mode);
+        cull_from = VIGetRetraceCount();
+    }
+    return cull_mode;
+}
+/* (game, pobj.cpp) the counts since the start, every 1024 tests: DObjs tested, found outside, PObj boxes made, and of the
+ * tests timed (one in 64) their ticks; a line every 10 s with each per retrace and the test's cost a frame */
+u32 colo_cull_clock(void) { return (u32)armGetSystemTick(); }
+void colo_dobj_cull_note(u32 tested, u32 out, u32 made, u32 timed, u32 ticks)
+{
+    static u32 t0, o0, m0, n0, k0;
+    const u32 now = colo_retrace_count();
+    if (now - cull_from < 600) return;
+    const double r = now - cull_from, per = timed > n0 ? (double)(ticks - k0) / (timed - n0) / 19.2 : 0.0;   /* (us a test) */
+    colo_log("dobj cull: %.1f DObjs tested a retrace, %.1f outside the view (%s), %.1f boxes made; the test %.2f us each, "
+             "%.2f ms a retrace\n", (tested - t0) / r, (out - o0) / r, cull_mode == 2 ? "left out" : "counted only",
+             (made - m0) / r, per, per * (tested - t0) / r / 1000.0);
+    t0 = tested; o0 = out; m0 = made; n0 = timed; k0 = ticks;
+    cull_from = now;
+}
+
+/* ---------------------------------------------------------------- COLO_FX_COUNT (DEBUG, removable; XD decomp patch
+ * 9999-switch-debug-fx-count, sms_gx port patch 99zzzzf-sms-gx-switch-fx-count): counts what XD's battle effects give the
+ * GPU to do that cannot be seen. Nothing is drawn differently. The game (GSparticle/peParticle.cpp) puts each frame's
+ * particle counts here (fields as its COLO_FXC_* enum); a "fx count:" line every 600 frames, and a "fx frame:" line for a
+ * frame with at least COLO_FX_COUNT_MIN particles (64), at most one every 30 frames and 20 in 600. The renderer's own
+ * counts (screen area, frame copies) are its "fx gpu" lines. */
+enum { FXC_N = 23 };
+static const char* const fxc_name[FXC_N] = {
+    "drawn", "drawn one by one", "alpha 0", "colour 0", "faint", "not judged", "no area", "repeated", "repeated (replace)",
+    "particle containers", "distortion containers", "shape containers", "model containers", "strip containers",
+    "repeats not checked", "mode 0", "mode 1", "mode 2", "mode 3", "mode 4", "mode 5", "mode 6", "mode 7"};
+static int fxc_on = -1;
+static u32 fxc_min = 64, fxc_frames, fxc_max, fxc_lines, fxc_last;
+static u32 fxc_frame[FXC_N];
+static u64 fxc_sum[FXC_N];
+int colo_fx_count_mode(void)
+{
+    if (fxc_on < 0) {
+        const char* e = getenv("COLO_FX_COUNT");
+        fxc_on = e && *e && atoi(e) != 0;
+        e = getenv("COLO_FX_COUNT_MIN");
+        if (e && *e) fxc_min = (u32)atoi(e);
+        if (fxc_on) colo_log("fx count: on (COLO_FX_COUNT): particles counted, nothing drawn differently; a frame line from %u particles\n", fxc_min);
+    }
+    return fxc_on;
+}
+void colo_fx_count_put(u32 field, u32 value)
+{
+    if (field < FXC_N) fxc_frame[field] += value;
+}
+static void fxc_line(const char* head, const u64* v, double per)
+{
+    char buf[1024];
+    int n = snprintf(buf, sizeof buf, "%s", head);
+    for (u32 i = 0; i < FXC_N && n < (int)sizeof buf - 64; i++)
+        if (v[i]) n += snprintf(buf + n, sizeof buf - n, "%s%s %.1f", i ? ", " : " ", fxc_name[i], (double)v[i] / per);
+    colo_log("%s\n", buf);
+}
+void colo_fx_count_frame(void)
+{
+    u64 f[FXC_N];
+    for (u32 i = 0; i < FXC_N; i++) { f[i] = fxc_frame[i]; fxc_sum[i] += f[i]; fxc_frame[i] = 0; }
+    if (f[0] > fxc_max) fxc_max = (u32)f[0];
+    fxc_frames++;
+    if (f[0] >= fxc_min && fxc_frames - fxc_last >= 30 && fxc_lines < 20) {
+        char head[96];
+        snprintf(head, sizeof head, "fx frame: retrace %u, particles:", colo_retrace_count());
+        fxc_line(head, f, 1.0);
+        fxc_last = fxc_frames;
+        fxc_lines++;
+    }
+    if (fxc_frames % 600 == 0) {
+        int any = 0;
+        for (u32 i = 0; i < FXC_N; i++) any |= fxc_sum[i] != 0;
+        if (any) {
+            char head[96];
+            snprintf(head, sizeof head, "fx count: 600 frames, most particles in one %u; a frame:", fxc_max);
+            fxc_line(head, fxc_sum, 600.0);
+        }
+        memset(fxc_sum, 0, sizeof fxc_sum);
+        fxc_max = 0;
+        fxc_lines = 0;
+    }
 }

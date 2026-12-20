@@ -1,0 +1,20 @@
+# why: each pad read, the move check (host/types.c) asked the game about every Pokemon of the party and PC (pokemonCheckValid, four
+# pokemonGetStatus each): about 4 % of the game thread on the console. The four raw slots are read first; all in the table, nothing to
+# forget. (Only lost: the one log line for a reader disagreeing with slots that are all in the table.)
+diff --git a/host/types.c b/host/types.c
+--- a/host/types.c
++++ b/host/types.c
+@@ -535,6 +535,13 @@
+ static void forget_unknown(gptr p, u32 count, const char* where)
+ {
+     static int checked;
++#ifdef __SWITCH__
++    /* nearly every Pokemon, every pad read: its four slots are all in the table (COLO_MOVE_CHECK_FAST=0: as before) */
++    static int fast = -1;
++    if (fast < 0) { const char* e = getenv("COLO_MOVE_CHECK_FAST"); fast = !(e && !strcmp(e, "0")); }
++    if (fast && p && rd16(p + POKEMON_MOVES) < count && rd16(p + POKEMON_MOVES + 4) < count &&
++        rd16(p + POKEMON_MOVES + 8) < count && rd16(p + POKEMON_MOVES + 12) < count) return;
++#endif
+     if (!p || pokemonCheckValid(p) != 1) return;
+     u32 ids[4], bad = 0;
+     extern int colo_packs_brings_move(u32 move);

@@ -15,12 +15,15 @@ inline uint32_t alignUp(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1);
 struct TypeInfo {
     const char* name;
     uint32_t bytes, align, comps;
+    uint32_t cols = 0;  // a matrix: its columns (std140: each one a vec4)
 };
 const TypeInfo kTypes[] = {
     {"float", 4, 4, 1}, {"int", 4, 4, 1}, {"uint", 4, 4, 1}, {"bool", 4, 4, 1},
     {"vec2", 8, 8, 2},  {"ivec2", 8, 8, 2}, {"uvec2", 8, 8, 2},
     {"vec3", 12, 16, 3}, {"ivec3", 12, 16, 3}, {"uvec3", 12, 16, 3},
     {"vec4", 16, 16, 4}, {"ivec4", 16, 16, 4}, {"uvec4", 16, 16, 4},
+    // (the launcher's model shaders, model/dexmodel.c: column-major, comps = the rows of a column)
+    {"mat3", 48, 16, 3, 3}, {"mat4", 64, 16, 4, 4},
 };
 const TypeInfo* typeOf(const std::string& t) {
     for (const TypeInfo& i : kTypes)
@@ -227,6 +230,8 @@ bool rewriteProgram(const std::map<std::string, int>& attribLoc, const std::map<
                 it.kind = 1;
             } else if (const TypeInfo* t = typeOf(u.type)) {
                 it.comps = t->comps;
+                it.cols = t->cols;
+                if (t->cols) it.stride = 16 * t->cols;
             } else {
                 out.error = "uniform type " + u.type + " not handled: " + line;
                 return false;
@@ -252,7 +257,7 @@ bool rewriteProgram(const std::map<std::string, int>& attribLoc, const std::map<
         if (it.n) {
             off = alignUp(off, 16);
             it.off = off;
-            off += 16 * uint32_t(it.n);
+            off += it.stride * uint32_t(it.n);
         } else {
             off = alignUp(off, t->align);
             it.off = off;
@@ -373,6 +378,7 @@ bool rewriteProgram(const std::map<std::string, int>& attribLoc, const std::map<
                             }
                             l = v->second;
                         }
+                        if (st == VS && !io.out) out.attribs[io.name] = l;  // for glGetAttribLocation
                         nl.append(line, at, io.start - at);
                         nl += "layout(location = " + std::to_string(l) + ") ";
                         nl.append(line, io.start, io.end - io.start);

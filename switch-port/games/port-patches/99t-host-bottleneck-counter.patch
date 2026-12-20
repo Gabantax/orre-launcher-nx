@@ -1,22 +1,23 @@
 # why: the bottleneck counter (host/bottleneck.c, COLO_BOTTLENECK=1) needs to know where the game's frame begins and which threads are
 # the game's (their CPU time). Without it, what made a Switch frame slow was guessed (2026-12-19).
 diff --git a/host/os.c b/host/os.c
+index c5260c5..a2e015c 100644
 --- a/host/os.c
 +++ b/host/os.c
-@@ -638,6 +638,9 @@ static void* thread_main(void* p)
- {
+@@ -667,6 +667,9 @@ static void* thread_main(void* p)
      HThread* t = p;
      self = t;
+     t->os_id = colo_os_thread_id();
 +#ifdef __SWITCH__
 +    { extern void colo_bn_thread(const char*); colo_bn_thread("game"); }   /* (host/bottleneck.c) */
 +#endif
      pthread_mutex_lock(&L);
      if (colo_setjmp(t->exit_jb)) {   /* cancelled (wait_turn): the slot is free once this thread is gone */
-         self->state = 0;
-@@ -1055,6 +1058,9 @@ static void* boot_main(void* p)
- {
+         spare_locked(self->pooled ? self->stack : 0);
+@@ -1100,6 +1103,9 @@ static void* boot_main(void* p)
      HThread* t = p;
      self = t;
+     t->os_id = colo_os_thread_id();
 +#ifdef __SWITCH__
 +    { extern void colo_bn_thread(const char*); colo_bn_thread("game"); }   /* (host/bottleneck.c) */
 +#endif
@@ -24,9 +25,10 @@ diff --git a/host/os.c b/host/os.c
      cur = t; t->state = TS_RUNNING;
      pthread_mutex_unlock(&L);
 diff --git a/host/sdk.c b/host/sdk.c
+index 722ef8a..9565f00 100644
 --- a/host/sdk.c
 +++ b/host/sdk.c
-@@ -537,6 +537,7 @@ u8 colo_frame_wait_mode(u8 mode)
+@@ -541,6 +541,7 @@ u8 colo_frame_wait_mode(u8 mode)
  #ifdef __SWITCH__
      extern void colo_ft_frame(void);
      colo_ft_frame();   /* DEBUG frame trace (host/frametrace.c, COLO_FRAME_TRACE=1) */

@@ -13,6 +13,7 @@ index 384faa6..92ab5eb 100644
      dump_mem();
      boot_floor_check();
 diff --git a/host/xd/presence.c b/host/xd/presence.c
+index 96b8853..4cf3854 100644
 --- a/host/xd/presence.c
 +++ b/host/xd/presence.c
 @@ -144,6 +144,9 @@ void colo_presence_frame(void)
@@ -24,4 +25,4 @@ diff --git a/host/xd/presence.c b/host/xd/presence.c
 +#endif
      { extern void colo_xd_packs_frame(void); colo_xd_packs_frame(); }   /* (host/xd/packs.c) */
      { extern void colo_randomizer_sync(void); colo_randomizer_sync(); }   /* (host/randomizer.c, after the packs' rows) */
-     { extern void colo_story_edits_frame(void); colo_story_edits_frame(); }   /* (host/storyedits.c: the shops' lists) */
+     { extern void colo_items_pocket_sync(void); colo_items_pocket_sync(); }   /* (host/itemspocket.c) */

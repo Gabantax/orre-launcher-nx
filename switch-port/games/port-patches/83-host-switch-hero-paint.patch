@@ -1,0 +1,93 @@
+# why: the Customize colours (heroes, Rui, the motorcycle) reach the game: textures the launcher repainted (COLO_HERO_PAINT,
+# launcher.c hero_paint_make) go up in place of the disc's. No colour maths in the game; PC builds are unchanged.
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -5,6 +5,7 @@
+ #include "gx_glcache.h"
+ 
+ #include <math.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <algorithm>
+@@ -820,6 +821,52 @@ static GLuint overrideTexture(const uint8_t* ptr, int map, uint32_t w, uint64_t
+     return o.tex;
+ }
+ 
++#ifdef __SWITCH__
++// The launcher's Customize colours (COLO_HERO_PAINT, launcher.c hero_paint_make): "COLOPNT1", then for each repainted
++// disc texture its hash (XXH64 of the first level's data), width and height and RGBA pixels.
++namespace {
++struct Paint {
++    uint32_t w, h;
++    std::vector<uint8_t> rgba;
++};
++const std::unordered_map<uint64_t, Paint>& heroPaint() {
++    static const std::unordered_map<uint64_t, Paint> paints = [] {
++        std::unordered_map<uint64_t, Paint> out;
++        const char* path = getenv("COLO_HERO_PAINT");
++        FILE* f = path && *path ? fopen(path, "rb") : nullptr;
++        char magic[8];
++        if (!f) return out;
++        if (fread(magic, 1, 8, f) == 8 && !memcmp(magic, "COLOPNT1", 8)) {
++            uint64_t hash;
++            Paint p;
++            while (fread(&hash, 8, 1, f) == 1 && fread(&p.w, 4, 1, f) == 1 && fread(&p.h, 4, 1, f) == 1 &&
++                   p.w && p.h && p.w <= 1024 && p.h <= 1024) {
++                p.rgba.resize(size_t(p.w) * p.h * 4);
++                if (fread(p.rgba.data(), 1, p.rgba.size(), f) != p.rgba.size()) break;
++                out[hash] = p;
++            }
++        }
++        fclose(f);
++        logmsg("hero colors: %zu repainted textures", out.size());
++        return out;
++    }();
++    return paints;
++}
++// a mip level (lw x lh) of a repainted texture: the mean of the first level's texels it covers
++void paintLevel(const Paint& p, uint32_t lw, uint32_t lh, uint8_t* out) {
++    for (uint32_t y = 0; y < lh; y++)
++        for (uint32_t x = 0; x < lw; x++) {
++            const uint32_t x0 = x * p.w / lw, x1 = (x + 1) * p.w / lw, y0 = y * p.h / lh, y1 = (y + 1) * p.h / lh;
++            uint32_t sum[4] = {0}, n = 0;
++            for (uint32_t v = y0; v < y1; v++)
++                for (uint32_t u = x0; u < x1; u++, n++)
++                    for (int c = 0; c < 4; c++) sum[c] += p.rgba[(size_t(v) * p.w + u) * 4 + c];
++            for (int c = 0; c < 4; c++) out[(size_t(y) * lw + x) * 4 + c] = uint8_t(n ? (sum[c] + n / 2) / n : 0);
++        }
++}
++}  // namespace
++#endif
++
+ unsigned bindTextureMap(int map, float* outW, float* outH) {
+     drainDeletedCopies();
+     uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)];
+@@ -952,8 +999,17 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+         float mipDiff = 0.0f;
+         std::vector<float> coverage;  // for the replacement's levels (hiresNoteOriginal)
+ #ifdef __SWITCH__
++        // a texture the launcher repainted goes up as its RGBA pixels, and no pack replaces it
++        const Paint* paint = nullptr;
++        if (!heroPaint().empty()) {
++            auto it = heroPaint().find(xxh64(ptr, texLevelBytes(fmt, w, h), 0));
++            if (it != heroPaint().end() && it->second.w == w && it->second.h == h) {
++                paint = &it->second;
++                e.hires.clear();
++            }
++        }
+         bool bc1 = false;
+-        if ((fmt & 15) == 14 && cmprAsBc1()) {
++        if (!paint && (fmt & 15) == 14 && cmprAsBc1()) {
+             bc1 = cmprOpaque(ptr, w, h, levels);
+             if (bc1) s_bc1Count++;
+             else s_bc1Kept++;
+@@ -965,6 +1021,7 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+             s_decodeBuf.resize(size_t(lw) * lh * 4);
+             decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
+ #ifdef __SWITCH__
++            if (paint) paintLevel(*paint, lw, lh, s_decodeBuf.data());
+             if (bc1) {
+                 cmprToBc1(src, lw, lh, s_bc1Buf);
+                 glCompressedTexImage2D(GL_TEXTURE_2D, GLint(l), 0x83F0 /* COMPRESSED_RGB_S3TC_DXT1 */, GLsizei(lw),
