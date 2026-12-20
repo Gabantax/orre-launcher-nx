@@ -99,7 +99,7 @@
       "Colosseum and XD play your chosen song during online battles without changing what the other player hears.",
       "In Colosseum and XD, choose MOVES in your party to compare level-up moves with your Pokémon’s stats and current moves, then teach one for free.",
       "Online team preview shows the time left to choose in both games and turns red in the last ten seconds.",
-      "At Mt. Battle’s Pokémon Center, the Move Relearner in Colosseum and the Move Teacher in XD can now teach Egg Moves for 100 Poké Coupons each.",
+      "At Mt. Battle’s Pokémon Center, the Move Relearner in Colosseum and the Move Teacher in XD now teach only Egg Moves, for 1,000 Poké Coupons each. Level-up moves are still free under MOVES in your party.",
       "Fixed the game stopping with \"low_alloc 100000 failed\" after a few hours, most often when left at the title screen: every movie, the title's demo included, took a little memory that was never given back.",
       "Fixed the game closing at start on some Linux X11 desktops with the Vulkan renderer: it now switches to OpenGL there, and a computer with no working graphics driver gets a message saying so.",
       "When Pokémon XD or Colosseum stops responding, it now always leaves a note saying where it stopped for the bug report, even when the game is stuck inside a write or a crash.",
