@@ -20,8 +20,18 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
 /* the save Play continues (its .dat): the title shows its party with the hero (made again when the file changes); none
  * set, or no party in it: the game's own Pokémon. Call it each frame or when it changes. */
 void mapbg_party(const char* save);
-/* (the PC test: this party of national numbers instead of a save's, n -1 off) */
+/* (the PC test: this party of national numbers instead of a save's, n -1 off; -s: species s of the generations file) */
 void mapbg_party_test(const int* national, int n);
+/* The folder of the later generations' files (ORRE_DIR/generations, sd-extras.js; "" none): a save's Pokémon that isn't on
+ * the disc (Generation 4 on, a form of the 3DS games) stands on the title with its 3D model from the fullest file there
+ * (read on the cast's thread, the model never cached: ~10 ms to make from the file's 0.4-0.8 MB; the file's index is, in
+ * <dir>/cache/packs-index.bin, mapbg.c's head). One whose model can't be had (no
+ * file, no models in it, damaged, doesn't load) stands there as Ditto (Pikachu when Ditto can't be made), with a log line
+ * saying why. Both games' casts; a change makes a save's cast again. */
+void mapbg_generations(const char* folder);
+/* (tests: the shown cast's members, what each is (-1 the hero, a national number, 100000 + species for a generations
+ * file's model); how many, -1 while one is being made or uploaded) */
+int mapbg_cast_members(int* what, int max);
 /* The title's hero, as Customize says the story is played (the launcher's ui/titlehero.h): `spec` (n bytes, at most
  * MAPBG_HERO_SPEC, copied) is what it is made of, compared byte for byte; a changed one makes the cast again once no cast
  * is being made (the models of the Pokémon already up are kept). On the cast's thread, with the hero the save is stamped

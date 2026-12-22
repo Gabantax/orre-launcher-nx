@@ -549,6 +549,41 @@ void drawElements(GLenum mode, GLsizei count, GLenum type, uint64_t off, int32_t
     else if (type == GL_UNSIGNED_SHORT) f = DkIdxFormat_Uint16;
     eb->lastUse = currentSerial();
     dkCmdBufBindIdxBuffer(cmd(), f, eb->m.gpu + off);
+    // why (SMS_GX_DK_PREPASS, default 0 = off, else the least sampler count; HW 2026-12-21: no gain, the batch still cost 5 ms): an opaque arena batch with 5 TEV
+    // stages shaded 2.3x the screen in one draw (4.7 ms of GPU, HW 2026-12-21): it covers itself. Its depth is
+    // drawn first with a stage that shades nothing, then the batch once with depth EQUAL, so each pixel runs the
+    // costly stage once. The picture is the same: LEQUAL's last fragment at the nearest depth is EQUAL's last too
+    // (same vertex stage and data, so the same depth), and the stage neither discards nor writes depth.
+    static const int prepassSlots = getenv("SMS_GX_DK_PREPASS") ? atoi(getenv("SMS_GX_DK_PREPASS")) : 0;
+    const Program* pp = g_boundProg;
+    const DkShader* nofs = nullptr;
+    if (prepassSlots > 0 && pp && pp->fsPlain && pp->vs && pp->nsh == 2 && int(pp->slots) >= prepassSlots && !S.blend && S.depthTest &&
+        S.depthMask && S.depthFunc == GL_LEQUAL && !S.stencil && S.colorMask && mode == GL_TRIANGLES)
+        nofs = prepassFs();
+    if (nofs) {
+        if (g_codeDirty) {  // (prepassFs may just have written its code)
+            barrier(DkBarrier_None, DkInvalidateFlags_Shader);
+            g_codeDirty = false;
+        }
+        const DkShader* two[2] = {pp->vs, nofs};
+        DkColorWriteState cw;
+        dkColorWriteStateDefaults(&cw);
+        dkColorWriteStateSetMask(&cw, 0, 0);
+        dkCmdBufBindColorWriteState(cmd(), &cw);
+        dkCmdBufBindShaders(cmd(), DkStageFlag_GraphicsMask, two, 2);
+        dkCmdBufDrawIndexed(cmd(), DkPrimitive(mode), uint32_t(count), 1, 0, base, 0);
+        dkCmdBufBindShaders(cmd(), DkStageFlag_GraphicsMask, pp->shp, pp->nsh);
+        dkColorWriteStateSetMask(&cw, 0, S.colorMask);
+        dkCmdBufBindColorWriteState(cmd(), &cw);
+        DkDepthStencilState ds;
+        dkDepthStencilStateDefaults(&ds);
+        ds.depthTestEnable = 1;
+        ds.depthWriteEnable = 0;
+        ds.depthCompareOp = DkCompareOp_Equal;
+        dkCmdBufBindDepthStencilState(cmd(), &ds);  // (the next draw binds its own)
+        static uint32_t n;
+        if (!(n++ % 6000)) logmsg("gldk: depth pre-pass: %u batches so far", n);
+    }
     dkCmdBufDrawIndexed(cmd(), DkPrimitive(mode), uint32_t(count), 1, 0, base, 0);
     noteDraw();
     if (colo_bn_on) { colo_bn_add(BN_DRAW, 1); colo_bn_add(BN_DRAW_BLEND, S.blend); }

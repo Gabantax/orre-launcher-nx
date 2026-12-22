@@ -1,0 +1,62 @@
+# why: battle speed 1.5x (the launcher's default) jerked at 60 fps. A sped-up clock had its own timer (90 Hz at 1.5x,
+# 120 at 2x) while the pictures come at the display's 60 Hz (vsync, the present waits 13-14 ms in a battle), so a
+# picture took 1 or 2 retraces in no order and the battle's motion (wazaSequence, its camera, the models' animation,
+# all in whole retraces: GSgetFrameStep) moved by 1x or 2x from one picture to the next (console, 2026-12-21,
+# c-r5-run2.log: ~74 retraces/s on 60 pictures/s in a battle, 30-58 pictures per 5 s over 17 ms against 10-20 in the
+# field). Now a sped-up clock (above 1x up to 4x: battle speed, fast-forward) gives each of the display's fields
+# (horizon.c colo_horizon_field_wait, COLO_BOOST_TICK_MS after it, default 2) its share at once, carrying the rest:
+# 2x is 2 every picture, 1.5x a steady 1, 2, 1, 2. The speed stays (90 a second at 1.5x: 60 Hz x 1.5). Skipping
+# (8x, 32x) keeps the timer. COLO_BOOST_FOLLOW=0: the timer as before; =2 also at 1x (a test). Switch only.
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -647,6 +647,24 @@
+     pthread_cond_broadcast(&ev_cv);
+     pthread_mutex_unlock(&L);
+ }
++#ifdef __SWITCH__
++/* n retraces at once: the game's poll runs them in one go (colo_poll), so the frame that waits sees them all */
++static void colo_retrace_ticks(unsigned n)
++{
++    pthread_mutex_lock(&L);
++    retrace_pending += n; colo_irq_hint = 1;
++    pthread_cond_broadcast(&ev_cv);
++    pthread_mutex_unlock(&L);
++}
++/* COLO_BOOST_FOLLOW: 1 (default) a sped-up clock follows the display (below), 0 its own timer, 2 also at normal
++ * speed (a test: the same path in Citron without a battle) */
++static int boost_follow(void)
++{
++    static int on = -1;
++    if (on < 0) { const char* e = getenv("COLO_BOOST_FOLLOW"); on = e ? atoi(e) : 1; }
++    return on;
++}
++#endif
+ 
+ /* ---------------------------------------------------------------- alarms */
+ int alarm_due(void)
+@@ -1084,6 +1102,24 @@
+             colo_retrace_tick();
+             continue;
+         }
++        /* a sped-up clock (battle speed 1.5x, 2x, fast-forward up to 4x) gives each of the display's fields its share of
++         * retraces, all at once: 1.5x is 1, 2, 1, 2 a picture, 2x is 2 every picture. Its own timer (90 Hz at 1.5x)
++         * drifted against the display's 60 Hz, so a picture took 1 or 2 retraces in no order and a battle's motion
++         * jerked at 60 fps (console, 2026-12-21, c-r5-run2.log). Skipping (8x and more) keeps the timer. */
++        {
++            static int acc, told;
++            const int follow = boost_follow();
++            if (speed == 1.0 && colo_fps() < 120 && ((tenths > 10 && tenths <= 40 && follow) || follow == 2) && colo_horizon_field_wait()) {
++                if (!told) { told = 1; colo_log("retrace: a sped-up clock follows the display's fields (COLO_BOOST_FOLLOW=0: its timer)\n"); }
++                acc += tenths;
++                const unsigned n = (unsigned)(acc / 10);
++                acc %= 10;
++                clock_gettime(CLOCK_MONOTONIC, &next);
++                if (n) colo_retrace_ticks(n);
++                continue;
++            }
++            acc = 0;
++        }
+ #endif
+ #if defined(_WIN32) || defined(__APPLE__) || defined(__SWITCH__)
+         colo_sleep_until(&next);

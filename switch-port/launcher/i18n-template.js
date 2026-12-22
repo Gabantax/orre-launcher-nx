@@ -209,7 +209,7 @@ function main() {
     console.log(`${all.length} texts, ${missing.length} not translated, ${unused.length} lines match none`);
     return;
   }
-  const out = ['# Menu language of the Orre Launcher and the in-game Settings and Quit screens.',
+  const out = ['# Menu language of the Orre Launcher, and the games\' own screens (Settings, Quit, Custom Start) when the game runs in this language.',
     '# Copy this file to a name of your language (de.txt, Deutsch.txt), in this folder, and write each translation after =>.',
     '# Then choose it in the launcher: Settings, Launcher, Menu language. Lines left empty show in English.',
     '# UTF-8. Keep every %s, %d ... as in the English, in the same order (%.0s in place of a %s leaves that word out).',

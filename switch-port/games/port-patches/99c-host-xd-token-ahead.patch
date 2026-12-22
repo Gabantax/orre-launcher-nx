@@ -1,5 +1,6 @@
---- a/host/xd/gxfifo.c	2026-12-15 14:58:02.847709501 +0100
-+++ b/host/xd/gxfifo.c	2026-12-15 15:12:16.429838415 +0100
+diff --git a/host/xd/gxfifo.c b/host/xd/gxfifo.c
+--- a/host/xd/gxfifo.c
++++ b/host/xd/gxfifo.c
 @@ -307,8 +307,20 @@
  
  /* GXSetDrawSync, for the log (COLO_DEBUG_FIFO): which FIFO a token goes into, and where */
@@ -21,15 +22,17 @@
      if (dbg) { u8* p = GXPC_FifoRecordPtr(); colo_log("token %u into %s %08x at %08x\n", token, buffered() ? "FIFO" : "the GPU", cpu, p ? GA(p) : 0); }
      GXSetDrawSync(token);
  }
-@@ -354,6 +366,7 @@
+@@ -316,6 +328,9 @@
+ extern u16 GXReadDrawSync(void);
  u16 colo_GXReadDrawSync(void)
  {
- #ifdef __SWITCH__
++#ifdef __SWITCH__
 +    if (ahead()) return last_queued;
-     struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
++#endif
      u16 t = GXReadDrawSync();
-     clock_gettime(CLOCK_MONOTONIC, &t1);
-@@ -369,7 +382,7 @@
+     if (dbg) { static u16 last; static u32 n; if (t != last || (++n & 0xFFFFF) == 0) colo_log("GXReadDrawSync = %u%s\n", t, t == last ? " (still)" : ""); last = t; }
+     return t;
+@@ -325,7 +340,7 @@
  /* GSgfxTokenCleared and GSgfxTokenIfClearedReset (decomp-patches-xd 97): a poll, answered at once with the token the
   * GX thread passed last; colo_GXReadDrawSync above sleeps for the next one, for the game's wait loops */
  extern u16 GXPC_ReadDrawSyncNow(void);

@@ -1,0 +1,247 @@
+# why: COLO_NATIVE_SKIN (Switch, host/nativeskin.c, docs/native-skin.md): HSD draws each envelope PObj on its own, up to 10
+# blended matrices worked out and loaded, and the renderer ends a batch at each (a 3DS pack model: ~76 PObjs in ~8 DObjs).
+# HSD_DObjDisp hands a whole envelope DObj to the host after its material is set up (pobj.c colo_skin_dobj): the host
+# works out one matrix a weight set, the renderer draws each cull run from a mesh built once from its display lists.
+# COLO_NATIVE_SKIN=1 the main pass, 2 the shadow pass as well (RENDER_SHADOW: same DObjs, the shadow camera's vmtx),
+# 3 counts only. DObjRelease tells the host. Default (COLO_NATIVE_SKIN unset or 0): the game's way, unchanged.
+# The host names each joint once for HSD_JObjSetupMatrix (colo_skin_joint), and the shadow pass takes the main pass's fit check.
+diff --git a/src/hsd/dobj_exact_80198F7C.c b/src/hsd/dobj_exact_80198F7C.c
+index 48183a1..bd426f6 100644
+--- a/src/hsd/dobj_exact_80198F7C.c
++++ b/src/hsd/dobj_exact_80198F7C.c
+@@ -34,6 +34,12 @@ extern void* fn_80193828(HSD_ClassInfo* info);
+ /* HSD_PObjCountVertices */
+ extern void fn_801ACDAC(HSD_PObj* pobj, s32* total_a, s32* total_b);
+ extern void __assert(const char* file, u32 line, const char* expr);
++#ifdef COLO_SWITCH
++/* (port, Switch: COLO_NATIVE_SKIN) pobj.c, and host/nativeskin.c */
++extern int colo_skin_dobj(HSD_DObj* dobj, f32 vmtx[3][4], f32 pmtx[3][4], u32 rendermode, int* rec);
++extern void colo_skin_record(HSD_DObj* dobj);
++extern void colo_skin_forget(HSD_DObj* dobj);
++#endif
+ 
+ extern HSD_DObjInfo lbl_8036C7A0;  /* hsdDObj */
+ extern HSD_ClassInfo lbl_8036C638; /* hsdClass */
+@@ -139,9 +145,26 @@ void HSD_DObjDisp(HSD_DObj* dobj, f32 vmtx[3][4], f32 pmtx[3][4],
+     if ((rendermode & RENDER_SHADOW) == 0) {
+         HSD_MOBJ_METHOD(dobj->mobj)->setup(dobj->mobj, rendermode);
+     }
++#ifdef COLO_SWITCH
++    {
++        /* (port, Switch: COLO_NATIVE_SKIN, pobj.c colo_skin_dobj: an envelope DObj drawn in one go, or its PObjs as
++         * before) */
++        int rec = 0;
++
++        if (!colo_skin_dobj(dobj, vmtx, pmtx, rendermode, &rec)) {
++            for (p = dobj->pobj; p != NULL; p = p->next) {
++                HSD_POBJ_METHOD(p)->disp(p, vmtx, pmtx, rendermode);
++            }
++            if (rec) {
++                colo_skin_record(dobj);
++            }
++        }
++    }
++#else
+     for (p = dobj->pobj; p != NULL; p = p->next) {
+         HSD_POBJ_METHOD(p)->disp(p, vmtx, pmtx, rendermode);
+     }
++#endif
+     if ((rendermode & RENDER_SHADOW) == 0) {
+         HSD_MOBJ_METHOD(dobj->mobj)->unset(dobj->mobj, rendermode);
+     }
+@@ -152,6 +175,9 @@ static void DObjRelease(HSD_Class* o)
+ {
+     HSD_DObj* dobj = HSD_DOBJ(o);
+ 
++#ifdef COLO_SWITCH
++    colo_skin_forget(dobj);   /* (port, Switch: its native mesh, host/nativeskin.c) */
++#endif
+     HSD_MObjRemove(dobj->mobj);
+     HSD_PObjRemoveAll(dobj->pobj);
+     HSD_AObjRemove(dobj->aobj);
+diff --git a/src/hsd/pobj.c b/src/hsd/pobj.c
+index 3c90519..f0e3daa 100644
+--- a/src/hsd/pobj.c
++++ b/src/hsd/pobj.c
+@@ -1600,3 +1600,181 @@ static void PObjInfoInit(void)
+     HSD_POBJ_INFO(&hsdPObj)->load = (s32 (*)(HSD_PObj*, HSD_PObjDesc*)) PObjLoad;
+     HSD_POBJ_INFO(&hsdPObj)->update = PObjUpdateFunc;
+ }
++
++#ifdef COLO_SWITCH
++/* (port, Switch: COLO_NATIVE_SKIN, host/nativeskin.c, docs/native-skin.md 2.2) A DObj of envelope PObjs drawn by the
++ * renderer in one go: the matrices of all its weight sets worked out by the host, each cull run of PObjs one draw of
++ * a mesh the renderer built from their display lists. HSD_DObjDisp calls this after the DObj's material is set up;
++ * 0 sends it the game's way (its PObj loop), and *rec = 1 asks it to call colo_skin_record after that loop. */
++/* (hsd/hsd_dobj.h and hsd_mobj.h clash with this file's headers: the DObj's head, include/hsd/hsd_dobj.h, and
++ * RENDER_SHADOW, include/hsd/hsd_mobj.h) */
++typedef struct ColoSkinDObj {
++    HSD_Class parent;
++    HSD_DObj* next;
++    void* mobj;
++    HSD_PObj* pobj;
++} ColoSkinDObj;
++#define COLO_SKIN_POBJS(d) (((ColoSkinDObj*) (d))->pobj)
++#define COLO_RENDER_SHADOW (1 << 26)
++
++/* why the game's way (the host counts them; same numbers as nativeskin.c's SR_*) */
++#define COLO_SKIN_SHADOW 1
++#define COLO_SKIN_NOT_ENVELOPE 2
++#define COLO_SKIN_AOBJ 3
++#define COLO_SKIN_METHOD 4
++#define COLO_SKIN_NO_LIST 5
++#define COLO_SKIN_TEXMTXIDX 6
++#define COLO_SKIN_MANY_POBJS 7
++#define COLO_SKIN_TEXGEN 8
++#define COLO_SKIN_EMPTY 9
++#define COLO_SKIN_MAX_POBJ 128
++
++extern int colo_skin_mode(void);
++extern u32 colo_skin_begin(HSD_DObj* dobj, u32 flags);
++extern void colo_skin_palette(u32 handle, MtxPtr vmtx, MtxPtr right);
++extern void colo_skin_draw(u32 handle, u32 first, u32 count);
++extern void colo_skin_reject(u32 reason);
++extern u32 colo_skin_njoint(u32 handle);
++extern HSD_JObj* colo_skin_joint(u32 handle, u32 i);
++extern int colo_skin_fit_kept(HSD_DObj* dobj);
++
++/* 0 if every PObj of the DObj is one the renderer can draw from its mesh, else the reason */
++static u32 colo_skin_unfit(HSD_DObj* dobj)
++{
++    HSD_PObj* p;
++    int n = 0;
++
++    for (p = COLO_SKIN_POBJS(dobj); p != NULL; p = p->next) {
++        HSD_VtxDescList* v;
++
++        if (++n > COLO_SKIN_MAX_POBJ) {
++            return COLO_SKIN_MANY_POBJS;
++        }
++        if (pobj_type(p) != POBJ_ENVELOPE) {
++            return COLO_SKIN_NOT_ENVELOPE;
++        }
++        if (p->aobj != NULL) {
++            return COLO_SKIN_AOBJ;
++        }
++        if (HSD_POBJ_METHOD(p)->disp != HSD_PObjDisp ||
++            HSD_POBJ_METHOD(p)->setup_mtx != PObjSetupMtx)
++        {
++            return COLO_SKIN_METHOD;
++        }
++        if (p->u.envelope_list == NULL) {
++            return COLO_SKIN_NO_LIST;
++        }
++        for (v = p->verts; v != NULL && v->attr != GX_VA_NULL; v++) {
++            if (v->attr >= GX_VA_TEX0MTXIDX && v->attr <= GX_VA_TEX7MTXIDX) {
++                return COLO_SKIN_TEXMTXIDX;
++            }
++        }
++    }
++    return n == 0 ? COLO_SKIN_EMPTY : 0;
++}
++
++static int colo_skin_cull(HSD_PObj* p)
++{
++    switch (p->flags & (POBJ_CULLFRONT | POBJ_CULLBACK)) {
++    case POBJ_CULLFRONT:
++        return GX_CULL_FRONT;
++    case POBJ_CULLBACK:
++        return GX_CULL_BACK;
++    default:
++        return GX_CULL_NONE;
++    }
++}
++
++/* 1: drawn (natively); 0: the game's way, then colo_skin_record if *rec */
++int colo_skin_dobj(HSD_DObj* dobj, Mtx vmtx, Mtx pmtx, u32 rendermode, int* rec)
++{
++    HSD_JObj* jobj;
++    HSD_PObj* p;
++    PObjSetupFlag flags;
++    MtxPtr right;
++    Mtx rmtx;
++    u32 h, why, i, n, first, mode, shadow;
++    int open, skin_mode;
++
++    (void)pmtx;
++    skin_mode = colo_skin_mode();
++    if (skin_mode == 0) {
++        return 0;
++    }
++    /* the shadow pass (HSD_ShadowStartRender: no material set up, the shadow camera's vmtx) only with
++     * COLO_NATIVE_SKIN=2; its envelope matrices are worked out as the main pass's (SetupEnvelopeModelMtx does not look
++     * at the render mode here), so the same palette code with that pass's vmtx */
++    shadow = (rendermode & COLO_RENDER_SHADOW) ? 1 : 0;
++    if (shadow && skin_mode != 2) {
++        colo_skin_reject(COLO_SKIN_SHADOW);
++        return 0;
++    }
++    /* (the shadow pass: the main pass of this frame found it fit, and nothing ran since) */
++    why = shadow && colo_skin_fit_kept(dobj) ? 0 : colo_skin_unfit(dobj);
++    if (why != 0) {
++        colo_skin_reject(why);
++        return 0;
++    }
++    jobj = HSD_JObjGetCurrent();
++    flags = GetSetupFlags(jobj);
++    /* (reflection or highlight texgens read the normal matrix as a texture matrix; in the shadow pass too, as the game
++     * loads it there from the TObjs still current) */
++    if (flags & SETUP_NORMAL_PROJECTION) {
++        colo_skin_reject(COLO_SKIN_TEXGEN);
++        return 0;
++    }
++    h = colo_skin_begin(dobj, ((flags & SETUP_NORMAL) ? 1 : 0) | (shadow << 1) | ((jobj->flags & 0x80) ? 4 : 0));
++    if (h <= 1) {
++        *rec = (int)h;
++        return 0;
++    }
++
++    /* as SetupEnvelopeModelMtx: the marks, the model's node matrix, every joint's matrix brought up to date (the host
++     * reads mtx and envelopemtx afterwards). The host names each joint of the DObj's chains once (walking every link
++     * of every slot here cost more than the palette); 0: one left out */
++    HSD_PObjClearMtxMark(NULL, HSD_MTX_ENVELOPE);
++    right = _HSD_mkEnvelopeModelNodeMtx(jobj, rmtx);
++    n = colo_skin_njoint(h);
++    for (i = 0; i < n; i++) {
++        HSD_JObj* j = colo_skin_joint(h, i);
++
++        if (j != NULL) {
++            HSD_JObjSetupMatrix(j);
++        }
++    }
++    colo_skin_palette(h, vmtx, right);
++
++    /* a draw for each run of PObjs with one cull mode; hidden ones and those culled both ways end a run, as
++     * HSD_PObjDisp leaves them out */
++    open = 0;
++    first = 0;
++    mode = GX_CULL_NONE;
++    for (i = 0, p = COLO_SKIN_POBJS(dobj); p != NULL; i++, p = p->next) {
++        if ((p->flags & POBJ_HIDDEN) ||
++            (p->flags & (POBJ_CULLFRONT | POBJ_CULLBACK)) == (POBJ_CULLFRONT | POBJ_CULLBACK))
++        {
++            if (open) {
++                HSD_StateSetCullMode((int) mode);
++                colo_skin_draw(h, first, i - first);
++                open = 0;
++            }
++            continue;
++        }
++        if (open && (u32)colo_skin_cull(p) != mode) {
++            HSD_StateSetCullMode((int) mode);
++            colo_skin_draw(h, first, i - first);
++            open = 0;
++        }
++        if (!open) {
++            open = 1;
++            first = i;
++            mode = (u32)colo_skin_cull(p);
++        }
++    }
++    if (open) {
++        HSD_StateSetCullMode((int) mode);
++        colo_skin_draw(h, first, i - first);
++    }
++    return 1;
++}
++#endif

@@ -52,10 +52,9 @@ diff --git a/ext/sms_gx/src/gx_mod_layer.cpp b/ext/sms_gx/src/gx_mod_layer.cpp
      glcInvalidate();
  }
 diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
-index e6c6080..b5ce472 100644
 --- a/ext/sms_gx/src/gx_platform.cpp
 +++ b/ext/sms_gx/src/gx_platform.cpp
-@@ -1759,6 +1759,7 @@ void GXPC_Present(const void* xfb) {
+@@ -2083,6 +2083,7 @@
              const int fw = w, fh = h;
              glt::post([=] {
                  gx::presentDraw(job);
@@ -63,19 +62,18 @@ index e6c6080..b5ce472 100644
                  modLayerRender(fw, fh);
                  gbaOverlayRender(fw, fh);
                  gamePanelRender(fw, fh);
-@@ -1769,6 +1770,7 @@ void GXPC_Present(const void* xfb) {
+@@ -2093,6 +2094,7 @@
                  savestateOverlayRender(fw, fh);
                  autosaveOverlayRender(fw, fh);
                  extOverlayRender(fw, fh);
 +                gx::g_presentJob = false;
                  captureWindow(s_frame, fw, fh);
-                 COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
                  SDL_GL_SwapWindow(s_window);
+                 gx::g_presentsShown.fetch_add(1, std::memory_order_release);
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
-index 0f65b26..e92537c 100644
 --- a/ext/sms_gx/src/gx_render.cpp
 +++ b/ext/sms_gx/src/gx_render.cpp
-@@ -4549,6 +4549,17 @@ gx::PresentRect gx::lastPresentRect() { return s_presentRect; }
+@@ -4389,6 +4389,17 @@
  
  #ifdef __SWITCH__
  std::atomic<uint32_t> gx::g_presentsQueued{0}, gx::g_presentsShown{0};
@@ -93,7 +91,7 @@ index 0f65b26..e92537c 100644
  // GXPC_PresentXFB's two halves (gx_internal.h PresentJob): the same steps, split where the GL part begins
  gx::PresentJob gx::presentPrepare(const void* xfb, int winW, int winH) {
      PresentJob j{};
-@@ -4854,8 +4865,13 @@ void gx::captureWindow(uint32_t frame, int w, int h) {
+@@ -4694,8 +4705,13 @@
  void gx::drawOverlayPanel(OverlaySlot slot, const uint8_t* rgba, int w, int h, int x, int y, int scale, int winW, int winH) {
      if (!s_ready || w <= 0 || h <= 0) return;
      if (!rgba && (!s_overlayTex[slot] || w != s_overlayW[slot] || h != s_overlayH[slot])) return;
@@ -109,7 +107,7 @@ index 0f65b26..e92537c 100644
      // glBlitFramebuffer ignores alpha, so draw the panel with source-alpha blending.
      if (!s_overlayProg) {
          static const char* vs = R"(#version 330 core
-@@ -4884,6 +4900,9 @@ void main() { o_color = texture(u_color, v_uv); }
+@@ -4724,6 +4740,9 @@
      GLint srcRGB = 0, dstRGB = 0, srcAlpha = 0, dstAlpha = 0, eqRGB = 0, eqAlpha = 0;
      glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
      glActiveTexture(GL_TEXTURE0);
@@ -119,7 +117,7 @@ index 0f65b26..e92537c 100644
      glGetIntegerv(GL_TEXTURE_BINDING_2D, &boundTex);
      glGetIntegerv(GL_UNPACK_ROW_LENGTH, &rowLength);
      glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlign);
-@@ -4946,6 +4965,9 @@ void main() { o_color = texture(u_color, v_uv); }
+@@ -4786,6 +4805,9 @@
      glUniform4fv(s_overlayRect, 1, rect);
      glUniform2fv(s_overlayWindow, 1, window);
      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);

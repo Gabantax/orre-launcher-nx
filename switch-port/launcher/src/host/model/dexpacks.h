@@ -39,4 +39,12 @@ void dexpacks_close(DexPacks* p);
 /* a model or sprite of the file (malloc'd), or NULL */
 unsigned char* dexpacks_blob(const DexPacks* p, DexBlob b);
 
+/* Only what the title needs (mapbg.c): each Pokémon of SPEC (has_row in dexpacks_open), its height (as DexPackMon's) and
+ * where its model lies. dexpacks_open seeks ~4150 times in an ~800 MB file (every chunk: forms, faces, cries), up to
+ * ~4 s on the console's SD card; this reads SPEC alone: two reads a Pokémon (951 for the 3DS file, 25 MB, as the PC
+ * measures them), into its own buffer, no stdio one. *out malloc'd
+ * (*n of them); 1, or 0 with why. reads (may be NULL): how many reads it took. */
+typedef struct { uint16_t id, height; DexBlob model; } DexPackSpec;
+int dexpacks_species(const char* path, const volatile int* quit, DexPackSpec** out, int* n, int* reads, char* why, size_t ws);
+
 #endif

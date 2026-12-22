@@ -1,0 +1,415 @@
+# why: (Switch, COLO_PARTICLE_BULK, host/particlebulk.cpp) every GXPosition3f32/GXColor4u8/GXTexCoord* of the particles is
+# a store to the write-gather pipe, and in the port each store is a host call (colo_wgpipe_*, GXPC_Write*, the GX
+# thread's queue): a textured trail quad is 32 calls. Phenac battle, idle, console (build 56027084): __wrap_GXPC_Write32
+# 1.7 % of the game thread, 74 % of it from psDispSubMakePolygon, plus GXPC_Write8, colo_wgpipe_* and pipeBytes. The
+# particles' writers (include/sysdolphin/baselib/psbulk.h) now gather a primitive's bytes on the stack in the pipe's byte
+# order and pass them with one call before the next GX call: the same bytes in the same order. COLO_PARTICLE_BULK=0:
+# the GXVert.h stores as before. Not COLO_SWITCH: the writers are the GXVert.h calls.
+diff --git b/include/sysdolphin/baselib/psbulk.h b/include/sysdolphin/baselib/psbulk.h
+new file mode 100644
+index 0000000..bdfa166
+--- /dev/null
++++ b/include/sysdolphin/baselib/psbulk.h
+@@ -0,0 +1,165 @@
++/**
++ * @file psbulk.h
++ * @brief (port, Switch: COLO_PARTICLE_BULK) the particles' vertices written
++ *        to the write-gather pipe as one block per primitive.
++ *
++ * GXPosition3f32 and friends are a store to 0xCC008000 each; in the port
++ * every store is a host call (colo_wgpipe_*, then GXPC_Write*, then the GX
++ * thread's queue). A textured trail quad is 32 of them. On the Switch the
++ * writers below gather a primitive's bytes in a buffer on the stack, in the
++ * pipe's byte order, and hand them over with one call (colo_wgpipe_bulk,
++ * host/particlebulk.cpp). The bytes are the same, in the same order, and
++ * nothing else is written to the pipe in between: each block ends before the
++ * next GX call. COLO_PARTICLE_BULK=0: every writer is the GXVert.h call, as
++ * before. Elsewhere (the PC) the writers are the GXVert.h calls.
++ *
++ * Use: psBulk pb; psBulkBegin(&pb); GXBegin(...); psPos3f32(&pb, ...); ...;
++ * psBulkEnd(&pb);  (psBulkEnd before any other GX call.)
++ */
++#ifndef SYSDOLPHIN_BASELIB_PSBULK_H
++#define SYSDOLPHIN_BASELIB_PSBULK_H
++
++#include "dolphin/types.h"
++#include "dolphin/gx/GXVert.h"
++
++#ifdef COLO_SWITCH
++
++extern s32 colo_particle_bulk(void);                    /* 1 unless COLO_PARTICLE_BULK=0 */
++extern void colo_wgpipe_bulk(const void* bytes, u32 n); /* n bytes to the pipe, as n GXWGFifo.u8 stores */
++
++/* a vertex here is at most 24 bytes (position f32 x3, colour u8 x4, texture
++ * coordinates f32 x2); a block longer than the buffer goes in pieces, which
++ * leaves the stream as it is */
++#define PS_BULK_CAP 256
++#define PS_BULK_VTX_MAX 24
++
++typedef struct psBulk {
++    u32 n;
++    s32 on;
++    u8 buf[PS_BULK_CAP];
++} psBulk;
++
++static s32 psBulkMode = -1;
++
++/* (the Switch's game build starts every local at zero, -ftrivial-auto-var-init=zero: not the buffer, which is never
++ * read before it is written, or each particle would clear 264 bytes first) */
++#if defined(__has_attribute)
++#if __has_attribute(uninitialized)
++#define PS_BULK_NOINIT __attribute__((uninitialized))
++#endif
++#endif
++#ifndef PS_BULK_NOINIT
++#define PS_BULK_NOINIT
++#endif
++
++static inline void psBulkBegin(psBulk* pb)
++{
++    if (psBulkMode < 0) {
++        psBulkMode = colo_particle_bulk() != 0;
++    }
++    pb->on = psBulkMode;
++    pb->n = 0;
++}
++
++static inline void psBulkEnd(psBulk* pb)
++{
++    if (pb->n != 0) {
++        colo_wgpipe_bulk(pb->buf, pb->n);
++        pb->n = 0;
++    }
++}
++
++/* (each vertex starts with its position: room for a whole one there) */
++static inline void psBulkRoom(psBulk* pb)
++{
++    if (pb->n > PS_BULK_CAP - PS_BULK_VTX_MAX) {
++        psBulkEnd(pb);
++    }
++}
++
++static inline void psBulkU8(psBulk* pb, u8 v)
++{
++    pb->buf[pb->n++] = v;
++}
++
++/* big-endian, byte by byte: the pipe's order whatever the memory's */
++static inline void psBulkF32(psBulk* pb, f32 f)
++{
++    union {
++        f32 f;
++        u32 u;
++    } c;
++    u8* p = pb->buf + pb->n;
++
++    c.f = f;
++    p[0] = (u8) (c.u >> 24);
++    p[1] = (u8) (c.u >> 16);
++    p[2] = (u8) (c.u >> 8);
++    p[3] = (u8) c.u;
++    pb->n += 4;
++}
++
++#define psPos3f32(pb, x, y, z)                                                 \
++    do {                                                                       \
++        const f32 psx_ = (x), psy_ = (y), psz_ = (z);                          \
++        if ((pb)->on) {                                                        \
++            psBulkRoom(pb);                                                    \
++            psBulkF32(pb, psx_);                                               \
++            psBulkF32(pb, psy_);                                               \
++            psBulkF32(pb, psz_);                                               \
++        } else {                                                               \
++            GXPosition3f32(psx_, psy_, psz_);                                  \
++        }                                                                      \
++    } while (0)
++
++#define psClr4u8(pb, cr, cg, cb, ca)                                           \
++    do {                                                                       \
++        const u8 psr_ = (cr), psg_ = (cg), psb_ = (cb), psa_ = (ca);           \
++        if ((pb)->on) {                                                        \
++            psBulkU8(pb, psr_);                                                \
++            psBulkU8(pb, psg_);                                                \
++            psBulkU8(pb, psb_);                                                \
++            psBulkU8(pb, psa_);                                                \
++        } else {                                                               \
++            GXColor4u8(psr_, psg_, psb_, psa_);                                \
++        }                                                                      \
++    } while (0)
++
++#define psTex1x8(pb, i)                                                        \
++    do {                                                                       \
++        const u8 psi_ = (i);                                                   \
++        if ((pb)->on) {                                                        \
++            psBulkU8(pb, psi_);                                                \
++        } else {                                                               \
++            GXTexCoord1x8(psi_);                                               \
++        }                                                                      \
++    } while (0)
++
++#define psTex2f32(pb, s, t)                                                    \
++    do {                                                                       \
++        const f32 pss_ = (s), pst_ = (t);                                      \
++        if ((pb)->on) {                                                        \
++            psBulkF32(pb, pss_);                                               \
++            psBulkF32(pb, pst_);                                               \
++        } else {                                                               \
++            GXTexCoord2f32(pss_, pst_);                                        \
++        }                                                                      \
++    } while (0)
++
++#else /* !COLO_SWITCH: the GXVert.h calls */
++
++typedef struct psBulk {
++    int unused;
++} psBulk;
++#define PS_BULK_NOINIT
++
++#define psBulkBegin(pb) ((void) (pb))
++#define psBulkEnd(pb) ((void) (pb))
++#define psPos3f32(pb, x, y, z) GXPosition3f32(x, y, z)
++#define psClr4u8(pb, cr, cg, cb, ca) GXColor4u8(cr, cg, cb, ca)
++#define psTex1x8(pb, i) GXTexCoord1x8(i)
++#define psTex2f32(pb, s, t) GXTexCoord2f32(s, t)
++
++#endif /* COLO_SWITCH */
++
++#endif /* SYSDOLPHIN_BASELIB_PSBULK_H */
+diff --git a/src/game/psdisp.c b/src/game/psdisp.c
+index cdf13fd..9efff63 100644
+--- a/src/game/psdisp.c
++++ b/src/game/psdisp.c
+@@ -63,6 +63,7 @@
+ #include "hsd/hsd_tobj.h"
+ #include "sysdolphin/baselib/object.h"
+ #include "sysdolphin/baselib/psstructs.h"
++#include "sysdolphin/baselib/psbulk.h" /* (port, Switch: COLO_PARTICLE_BULK) */
+ 
+ typedef enum GXAttnFn { GX_AF_SPEC = 0, GX_AF_SPOT = 1, GX_AF_NONE = 2 } GXAttnFn;
+ 
+@@ -549,7 +550,9 @@ void psDispSubAPPSRTPoint(HSD_Particle* pp)
+     f32 prev_x, prev_y, prev_z;
+     f32 vx, vy, vz;
+     u8 w;
++    psBulk pb PS_BULK_NOINIT;
+ 
++    psBulkBegin(&pb);
+     psSetCurrentMtx(GX_PNMTX0);
+     if (pp->appsrt->frameNum != psFrameNum) {
+         if (pp->appsrt->status != PS_APPSTATUS_STILL) {
+@@ -623,16 +626,17 @@ void psDispSubAPPSRTPoint(HSD_Particle* pp)
+             setVtxDesc(3);
+             GXBegin(GX_LINES, GX_VTXFMT3, 2);
+         }
+-        GXPosition3f32(prev_x, prev_y, prev_z);
+-        GXColor4u8(color.r, color.g, color.b, (u8) ((f32) color.a * pp->trail));
++        psPos3f32(&pb, prev_x, prev_y, prev_z);
++        psClr4u8(&pb, color.r, color.g, color.b, (u8) ((f32) color.a * pp->trail));
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(0);
++            psTex1x8(&pb, 0);
+         }
+-        GXPosition3f32(cur_x, cur_y, cur_z);
+-        GXColor4u8(color.r, color.g, color.b, color.a);
++        psPos3f32(&pb, cur_x, cur_y, cur_z);
++        psClr4u8(&pb, color.r, color.g, color.b, color.a);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(1);
++            psTex1x8(&pb, 1);
+         }
++        psBulkEnd(&pb);
+     } else {
+         if (prevPointSize != (s32) w) {
+             prevPointSize = w;
+@@ -645,10 +649,11 @@ void psDispSubAPPSRTPoint(HSD_Particle* pp)
+             setVtxDesc(1);
+             GXBegin(GX_POINTS, GX_VTXFMT1, 1);
+         }
+-        GXPosition3f32(cur_x, cur_y, cur_z);
++        psPos3f32(&pb, cur_x, cur_y, cur_z);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(1);
++            psTex1x8(&pb, 1);
+         }
++        psBulkEnd(&pb);
+     }
+ }
+ 
+@@ -657,7 +662,9 @@ HSD_Particle* psDispSubPointTrail(HSD_Particle* pp)
+     f32 x, y, z;
+     GXColor color;
+     u8 w;
++    psBulk pb PS_BULK_NOINIT;
+ 
++    psBulkBegin(&pb);
+     psSetCurrentMtx(GX_PNMTX0);
+     w = (pp->size > 42.5) ? 255.0f : 6.0f * pp->size;
+     if (prevLineWidth != (s32) w) {
+@@ -679,16 +686,17 @@ HSD_Particle* psDispSubPointTrail(HSD_Particle* pp)
+         setVtxDesc(3);
+         GXBegin(GX_LINES, GX_VTXFMT3, 2);
+     }
+-    GXPosition3f32(x, y, z);
+-    GXColor4u8(color.r, color.g, color.b, (u8) ((f32) color.a * pp->trail));
++    psPos3f32(&pb, x, y, z);
++    psClr4u8(&pb, color.r, color.g, color.b, (u8) ((f32) color.a * pp->trail));
+     if (pp->kind & DispTexture) {
+-        GXTexCoord1x8(0);
++        psTex1x8(&pb, 0);
+     }
+-    GXPosition3f32(pp->pos.x, pp->pos.y, pp->pos.z);
+-    GXColor4u8(color.r, color.g, color.b, color.a);
++    psPos3f32(&pb, pp->pos.x, pp->pos.y, pp->pos.z);
++    psClr4u8(&pb, color.r, color.g, color.b, color.a);
+     if (pp->kind & DispTexture) {
+-        GXTexCoord1x8(1);
++        psTex1x8(&pb, 1);
+     }
++    psBulkEnd(&pb);
+     return pp;
+ }
+ 
+@@ -916,7 +924,9 @@ void psDispSubMakePolygon(HSD_Particle* pp, u8* texform, f32 x, f32 y, f32 z,
+                           f32 ux, f32 uy, f32 uz)
+ {
+     GXColor color;
++    psBulk pb PS_BULK_NOINIT;
+ 
++    psBulkBegin(&pb);
+     psSetCurrentMtx(GX_PNMTX0);
+     if (pp->kind & Trail) {
+         f32 prev_x;
+@@ -943,28 +953,29 @@ void psDispSubMakePolygon(HSD_Particle* pp, u8* texform, f32 x, f32 y, f32 z,
+                 setVtxDesc(3);
+                 GXBegin(GX_QUADS, GX_VTXFMT3, 4);
+             }
+-            GXPosition3f32(prev_x - rx, prev_y - ry, prev_z - rz);
+-            GXColor4u8(color.r, color.g, color.b,
++            psPos3f32(&pb, prev_x - rx, prev_y - ry, prev_z - rz);
++            psClr4u8(&pb, color.r, color.g, color.b,
+                        (u8) ((f32) color.a * pp->trail));
+             if (pp->kind & DispTexture) {
+-                GXTexCoord1x8((pp->kind >> 16) & 0xC);
++                psTex1x8(&pb, (pp->kind >> 16) & 0xC);
+             }
+-            GXPosition3f32(x - ux, y - uy, z - uz);
+-            GXColor4u8(color.r, color.g, color.b, color.a);
++            psPos3f32(&pb, x - ux, y - uy, z - uz);
++            psClr4u8(&pb, color.r, color.g, color.b, color.a);
+             if (pp->kind & DispTexture) {
+-                GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 1);
++                psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 1);
+             }
+-            GXPosition3f32(x + rx, y + ry, z + rz);
+-            GXColor4u8(color.r, color.g, color.b, color.a);
++            psPos3f32(&pb, x + rx, y + ry, z + rz);
++            psClr4u8(&pb, color.r, color.g, color.b, color.a);
+             if (pp->kind & DispTexture) {
+-                GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 2);
++                psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 2);
+             }
+-            GXPosition3f32(prev_x + ux, prev_y + uy, prev_z + uz);
+-            GXColor4u8(color.r, color.g, color.b,
++            psPos3f32(&pb, prev_x + ux, prev_y + uy, prev_z + uz);
++            psClr4u8(&pb, color.r, color.g, color.b,
+                        (u8) ((f32) color.a * pp->trail));
+             if (pp->kind & DispTexture) {
+-                GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 3);
++                psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 3);
+             }
++            psBulkEnd(&pb);
+         } else {
+             f32 trail_alpha = 255.0f * (1.0f - pp->trail);
+             f32 up_len = sqrtf(ux * ux + uy * uy + uz * uz);
+@@ -1030,14 +1041,15 @@ void psDispSubMakePolygon(HSD_Particle* pp, u8* texform, f32 x, f32 y, f32 z,
+                         if (pp->kind & TexFlipT) {
+                             t = 1.0f - t;
+                         }
+-                        GXPosition3f32(ux * tx + (rx * sx + x),
++                        psPos3f32(&pb, ux * tx + (rx * sx + x),
+                                        uy * tx + (ry * sx + y),
+                                        uz * tx + (rz * sx + z));
+-                        GXColor4u8(color.r, color.g, color.b, alpha);
++                        psClr4u8(&pb, color.r, color.g, color.b, alpha);
+                         if (pp->kind & DispTexture) {
+-                            GXTexCoord2f32(s, t);
++                            psTex2f32(&pb, s, t);
+                         }
+                     }
++                    psBulkEnd(&pb);
+                 }
+             }
+         }
+@@ -1049,22 +1061,23 @@ void psDispSubMakePolygon(HSD_Particle* pp, u8* texform, f32 x, f32 y, f32 z,
+             setVtxDesc(1);
+             GXBegin(GX_QUADS, GX_VTXFMT1, 4);
+         }
+-        GXPosition3f32(x - rx, y - ry, z - rz);
++        psPos3f32(&pb, x - rx, y - ry, z - rz);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8((pp->kind >> 16) & 0xC);
++            psTex1x8(&pb, (pp->kind >> 16) & 0xC);
+         }
+-        GXPosition3f32(x - ux, y - uy, z - uz);
++        psPos3f32(&pb, x - ux, y - uy, z - uz);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 1);
++            psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 1);
+         }
+-        GXPosition3f32(x + rx, y + ry, z + rz);
++        psPos3f32(&pb, x + rx, y + ry, z + rz);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 2);
++            psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 2);
+         }
+-        GXPosition3f32(x + ux, y + uy, z + uz);
++        psPos3f32(&pb, x + ux, y + uy, z + uz);
+         if (pp->kind & DispTexture) {
+-            GXTexCoord1x8(((pp->kind >> 16) & 0xC) + 3);
++            psTex1x8(&pb, ((pp->kind >> 16) & 0xC) + 3);
+         }
++        psBulkEnd(&pb);
+     } else {
+         u32 num = *(u32*) texform;
+ 
+@@ -1099,12 +1112,13 @@ void psDispSubMakePolygon(HSD_Particle* pp, u8* texform, f32 x, f32 y, f32 z,
+                 if (pp->kind & TexFlipT) {
+                     t = 1.0f - t;
+                 }
+-                GXPosition3f32(ux * tx + (rx * sx + x), uy * tx + (ry * sx + y),
++                psPos3f32(&pb, ux * tx + (rx * sx + x), uy * tx + (ry * sx + y),
+                                uz * tx + (rz * sx + z));
+                 if (pp->kind & DispTexture) {
+-                    GXTexCoord2f32(s, t);
++                    psTex2f32(&pb, s, t);
+                 }
+             }
++            psBulkEnd(&pb);
+         }
+     }
+ }
+@@ -1693,7 +1707,9 @@ void psDispMain(u32 target_link, u32 sw)
+                         pp = psDispSubPointTrail(pp);
+                     } else {
+                         u8 w;
++                        psBulk pb PS_BULK_NOINIT;
+ 
++                        psBulkBegin(&pb);
+                         psSetCurrentMtx(GX_PNMTX0);
+                         w = (pp->size > 42.5) ? 255.0f : 6.0f * pp->size;
+                         if (prevPointSize != (s32) w) {
+@@ -1707,10 +1723,11 @@ void psDispMain(u32 target_link, u32 sw)
+                             setVtxDesc(1);
+                             GXBegin(GX_POINTS, GX_VTXFMT1, 1);
+                         }
+-                        GXPosition3f32(pp->pos.x, pp->pos.y, pp->pos.z);
++                        psPos3f32(&pb, pp->pos.x, pp->pos.y, pp->pos.z);
+                         if (pp->kind & DispTexture) {
+-                            GXTexCoord1x8(1);
++                            psTex1x8(&pb, 1);
+                         }
++                        psBulkEnd(&pb);
+                     }
+                 } else if (pp->appsrt != NULL) {
+                     psDispSubAppSRT(pp, form);

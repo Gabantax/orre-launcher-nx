@@ -25,14 +25,15 @@ index c5260c5..a2e015c 100644
      cur = t; t->state = TS_RUNNING;
      pthread_mutex_unlock(&L);
 diff --git a/host/sdk.c b/host/sdk.c
-index 722ef8a..9565f00 100644
 --- a/host/sdk.c
 +++ b/host/sdk.c
-@@ -541,6 +541,7 @@ u8 colo_frame_wait_mode(u8 mode)
- #ifdef __SWITCH__
-     extern void colo_ft_frame(void);
-     colo_ft_frame();   /* DEBUG frame trace (host/frametrace.c, COLO_FRAME_TRACE=1) */
+@@ -538,6 +538,9 @@
+ 
+ u8 colo_frame_wait_mode(u8 mode)
+ {
++#ifdef __SWITCH__
 +    { extern void colo_bn_frame(void); colo_bn_frame(); }   /* (host/bottleneck.c, COLO_BOTTLENECK=1) */
- #endif
++#endif
      static int adaptive = -1, low;
      const int fps = frame_rate();   /* (colo_set_fps may change it: the launcher) */
+     extern void colo_vi_frame_wait(void);

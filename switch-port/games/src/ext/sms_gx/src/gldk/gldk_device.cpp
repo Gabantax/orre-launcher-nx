@@ -5,6 +5,7 @@
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
@@ -641,6 +642,74 @@ bool fail(const char* why) {
 
 }  // namespace
 
+// ------------------------------------------------------------------ SMS_GX_DK_CITRON (emulator only)
+
+// why: test aid for the emulator Citron (citron-neo 7040a2cf65), default off; the console never needs it.
+// deko3d uploads all its MME macros as one block (instruction pointer 0, MmeMacro_SetupCmds in
+// dkQueueCreate) and binds each macro's start inside it. Citron keeps uploaded code by the pointer
+// written before the upload (maxwell_3d.cpp:424-426), so the first call of every macro but the first
+// takes the "mid method" path of MacroEngine::Execute (src/video_core/macro.cpp:1655-1658): it keeps a
+// reference into uploaded_macro_code, an ankerl::unordered_dense::map (values in one std::vector),
+// then inserts the new key. The insert grows that vector, the reference dangles and code.resize() gets
+// a garbage size: std::length_error / std::bad_alloc on Citron's GPU thread ("Stopping GPU execution
+// after resource failure"), at the first macro setup3DEngine calls. Mesa uploads each macro at its own
+// pointer, so the GL path never goes there.
+// Workaround: the channel deko3d's queue makes gets one GPFIFO entry of ours in front of deko3d's
+// first one. It inserts keys 1..kCitronMacroKeys into that map (pointer k, one instruction word) and
+// erases them again (pointer k once more): erasing keeps the vector's capacity, so the inserts of the
+// later macro starts (at most 128, the start address table) never reallocate. deko3d then binds the
+// 3D class and uploads its macros over all of it, as without this entry.
+namespace {
+
+constexpr uint32_t kCitronMacroKeys = 256;
+thread_local bool t_primeChannel = false;  // set on our thread only while dkQueueCreate runs
+Mem g_citronMem;
+uint32_t g_citronWords = 0;
+bool g_citronPrimed = false;
+
+// the entry's words: Maxwell 3D on subchannel 0, then load_mme writes (method 0x45 instruction
+// pointer, 0x46 instruction), each as a one-word increasing-method header
+bool citronMakeEntry() {
+    if (g_citronMem.b) return true;
+    g_citronMem = newMem(4096 * 2, kCpuGpu);
+    if (!g_citronMem.b) return false;
+    uint32_t* w = reinterpret_cast<uint32_t*>(g_citronMem.cpu);
+    uint32_t n = 0;
+    auto put = [&](uint32_t method, uint32_t value) {
+        w[n++] = 0x20000000u | (1u << 16) | (0u << 13) | method;  // increasing, 1 word, subchannel 0
+        w[n++] = value;
+    };
+    put(0x0, 0xB197);  // bind object: MAXWELL_B (3D)
+    for (uint32_t k = 1; k <= kCitronMacroKeys; k++) {
+        put(0x45, k);  // instruction pointer k (Citron: ClearCode(k), nothing there)
+        put(0x46, 0);  // one word at k (Citron: AddCode(k): the map grows)
+    }
+    for (uint32_t k = 1; k <= kCitronMacroKeys; k++) put(0x45, k);  // ClearCode(k): erased, capacity kept
+    put(0x45, 0);
+    g_citronWords = n;
+    return n * 4 <= g_citronMem.size;
+}
+
+}  // namespace
+
+}  // namespace gldk
+
+extern "C" Result __real_nvGpuChannelCreate(NvGpuChannel* c, struct NvAddressSpace* as, NvChannelPriority prio);
+// (every __wrap_<name> in libsms_gx.a is linked with --wrap=<name>: tools/link_switch.py; deko3d's
+// Queue::initialize calls it, Mesa's channel is made before and never while t_primeChannel is set)
+extern "C" Result __wrap_nvGpuChannelCreate(NvGpuChannel* c, struct NvAddressSpace* as, NvChannelPriority prio) {
+    const Result rc = __real_nvGpuChannelCreate(c, as, prio);
+    if (R_SUCCEEDED(rc) && gldk::t_primeChannel) {
+        gldk::t_primeChannel = false;
+        const Result r2 = nvGpuChannelAppendEntry(c, gldk::g_citronMem.gpu, gldk::g_citronWords, 0, 0);
+        gldk::g_citronPrimed = R_SUCCEEDED(r2);
+        if (!gldk::g_citronPrimed) gldk::logmsg("gldk: SMS_GX_DK_CITRON: no GPFIFO entry (rc 0x%x)", unsigned(r2));
+    }
+    return rc;
+}
+
+namespace gldk {
+
 bool deviceInit(const InitInfo& info) {
     D = Device{};
     g_dkMsgs = 0;
@@ -662,7 +731,18 @@ bool deviceInit(const InitInfo& info) {
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, D.dev);
     qm.flags = DkQueueFlags_Graphics;
+    const char* citronEnv = getenv("SMS_GX_DK_CITRON");
+    const bool citron = citronEnv && *citronEnv && strcmp(citronEnv, "0");
+    if (citron) {  // (emulator only, see SMS_GX_DK_CITRON above)
+        g_citronPrimed = false;
+        if (citronMakeEntry()) t_primeChannel = true;
+        else logmsg("gldk: SMS_GX_DK_CITRON: no memory for the entry");
+    }
     D.queue = dkQueueCreate(&qm);
+    if (citron)
+        logmsg("gldk: SMS_GX_DK_CITRON: macro map primed (%u keys, %u words): %s", kCitronMacroKeys, g_citronWords,
+               g_citronPrimed ? "yes" : "no");
+    t_primeChannel = false;
     if (!D.queue) return fail("no queue");
     for (Segment& s : D.seg) {
         DkCmdBufMaker cm;
@@ -734,6 +814,7 @@ void deviceShutdown() {
     freeMem(g_qmem);
     freeMem(g_bnmem);
     if (D.queue) dkQueueDestroy(D.queue);
+    freeMem(g_citronMem);  // (after the queue: its first entry read it)
     dkDeviceDestroy(D.dev);
     D = Device{};
 }

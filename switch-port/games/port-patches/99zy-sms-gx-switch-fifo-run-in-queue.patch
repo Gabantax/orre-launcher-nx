@@ -7,7 +7,7 @@
 diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
 --- a/ext/sms_gx/src/gx_gxthread.cpp
 +++ b/ext/sms_gx/src/gx_gxthread.cpp
-@@ -529,6 +529,28 @@ extern "C" void GXPC_DlSnapRefresh(const void* data, uint32_t size);   // gx_fif
+@@ -518,6 +518,25 @@
  unsigned int __wrap_GXPC_FifoRun(const void* data, unsigned int size) {
      if (!gxt::forwardAlways() || !data || !size) return __real_GXPC_FifoRun(data, size);
      GXPC_DlSnapRefresh(data, size);   // the copies of the lists it calls, as they are now (gx_fifo.cpp)
@@ -20,14 +20,11 @@ diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
 +        uint8_t* p = static_cast<uint8_t*>(gxt::reserve(+[](void* q) {
 +            uint32_t n;
 +            memcpy(&n, q, 4);
-+            COLO_FT(FT_X_RUN_B, n);  // COLO_FT
 +            GXPC_FifoRunPlayback(static_cast<const uint8_t*>(q) + sizeof(RunHead), n);
-+            COLO_FT(FT_X_RUN_E, 0);  // COLO_FT
 +        }, sizeof(RunHead) + size));
 +        const RunHead h{uint32_t(size), {0, 0, 0}};
 +        memcpy(p, &h, sizeof h);
 +        memcpy(p + sizeof h, data, size);
-+        COLO_FT(FT_G_RUN, size);  // COLO_FT
 +        gxt::publish();
 +        gxt::wake();
 +        return size;

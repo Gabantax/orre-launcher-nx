@@ -1,0 +1,180 @@
+# why (Switch): prepare_archive read each language pack member (menu pictures, 0.2-0.7 MB) from the SD card and compressed
+# it with colo_lzss_write on the game thread when the game opened its archive: topmenu.fsys's four at the title's save
+# list ~126 ms of compressing (+ the reads) in one frame, the sound stopped (console, 2026-12-21, md5 56027084, bn hitch
+# game=149 ms, profile colo_lzss_write); title.fsys, common.fsys, fight_common.fsys and waza_menu.fsys the same. From the
+# first member the game asks for, a thread compresses every file of the pack's files/ folder (each read into whole pages
+# of its own, priority 0x3B, on the cores the kernel gives pthreads: 1 and 2) and keeps it by its path; prepare_archive
+# takes a member from there (no read, no compressing), else reads and compresses it as before. colo_lzss_write is a pure
+# function of the bytes, so the archive the game reads is byte for byte the same (not literal-only LZSS: the game reads
+# the stored bytes into a temporary buffer of its heap, ~3x the compressed size for these pictures). language.c:
+# colo_language_dir and colo_language_type_ext (the folder, a member's file ending). Off in a deterministic run; not on
+# the PC. Test: games/tests/loadspikes/run.sh (overlays the same as without the patch, members made ahead or not).
+diff --git a/host/hdmodels.c b/host/hdmodels.c
+--- a/host/hdmodels.c
++++ b/host/hdmodels.c
+@@ -947,6 +947,112 @@ extern u8* colo_player_model_field(const char* archive, u32 id, u32* n);
+ extern int colo_player_vehicle_archive(const char* archive);   /* player.c: the rides with the hero on them */
+ extern u8* colo_player_vehicle(const char* archive, u32 id, u32* n);
+ 
++#ifdef __SWITCH__
++/* Switch: a language pack's members compressed ahead. prepare_archive read each member (menu pictures, 0.2-0.7 MB) from
++ * the SD card and compressed it on the game thread when the game opened its archive: topmenu.fsys's four at the title's
++ * save list took ~126 ms of one frame and the sound stopped (console, 2026-12-21); title.fsys, common.fsys and the
++ * battle menus the same. So from the first member the game asks for, a thread of its own compresses every file of the
++ * pack (its files/<archive>/<member>.<type> files, each read into memory of its own: whole pages, as the file service
++ * takes the pages it reads into away from the process while it reads), at a low priority on the cores the kernel gives
++ * pthreads (1 and 2), and keeps each by its path. The game takes a member from there (no read, no compressing); one the
++ * thread hasn't made yet is read and compressed here as before. colo_lzss_write gives the same bytes either way, so the
++ * archive the game reads is the same. Not in a deterministic run (COLO_DETERMINISTIC). */
++#include <dirent.h>
++#include <malloc.h>
++typedef struct LangMade { struct LangMade* next; char path[160]; u32 raw_n, stored_n; u8* stored; } LangMade;
++static LangMade* lang_made;
++static pthread_mutex_t lang_lock = PTHREAD_MUTEX_INITIALIZER;
++static char lang_files[1100];
++
++static void lang_ahead_one(const char* path, const char* key)
++{
++    if (strlen(key) >= sizeof ((LangMade*)0)->path) return;
++    FILE* f = fopen(path, "rb");
++    if (!f) return;
++    setvbuf(f, NULL, _IONBF, 0);   /* (straight into the pages below, not through stdio's buffer on the shared heap) */
++    fseek(f, 0, SEEK_END);
++    long size = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    u8* b = size > 0 && size < 0x4000000 ? memalign(0x1000, ((size_t)size + 0xFFF) & ~(size_t)0xFFF) : NULL;
++    if (b && fread(b, 1, (size_t)size, f) == (size_t)size) {
++        LangMade* m = calloc(1, sizeof *m);
++        if (m) {
++            snprintf(m->path, sizeof m->path, "%s", key);
++            m->raw_n = (u32)size;
++            m->stored = colo_lzss_write(b, m->raw_n, &m->stored_n);
++            if (m->stored) { pthread_mutex_lock(&lang_lock); m->next = lang_made; lang_made = m; pthread_mutex_unlock(&lang_lock); }
++            else free(m);
++        }
++    }
++    free(b);
++    fclose(f);
++}
++
++static void* lang_ahead_main(void* p)
++{
++    (void)p;
++    extern u32 svcSetThreadPriority(u32 handle, u32 priority);
++    svcSetThreadPriority(0xFFFF8000u, 0x3B);   /* (this thread, below the renderer's and the sound's) */
++    struct timespec t0, t1;
++    clock_gettime(CLOCK_MONOTONIC, &t0);
++    u32 files = 0;
++    DIR* top = opendir(lang_files);
++    for (struct dirent* a; top && (a = readdir(top));) {
++        if (a->d_name[0] == '.') continue;
++        char dir[1400];
++        snprintf(dir, sizeof dir, "%s/%s", lang_files, a->d_name);
++        DIR* in = opendir(dir);
++        for (struct dirent* m; in && (m = readdir(in));) {
++            if (m->d_name[0] == '.') continue;
++            char path[1700], key[600];
++            snprintf(path, sizeof path, "%s/%s", dir, m->d_name);
++            snprintf(key, sizeof key, "%s/%s", a->d_name, m->d_name);
++            lang_ahead_one(path, key);
++            files++;
++        }
++        if (in) closedir(in);
++    }
++    if (top) closedir(top);
++    clock_gettime(CLOCK_MONOTONIC, &t1);
++    colo_log("language: %u files of the pack compressed ahead in %.0f ms\n", files,
++             (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
++    return NULL;
++}
++
++/* the member as the archive stores it, made ahead (the caller's to free; its size and stored size), or NULL: the thread
++ * started at the first call, then the member colo_language_member would read (files/<archive>/<member>.<type's>) */
++static u8* lang_ahead_take(const char* archive, const char* member, u32 type, u32* raw_n, u32* stored_n)
++{
++    static int started;
++    if (!started) {
++        started = 1;
++        extern const char* colo_language_dir(void);   /* language.c */
++        const char* d = colo_language_dir();
++        pthread_t t;
++        if (d && !colo_det) {
++            snprintf(lang_files, sizeof lang_files, "%s/files", d);
++            if (pthread_create(&t, NULL, lang_ahead_main, NULL) == 0) pthread_detach(t);
++        }
++        return NULL;
++    }
++    extern const char* colo_language_type_ext(u32 type);   /* language.c */
++    char key[600];
++    snprintf(key, sizeof key, "%s/%s.%s", archive, member, colo_language_type_ext(type));
++    u8* own = NULL;
++    pthread_mutex_lock(&lang_lock);
++    for (LangMade** at = &lang_made; *at; at = &(*at)->next)
++        if (!strcmp((*at)->path, key)) {
++            LangMade* m = *at;
++            *at = m->next;
++            own = m->stored; *raw_n = m->raw_n; *stored_n = m->stored_n;
++            free(m);
++            break;
++        }
++    pthread_mutex_unlock(&lang_lock);
++    return own;
++}
++#endif
++
+ /* An archive as it is, with the entries of the models above (hd), of a language pack's members (language.c), of an
+  * online player's hero (look: the archive's battle model, online.c), of an imported character's models and of the
+  * rides with the hero on them (player.c) pointing past its end, and a trailer there */
+@@ -996,11 +1102,25 @@ static void prepare_archive(int entry, const char* name, int hd)
+         const u8* stored = NULL; u32 stored_n = 0, size = 0; u8* own = NULL;
+         u32 name_at = be32p(f + e + 0x24), lang_n = 0;
+         u8* lang = NULL;
++#ifdef __SWITCH__
++        u32 lang_made_n = 0;   /* (lang made ahead: its stored size, lang the stored bytes) */
++#endif
+         if (name_at < head_n && memchr(f + name_at, 0, head_n - name_at))
++#ifdef __SWITCH__
++        {
++            lang = lang_ahead_take(name, (const char*)f + name_at, be32p(f + e) >> 8 & 0xFF, &lang_n, &lang_made_n);
++            if (!lang) lang = colo_language_member(name, (const char*)f + name_at, be32p(f + e) >> 8 & 0xFF, &lang_n);
++        }
++#else
+             lang = colo_language_member(name, (const char*)f + name_at, be32p(f + e) >> 8 & 0xFF, &lang_n);
++#endif
+         u32 mine_n = 0;
+         u8* mine = lang ? NULL : colo_player_model_field(name, be32p(f + e), &mine_n);   /* player.c: an imported character */
+         if (!lang && !mine) mine = colo_player_vehicle(name, be32p(f + e), &mine_n);       /* player.c: a ride with the hero on it */
++#ifdef __SWITCH__
++        if (lang && lang_made_n) { own = lang; stored = own; stored_n = lang_made_n; size = lang_n; from_pack++; }
++        else
++#endif
+         if (lang) { own = colo_lzss_write(lang, lang_n, &stored_n); stored = own; size = lang_n; free(lang); from_pack++; }
+ #ifdef __SWITCH__
+         /* Switch: a ride or a character's model goes in as LZSS of literals only (as patch 88's sprites): compressing
+diff --git a/host/language.c b/host/language.c
+--- a/host/language.c
++++ b/host/language.c
+@@ -453,6 +453,11 @@ static int pack(void)
+ /* the language pack's code (fr, de, es, it, ja, or a pack folder's name), "" without one: host/types.c names the Fairy
+  * type in it */
+ const char* colo_language_code(void) { return pack() ? code : ""; }
++#ifdef __SWITCH__
++/* the pack's folder, NULL without one: host/hdmodels.c compresses its members ahead on a thread (port patch
++ * 99zzzzzzu-host-switch-language-ahead) */
++const char* colo_language_dir(void) { return pack() ? dir : NULL; }
++#endif
+ 
+ #if COLO_XD
+ /* XD: the game's language from the save's (patches/series-xd/840, each floor load). XD looks a message up only in the
+@@ -523,6 +528,11 @@ static const char* type_ext(u32 t)
+     return hex;
+ }
+ 
++#ifdef __SWITCH__
++/* a member's file name ending, as colo_language_member reads it (host/hdmodels.c's made-ahead members) */
++const char* colo_language_type_ext(u32 type) { return type_ext(type); }
++#endif
++
+ int colo_language_archive(const char* archive)
+ {
+     if (!pack()) return 0;

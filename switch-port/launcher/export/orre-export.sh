@@ -24,7 +24,7 @@ if [ -z "$GEN" ]; then   # (the launcher's generated headers: a Switch build mak
 fi
 echo 'void colo_log(const char*, ...);' > "$B/stub/colo.h"
 INC="-I$B/stub -I$GEN -I$S -I$S/model -I$S/core -I$S/ui -I$S/team -I$S/save $(pkg-config --cflags sdl2)"
-SRC="$S/model/mapbg.c $S/team/teambuild.c $S/model/titlemodels.c $S/model/dexmodel.c $S/model/dexdisc.c $S/model/dexhsd.c $S/model/dexwalk.c $S/model/disc.c $S/model/heroretarget.c $S/model/titlejuke.c"
+SRC="$S/model/mapbg.c $S/model/dexpacks.c $S/team/teambuild.c $S/model/titlemodels.c $S/model/dexmodel.c $S/model/dexdisc.c $S/model/dexhsd.c $S/model/dexwalk.c $S/model/disc.c $S/model/heroretarget.c $S/model/titlejuke.c"
 for f in "$S"/core/*.c; do SRC="$SRC $f"; done
 ${CC:-cc} -std=gnu11 -O2 -w $INC -o "$B/orre-export" "$H/export.c" $SRC $(pkg-config --libs sdl2) -lz -lm -lpthread
 "$B/orre-export" "$CISO" "$XISO" "$OUT"

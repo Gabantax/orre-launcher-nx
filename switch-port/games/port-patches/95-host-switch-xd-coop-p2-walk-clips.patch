@@ -1,0 +1,74 @@
+# why (Switch, XD split-screen and online co-op): player 2 slid without a walk clip (also on the PC). XD's peopleDaemon
+# sets each person's step back to 0 before its animation pass, which then gives player 2 (whose steps host/xd/coop.c
+# takes) the idle clip, and a hero's people record (noWalkStart, host/xd/player.c) makes peopleUpdateAnimation do
+# nothing. Player 2 is put on manual animation and their idle/walk/run clips are blended here by their speed, as the
+# people system does it for the hero (_peopleUpdateBlendAnimation).
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -289,6 +289,65 @@
+ 
+ static void p2_stand(void);
+ 
++#ifdef __SWITCH__
++/* (Switch) Player 2's clips, worked out here as the people system's blend animation works out the hero's
++ * (_peopleUpdateBlendAnimation: idle into walk up to the walk rate, walk into run above it, by the speed in +0x28).
++ * The people system's own pass can't: peopleDaemon sets every person's step (+0x160) back to 0 before it, so for
++ * player 2, whose steps are taken here, it picks the idle clip, and for a hero's record (noWalkStart, host/xd/player.c)
++ * peopleUpdateAnimation does nothing at all: player 2 slid. So their person is on manual animation and blended
++ * (+0x154: the daemon then leaves a blended clip as it is), and every call below of peopleUpdateAnimation comes here. */
++extern u8 peopleManualAnimation(u32 group, u32 id);
++extern void GSmodelEnableAnimBlend(gptr model);
++extern void GSmodelGetAnimIndex(gptr model, gptr index, gptr blend);
++extern void GSmodelGetFrameCount(gptr model, gptr count, gptr blend);
++extern f32 GSmodelGetAnimFrame(gptr model);
++extern void GSmodelSetAnimBlend(gptr model, u32 index, u32 blend);
++extern void GSmodelSetAnimFrame(gptr model, f32 frame);
++extern void GSmodelSetAnimType(gptr model, s32 type);
++extern void GSmodelSetBlendFactor(gptr model, f32 factor);
++extern void GSmodelSetAnimRate(gptr model, f32 rate);
++extern void GSmodelStartAnimation(gptr model);
++extern u32 GSmodelIsAnimating(gptr model);
++static void p2_animate(gptr work)
++{
++    const gptr model = rd32(work + 0x08);
++    const s32 stand = (s32)rd32(work + 0x164), walk = (s32)rd32(work + 0x168), run = (s32)rd32(work + 0x16C);   /* motionTable */
++    if (!model || stand < 0 || walk < 0) { peopleUpdateAnimation(work, 0); return; }
++    peopleManualAnimation(P2_GROUP, P2_ID);
++    wr8(work + 0x154, 1);
++    GSmodelEnableAnimBlend(model);   /* (heroMoveInit does it for the party's models; a blended clip needs it) */
++    const f32 wrate = rdf32(work + 0x20), rrate = rdf32(work + 0x24);
++    f32 speed = rdf32(work + 0x28);
++    if (!(speed > 0.0f)) speed = 0.0f;
++    if (speed > rrate) speed = rrate;
++    u32 a = (u32)stand, b = (u32)walk;
++    f32 factor = wrate > 0.0f ? speed / wrate : 0.0f, rate = 0.5f;
++    if (speed > wrate && run >= 0 && rrate > wrate) {
++        a = (u32)walk; b = (u32)run;
++        factor = (speed - wrate) / (rrate - wrate);
++        rate = 0.5f * (wrate * (1.0f - factor) + rrate * factor) / rrate;
++    }
++    const gptr v = vec(24);
++    GSmodelGetAnimIndex(model, v, v + 4);
++    const u32 cur = rd32(v), blend = rd32(v + 4);
++    if (cur != a || blend != b || !GSmodelIsAnimating(model)) {   /* the new pair at the same place in the step */
++        GSmodelGetFrameCount(model, v + 8, v + 12);
++        const f32 frame = GSmodelGetAnimFrame(model), n = rdf32(blend == 0xFFFFFFFFu ? v + 8 : v + 12);
++        f32 at = n > 0.0f ? frame / n : 0.0f;
++        if (!(at <= 1.0f)) at = 0.0f;
++        GSmodelSetAnimBlend(model, a, b);
++        GSmodelGetFrameCount(model, v + 8, v + 12);
++        GSmodelSetAnimFrame(model, rdf32(v + 12) * at);
++        GSmodelSetAnimType(model, 1);   /* looped */
++        GSmodelStartAnimation(model);
++    }
++    GSmodelSetBlendFactor(model, factor);
++    GSmodelSetAnimRate(model, rate);
++    static int n; if (logging() && n++ % 60 == 0) colo_log("coop: p2 clips %u+%u (idle %d walk %d run %d) blend %.2f rate %.2f speed %.3f\n", a, b, stand, walk, run, factor, rate, speed);
++}
++#define peopleUpdateAnimation(work, by_hero) p2_animate(work)
++#endif
++
+ /* updateLeaderMovement and updateMotion, for player 2 */
+ static void p2_move(u32 b)
+ {

@@ -246,6 +246,8 @@ struct Program {
     DkShader sh[3];
     const DkShader* shp[3] = {};
     uint32_t nsh = 0, stageMask = 0;
+    const DkShader* vs = nullptr;  // the vertex stage, for the depth pre-pass (draw.cpp)
+    bool fsPlain = false;          // the fragment stage neither discards nor writes depth: its depth is the geometry's
     Mem code;
     uint32_t looseBytes = 0, slots = 0;
     int32_t clipOff = -1;
@@ -357,6 +359,7 @@ void queryInvalidate(uint32_t slot);
 
 // shader.cpp
 bool linkProgram(Program& p, GLuint name);
+const DkShader* prepassFs();  // a fragment stage that shades nothing (compiled once, then from the cache); null: none
 bool linkDone(Program& p);  // no compile left (one that ended is taken in now): GL_COMPLETION_STATUS_KHR
 void shaderCacheOpen(const char* dir);
 void shaderCacheClose();

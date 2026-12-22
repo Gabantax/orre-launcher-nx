@@ -172,6 +172,7 @@ bool finishLink(Program& p, LinkJob& j) {
             return false;
         }
         p.stageMask |= 1u << j.stages[k].st;
+        if (j.stages[k].st == DkStage_Vertex) p.vs = &p.sh[p.nsh];
         p.shp[p.nsh] = &p.sh[p.nsh];
         p.nsh++;
     }
@@ -261,12 +262,16 @@ bool linkProgram(Program& p, GLuint name) {
     p.uniformLoc.clear();
     p.blockNames.clear();
     p.nsh = p.stageMask = 0;
+    p.vs = nullptr;
+    p.fsPlain = true;
     std::vector<rw::StageSrc> in;
     for (GLuint sn : p.shaders) {
         Shader* s = g_shaders.get(sn);
         if (!s) continue;
         const uint32_t st = s->type == GL_VERTEX_SHADER ? DkStage_Vertex : s->type == GL_GEOMETRY_SHADER ? DkStage_Geometry : DkStage_Fragment;
         in.push_back({st, s->source});
+        if (st == DkStage_Fragment && (s->source.find("discard") != std::string::npos || s->source.find("gl_FragDepth") != std::string::npos))
+            p.fsPlain = false;
     }
     if (in.empty()) {
         p.log = "no shaders attached";
@@ -364,6 +369,38 @@ void linkWait(Program& p) {
         return;
     }
     if (!finishLink(p, *j)) logmsg("gldk: program does not link: %.400s", p.log.c_str());
+}
+
+// why (SMS_GX_DK_PREPASS): the depth pre-pass draws a batch's depth with this stage instead of the batch's own
+// costly one. Compiled by the worker the first time (waited for, ~100 ms once), then read from dk-shaders.bin.
+const DkShader* prepassFs() {
+    static DkShader sh;
+    static int state;  // 0 not tried, 1 there, -1 failed
+    if (state) return state > 0 ? &sh : nullptr;
+    state = -1;
+    Program tmp;
+    auto j = std::make_shared<LinkJob>();
+    j->stages.push_back({DkStage_Fragment, "#version 460\nlayout (location = 0) out vec4 o;\nvoid main() { o = vec4(0.0); }\n"});
+    j->hash.push_back(hashOf(DkStage_Fragment, j->stages[0].src));
+    j->need.push_back(!g_cache.count(j->hash[0]));
+    j->res.resize(1);
+    if (j->need[0]) {
+        if (!startWorker()) return nullptr;
+        mutexLock(&g_mu);
+        g_queue.insert(g_queue.begin(), j);
+        condvarWakeOne(&g_cvJob);
+        while (!j->done && !g_quit) condvarWait(&g_cvDone, &g_mu);
+        const bool done = j->done;
+        mutexUnlock(&g_mu);
+        if (!done) return nullptr;
+    }
+    if (!finishLink(tmp, *j)) {
+        logmsg("gldk: no depth pre-pass: its fragment stage failed: %.200s", tmp.log.c_str());
+        return nullptr;
+    }
+    sh = tmp.sh[0];
+    state = 1;
+    return &sh;
 }
 
 bool linkDone(Program& p) {

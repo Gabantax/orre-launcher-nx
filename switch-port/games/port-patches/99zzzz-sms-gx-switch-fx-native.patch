@@ -328,13 +328,13 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 +        s_fxU[3] = std::max(s_fxU[3], std::min(H, sc[1] + sc[3]));
 +    }
 +#endif
- #ifdef __SWITCH__
-     extern int g_gpuExp;  // DEBUG (59a): mode 4, every draw's fragments cut to 8x8 pixels (the vertex work alone)
-     if (g_gpuExp == 4) {
-@@ -3046,6 +3343,105 @@
- }
- void shaderDumpProgram(unsigned prog);  // DEBUG (59a, gx_shader.cpp)
+     if (memcmp(sc, c.sc, sizeof sc) != 0) {
+         memcpy(c.sc, sc, sizeof sc);
+         glScissor(sc[0], sc[1], sc[2], sc[3]);
+@@ -3011,6 +3308,105 @@
+ void tegraBatchDone();
  #endif
+ 
 +#ifdef __SWITCH__
 +// (99zzzz, stage 3) The batch's triangles' summed area on screen in EFB pixels (overlaps counted, like the fragments
 +// they shade), from its positions, position matrices (a merged part's copy, mergeMatrixWrite), projection and
@@ -435,12 +435,13 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 +#endif
 +
  static void drawBatch() {
- #ifdef __SWITCH__
-     gpuExpStep();  // DEBUG (59a)
-@@ -3058,6 +3454,24 @@
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+@@ -3019,6 +3415,24 @@
+         resetBatch();
          return;
      }
- #ifdef __SWITCH__
++#ifdef __SWITCH__
 +    {   // (99zzzz) a pass that reads a frame copy of the EFB's own size draws into its layer; any other closes it
 +        const bool fx = fxNative() >= 2 && fxPass();
 +        GLenum rgb3[2] = {GL_ONE, GL_ONE};
@@ -458,11 +459,10 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
 +        s_fx3Rgb[1] = rgb3[1];
 +    }
 +#endif
-+#ifdef __SWITCH__
-     shaderDumpProgram(sp->prog);  // DEBUG (59a)
- #endif
      glcUseProgram(sp->prog);
-@@ -3071,6 +3485,19 @@
+     {   // SMS_GX_TEST_PROGLOG=1: each program's first draw (an emulator that fails on one names it last)
+         static int on = -1;
+@@ -3030,6 +3444,19 @@
          }
      }
      applyGlState();
@@ -482,7 +482,7 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
  
      // textures: every map referenced by an enabled TEV stage or an indirect stage
      float texW[8] = {0}, texH[8] = {0};
-@@ -3759,6 +4186,9 @@
+@@ -3598,6 +4025,9 @@
  
  static GLuint efbReadFbo(int x0 = 0, int y0 = 0, int x1 = INT32_MAX, int y1 = INT32_MAX,
                           GLbitfield bits = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT) {
@@ -492,7 +492,7 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
      if (!s_msaa) return s_efbFbo;
      const int W = scaled(s_efbW), H = scaled(EFB_H);
      glDisable(GL_SCISSOR_TEST);
-@@ -3792,6 +4222,9 @@
+@@ -3631,6 +4061,9 @@
  
  // x0 and x1: the scaled EFB's columns, as copyEfb works them out.
  static void clearRect(int x0, int x1, int y, int h) {
@@ -502,7 +502,7 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
      uint32_t ar = g.bp[BP_CLEAR_AR], gb = g.bp[BP_CLEAR_GB], z = g.bp[BP_CLEAR_Z];
      glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
      glEnable(GL_SCISSOR_TEST);
-@@ -4194,6 +4627,17 @@
+@@ -4033,6 +4466,17 @@
              ow = tw;
              oh = th;
          }
@@ -520,7 +520,7 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
          if (ow < 1) ow = 1;
          if (oh < 1) oh = 1;
          int cw = 0, chh = 0;
-@@ -4234,6 +4678,10 @@
+@@ -4073,6 +4517,10 @@
              glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
          }
          uint32_t mode = fmt | (intensity ? 16u : 0u) | (zcopy ? 32u : 0u);
@@ -531,7 +531,7 @@ diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
          efbCopyRegister(dest, tex, ow, oh, mode);
  #ifdef __SWITCH__
          gputimeCopyInfo(ow, oh, int(mode), clear);  // (99zr)
-@@ -4293,6 +4741,9 @@
+@@ -4132,6 +4580,9 @@
      if (clear) s_drawGen++;
      if (disp) {
          resolveWriteBacks(false);

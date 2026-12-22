@@ -49,6 +49,9 @@ launcher. The save goes into the save slot in use, which is backed up first. Sam
 
 `sd-extras.js` makes on a PC, from your own disc, what the console can't: later generations, the Story editor's and the
 Pokémon editor's data, pronoun dialogue, language packs and hero models (see its header).
+With `--models` the PC launcher's 3DS models go into the generations file redrawn as longer triangle strips
+(`tools/pkxstrip/pkxstrip.py`: the same triangles, about 28 % fewer vertices for the console's GPU; translucent parts as
+they are); `--no-strips` takes them as made. `tools/pkxstrip/test.sh [<usum-models/models>]` proves it.
 
 Customize recolours the heroes and, in Colosseum, Rui and the motorcycle. At Play the launcher repaints the story's textures
 from your disc (`cache/hero-paint.bin`) and the game shows them in the disc's place (port patch 83); a repainted texture is
@@ -103,6 +106,26 @@ in the launcher's code; `launcher/test/i18n-find.py`), `launcher/test/i18n-ingam
 message windows). A text that means two things in English needs its own key: end one with `\s` in the language file and a
 space in the code (`"Speed "` is the stat, Initiative; `Speed` the setting, Tempo). In the games new visible text goes
 through `TR()`/`TRF()` (`games/src/host/trtext.h`); the launcher's through `text()`, `say()` and `TRF()`.
+
+## Starter picker
+
+Custom Start's starter picker shows each Pokémon's own face (a "?" where the files have none) and their names in the game's
+language (`generations/names/<code>.txt`, made by `sd-extras.js --names`). Search: + (or X, Y) opens a row of letters above
+the grid, left/right picks a letter, A adds it, B takes one back, + or down goes back to the grid. The in-game screens the
+port adds follow the game's language, not the launcher's.
+
+## Split-screen co-op
+
+Both players get shadows, models and their own camera wherever they stand: shadows measure the distance to the nearer
+camera, models are drawn when either view sees them, and player 2's view is made with the frame it belongs to. To compare
+with the old behaviour (`settings.txt`): `COLO_COOP_BOUND_VIEWS=0`, `COLO_COOP_P2_CAMERA=0` (XD), `SMS_GX_REPLAY_DL_SCAN=1`.
+`COLO_COOP_DEBUG=1` logs player 2's camera once a second.
+
+## Renderer and effect switches
+
+The games and the launcher draw with deko3d (`games/src/ext/sms_gx/src/gldk/`, port patch 99b). Switches for move effects,
+all off by default and meant to keep the look: `SMS_GX_FX_FAST=1`, `SMS_GX_FX_NATIVE=3`, `SMS_GX_FX_LOWRES=1`,
+`SMS_GX_FX_OPAQUE=1`.
 
 ## In-game menus
 

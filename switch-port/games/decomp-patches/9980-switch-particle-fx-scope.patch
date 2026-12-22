@@ -1,0 +1,36 @@
+# why: COLO_NATIVE_FX (Switch, host/nativefx.cpp, port patch 99zzzzzo-sms-gx-switch-particle-fx-layer): an attack's
+# particles cost the GPU most of an effect frame (stadium, Flamethrower: 6.75 ms of 19.65, console 2026-12-21). The
+# renderer can draw their large blended draws at 1x, but only if it knows which draws are the particles': psDispMain
+# marks its draws' start and end (colo_fx_scope), queued in order with them. Unset or 0: colo_fx_scope returns at once.
+diff --git a/src/game/psdisp.c b/src/game/psdisp.c
+--- a/src/game/psdisp.c
++++ b/src/game/psdisp.c
+@@ -130,6 +130,10 @@
+                         u16 n_entries);                      /* GXInitTlutObj */
+ extern void GXLoadTlut(GXTlutObj* tlut_obj, u32 tlut_name); /* GXLoadTlut */
+ extern void HSD_StateInvalidate(u32 state);                          /* HSD_StateInvalidate */
++#ifdef COLO_SWITCH
++/* (port, Switch: COLO_NATIVE_FX) host/nativefx.cpp: the particle pass's draws start (1) and end (0) */
++extern void colo_fx_scope(int on);
++#endif
+ 
+ #define GXGetProjectionv GXGetProjectionv
+ #define GXEnableTexOffsets GXEnableTexOffsets
+@@ -1318,6 +1322,9 @@
+         }
+         return;
+     }
++#ifdef COLO_SWITCH
++    colo_fx_scope(1);
++#endif
+     for (i = 0; i < PS_NUM_LINK; i++) {
+         if (!(target_link & (1 << i))) {
+             continue;
+@@ -1718,4 +1725,7 @@
+     if (needs_setup == 0) {
+         HSD_StateInvalidate(-1);
+     }
++#ifdef COLO_SWITCH
++    colo_fx_scope(0);
++#endif
+ }

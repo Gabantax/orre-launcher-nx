@@ -1,0 +1,35 @@
+# why (Switch, SMS_GX_FX_LOWRES: host/nativefx.cpp, port patch 99zzzzzzzm-sms-gx-switch-fx-lowres): an attack's particles cost the GPU most of an effect frame (console 2026-12-22, Flamethrower: up to 1065 small blended draws, 5-20 ms at 460.8 MHz, scale 2). The renderer can draw them at the EFB's own size, but only if it knows which draws are the particles': GSparticle's render module (_particleRender: the HSD particles and the particle engine's banks, for every layer that has them) marks its draws' start and end (colo_fx_scope), recorded into the layer's FIFO in order with them. Unset or 0: colo_fx_scope returns at once, the FIFO is byte for byte as before.
+diff --git a/src/game/pxdvs/GSAPI/GSparticle/GSparticle.cpp b/src/game/pxdvs/GSAPI/GSparticle/GSparticle.cpp
+--- a/src/game/pxdvs/GSAPI/GSparticle/GSparticle.cpp
++++ b/src/game/pxdvs/GSAPI/GSparticle/GSparticle.cpp
+@@ -2275,6 +2275,10 @@
+ }
+ 
+ extern "C++" {
++#ifdef COLO_SWITCH
++/* (port, Switch: SMS_GX_FX_LOWRES, port patch 99zzzzzzzm) host/nativefx.cpp: the particle pass's draws start (1) and end (0) */
++extern "C" void colo_fx_scope(int on);
++#endif
+ static void _particleRender(GSgfxLayer* p0, GSgfxLayerPass p1) {
+     GScamera **var_r30;
+     GScamera *temp_r3;
+@@ -2293,6 +2297,9 @@
+         return;
+     } else {
+         temp_r28 = GSgfxPerfbarCPUEntry(0xFF00FF);
++#ifdef COLO_SWITCH
++        colo_fx_scope(1);
++#endif
+         if ((u8) _invalidateVtx != 0) {
+             (*(s32 *)&((GSgfxLayer*)(p0))->flags) = (s32) ((*(s32 *)&((GSgfxLayer*)(p0))->flags) | 0x08000000);
+             _invalidateVtx = 0;
+@@ -2359,6 +2366,9 @@
+             (*(s32 *)&((GSgfxLayer*)(p0))->dirty[0].groups) = (s32) ((*(s32 *)&((GSgfxLayer*)(p0))->dirty[0].groups) | 0x40);
+             (*(s32 *)&((GSgfxLayer*)(p0))->dirty[1].groups) = (s32) ((*(s32 *)&((GSgfxLayer*)(p0))->dirty[1].groups) | 0x40);
+         }
++#ifdef COLO_SWITCH
++        colo_fx_scope(0);
++#endif
+         GSgfxPerfbarCPUEntry(temp_r28);
+     }
+ }

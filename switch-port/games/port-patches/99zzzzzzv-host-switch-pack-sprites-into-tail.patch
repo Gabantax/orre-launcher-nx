@@ -1,0 +1,131 @@
+# why (Switch): extend_archive (poke_face.fsys / poke_body.fsys, 721 pack faces when a battle opens it) wrote each sprite
+# into a buffer of its own (patch 88's sprite_store, LZSS of literals; devkitA64 gcc emits a memcpy call for each 8 bytes
+# of it), grew the tail by exactly that entry each time (realloc) and copied the sprite in: a 36 ms frame on the console
+# (2026-12-21, md5 56027084, memcpy from sprite_store 58 %, _realloc_r 11 %). Now tail_add writes the literals straight
+# into the tail (literal_put: a whole group as one 8-byte copy) and grows it by half again when full. The archive's bytes
+# are the same. sprite_store goes (in po/switch-port-backup-removed-c/99zzzzzzv-pack-sprite-store). PC: unchanged (the
+# old lines under #else). Test: games/tests/loadspikes/run.sh.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -446,22 +446,45 @@ static void extend_toc(int entry)
+ }
+ 
+ #ifdef __SWITCH__
+-/* Switch: the sprites go in as LZSS of literals only. Compressing 721 faces when the battle opens
+-   poke_face.fsys held the game ~600 ms on the console; the game reads either the same way. */
+-static u8* sprite_store(const u8* x, u32 n, u32* out_n)
++/* LZSS of literals only into o (16 + n + (n + 7) / 8 bytes): a flag byte of eight literals, then the eight (whole groups
++ * copied as one word); its size */
++static u32 literal_put(u8* o, const u8* x, u32 n)
+ {
+-    u8* o = malloc(16 + n + (n + 7) / 8);
+-    if (!o) return NULL;
+-    u32 q = 16;
+-    for (u32 i = 0; i < n; i += 8) { u32 m = n - i < 8 ? n - i : 8; o[q++] = 0xFF; memcpy(o + q, x + i, m); q += m; }
++    u32 q = 16, i = 0;
++    for (; i + 8 <= n; i += 8) { o[q++] = 0xFF; memcpy(o + q, x + i, 8); q += 8; }
++    if (i < n) { o[q++] = 0xFF; memcpy(o + q, x + i, n - i); q += n - i; }
+     memcpy(o, "LZSS", 4); put32(o + 4, n); put32(o + 8, q); put32(o + 12, 0);
+-    *out_n = q;
+-    return o;
++    return q;
+ }
++/* Switch: the sprites go in as LZSS of literals only (tail_add, below). Compressing 721 faces when the battle opens
++   poke_face.fsys held the game ~600 ms on the console; the game reads either the same way. */
+ #else
+ #define sprite_store colo_lzss_write
+ #endif
+ 
++#ifdef __SWITCH__
++/* A new entry's data at the end of the tail, at the next 0x20: its offset in the tail there (place) and its stored size.
++ * Written straight into the tail as literals (literal_put), the tail grown by half again when full. The faces of
++ * poke_face.fsys (721) went through a buffer each, the tail made one entry longer each time (realloc), and the literals
++ * moved 8 bytes at a time through a memcpy call each: a 36 ms frame on the console as the battle opened the file
++ * (2026-12-21, memcpy from sprite_store). The tail's bytes are the same. */
++static int tail_add(u8** tail, u32* tail_n, u32* tail_cap, const u8* data, u32 raw_n, u32* place, u32* stored_n)
++{
++    *place = align(*tail_n, 0x20);
++    const u32 want = *place + 16 + raw_n + (raw_n + 7) / 8;
++    if (want > *tail_cap) {
++        const u32 cap = want + want / 2;
++        u8* t = realloc(*tail, cap);
++        if (!t) return 0;
++        *tail = t; *tail_cap = cap;
++    }
++    memset(*tail + *tail_n, 0, *place - *tail_n);
++    *stored_n = literal_put(*tail + *place, data, raw_n);
++    *tail_n = *place + *stored_n;
++    return 1;
++}
++#endif
++
+ /* An archive with more entries: a bigger table of contents (retail's, then a longer list, the new records and their names),
+  * the disc's entries after it, moved along by as much, then the new ones and the trailer again. */
+ static void extend_archive(int entry, int sprite)
+@@ -492,12 +515,19 @@ static void extend_archive(int entry, int sprite)
+     /* the new entries' data, compressed as the game's are, after the disc's trailer */
+     u8* tail = NULL;
+     u32 tail_n = 0, at = n + delta, k = 0;
++#ifdef __SWITCH__
++    u32 tail_cap = 0;   /* (tail_add) */
++#endif
+     for (int i = 0; i < npacked; i++) for (int s = 0; s < 2; s++) {
+         Packed* p = &packed[i];
+         u32 id = sprite == A_BODY ? p->body[s] : p->face[s];
+         if (!id) continue;
+         const u8* data = p->asset[sprite + s];
+         u32 raw_n = p->asset_n[sprite + s], stored_n = 0;
++#ifdef __SWITCH__
++        u32 place;
++        if (!tail_add(&tail, &tail_n, &tail_cap, data, raw_n, &place, &stored_n)) continue;
++#else
+         u8* stored = sprite_store(data, raw_n, &stored_n);
+         if (!stored) continue;
+         u32 place = align(tail_n, 0x20);
+@@ -506,6 +536,7 @@ static void extend_archive(int entry, int sprite)
+         memcpy(tail + place, stored, stored_n);
+         tail_n = place + stored_n;
+         free(stored);
++#endif
+         u8* r = head + records + k * RECORD;
+         memcpy(r, toc + first, RECORD);
+         put32(r, id); put32(r + 4, at + place); put32(r + 8, raw_n); put32(r + 0xC, be32(toc + first + 0xC) | 0x80000000u);
+@@ -521,6 +552,10 @@ static void extend_archive(int entry, int sprite)
+             u16 sp = 0, fm = 0;
+             const u8* data = id ? colo_pack_form_face_data(i, &raw_n, &sp, &fm) : NULL;
+             if (!data || !raw_n) continue;
++#ifdef __SWITCH__
++            u32 place;
++            if (!tail_add(&tail, &tail_n, &tail_cap, data, raw_n, &place, &stored_n)) continue;
++#else
+             u8* stored = sprite_store(data, raw_n, &stored_n);
+             if (!stored) continue;
+             u32 place = align(tail_n, 0x20);
+@@ -529,6 +564,7 @@ static void extend_archive(int entry, int sprite)
+             memcpy(tail + place, stored, stored_n);
+             tail_n = place + stored_n;
+             free(stored);
++#endif
+             u8* r = head + records + k * RECORD;
+             memcpy(r, toc + first, RECORD);
+             put32(r, id); put32(r + 4, at + place); put32(r + 8, raw_n); put32(r + 0xC, be32(toc + first + 0xC) | 0x80000000u);
+@@ -546,6 +582,10 @@ static void extend_archive(int entry, int sprite)
+             if (!id || (s && id == colo_pack_form_box_get_id(i, 0))) continue;
+             const u8* data = colo_pack_form_box_body(i, s, &raw_n, &sp, &fm);
+             if (!data || !raw_n) continue;
++#ifdef __SWITCH__
++            u32 place;
++            if (!tail_add(&tail, &tail_n, &tail_cap, data, raw_n, &place, &stored_n)) continue;
++#else
+             u8* stored = sprite_store(data, raw_n, &stored_n);
+             if (!stored) continue;
+             u32 place = align(tail_n, 0x20);
+@@ -554,6 +594,7 @@ static void extend_archive(int entry, int sprite)
+             memcpy(tail + place, stored, stored_n);
+             tail_n = place + stored_n;
+             free(stored);
++#endif
+             u8* r = head + records + k * RECORD;
+             memcpy(r, toc + first, RECORD);
+             put32(r, id); put32(r + 4, at + place); put32(r + 8, raw_n); put32(r + 0xC, be32(toc + first + 0xC) | 0x80000000u);

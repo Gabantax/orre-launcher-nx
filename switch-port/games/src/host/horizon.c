@@ -306,6 +306,12 @@ void colo_horizon_init(void)
      * that read them; Colosseum was played for hours on the console without): each cost an encoding draw and a
      * read that the driver does on the CPU with the GPU drained. settings.txt can turn it back on (=1). */
     setenv("SMS_GX_COPY_WRITEBACK", "0", 0);
+    /* TEV programs are cheaper on Maxwell (port patches 99zzzzzt, 99zzzzzv: the same bits; Colosseum's arena floor
+     * ~25 % less GPU time on HW). Both games; settings.txt can turn each off (=0). 99zzzzzw (SMS_GX_TEX_AFFINE): fseq with
+     * z=1 passes on both seeds, Citron battle A/B 271 frames bit-identical. */
+    setenv("SMS_GX_TEV_CONVERT", "1", 0);
+    setenv("SMS_GX_IND_FLOAT", "1", 0);
+    setenv("SMS_GX_TEX_AFFINE", "1", 0);
     choose_window();
     map_mem1();
     load_game();
@@ -1124,25 +1130,64 @@ int colo_horizon_poll(void)
  * it starts: in Citron (Phenac, 12.6 ms of work) 2 ms after the field gave a constant 30 fps, 10 ms after it 60 in
  * the menus and 30 in Phenac, the timer 60 throughout. Not measured on the console yet.
  * Returns 0 where there is no field to follow (the timer then). */
+/* the display's field event, opened once for whoever follows it (below); 0 when there is none */
+static ViDisplay fld_disp; static Event fld_ev;
+static int fld_open(void)
+{
+    static int state;   /* 0 not tried, 1 open, -1 none */
+    if (!state) {
+        state = -1;
+        Result rc = viInitialize(ViServiceType_Default);
+        if (R_SUCCEEDED(rc)) rc = viOpenDefaultDisplay(&fld_disp);
+        if (R_SUCCEEDED(rc)) rc = viGetDisplayVsyncEvent(&fld_disp, &fld_ev);
+        if (R_FAILED(rc)) { colo_log("horizon: no display field event (rc %#x)\n", rc); return 0; }
+        state = 1;
+    }
+    return state == 1;
+}
 int colo_horizon_vsync_tick(void)
 {
     static int state;   /* 0 not tried, 1 following, -1 the timer */
-    static ViDisplay disp; static Event ev;
     static u64 delay_ns = 2000000;
     if (!state) {
         state = -1;
         const char* e = getenv("COLO_VSYNC_TICK");
         if (!e || e[0] != '1') return 0;
         if ((e = getenv("COLO_VSYNC_TICK_MS")) != NULL) { double ms = atof(e); if (ms >= 0 && ms <= 15) delay_ns = (u64)(ms * 1e6); }
-        Result rc = viInitialize(ViServiceType_Default);
-        if (R_SUCCEEDED(rc)) rc = viOpenDefaultDisplay(&disp);
-        if (R_SUCCEEDED(rc)) rc = viGetDisplayVsyncEvent(&disp, &ev);
-        if (R_FAILED(rc)) { colo_log("horizon: no display field event (rc %#x): the game's retrace from its own timer\n", rc); return 0; }
+        if (!fld_open()) { colo_log("horizon: the game's retrace from its own timer\n"); return 0; }
         state = 1;
         colo_log("horizon: the game's retrace follows the display's field, %.1f ms after it\n", delay_ns / 1e6);
     }
     if (state != 1) return 0;
-    if (R_FAILED(eventWait(&ev, 100000000ull))) return 0;   /* (no field in 100 ms: the screen is off) */
+    if (R_FAILED(eventWait(&fld_ev, 100000000ull))) return 0;   /* (no field in 100 ms: the screen is off) */
+    if (delay_ns) svcSleepThread((s64)delay_ns);
+    return 1;
+}
+
+/* A sped-up clock (battle speed, fast-forward: host/os.c, patch 99zzzzzzzd) follows the display: the next field, then
+ * COLO_BOOST_TICK_MS (default 2) after it. 0 where there is no field (the screen is off, or no event): the timer then. */
+int colo_horizon_field_wait(void)
+{
+    static long long delay_ns = -1;
+    if (delay_ns < 0) {
+        delay_ns = 2000000;
+        const char* e = getenv("COLO_BOOST_TICK_MS");
+        if (e) { double ms = atof(e); if (ms >= 0 && ms <= 15) delay_ns = (long long)(ms * 1e6); }
+    }
+    if (!fld_open()) return 0;
+    /* one field per 1/60 s: an event under 10 ms after the last is the same field (Citron signals it twice, which ran
+     * the clock at 120 a second there) */
+    static u64 last, first, fields, skipped;
+    for (;;) {
+        if (R_FAILED(eventWait(&fld_ev, 100000000ull))) { last = 0; return 0; }
+        const u64 now = armGetSystemTick();
+        if (last && armTicksToNs(now - last) < 10000000ull) { skipped++; continue; }
+        last = now;
+        break;
+    }
+    if (!first) first = last;
+    if (++fields == 600) colo_log("horizon: display fields every %.3f ms (600 fields; %llu events in between left out)\n",
+                                  armTicksToNs(last - first) / 599.0 / 1e6, (unsigned long long)skipped);
     if (delay_ns) svcSleepThread((s64)delay_ns);
     return 1;
 }
@@ -2000,98 +2045,6 @@ int colo_switch_split_pad(int port, bool* btn, int* axis)
     return 1;
 }
 
-/* ---------------------------------------------------------------- COLO_DOBJ_STATS=1 (DEBUG, removable with XD decomp
- * patch 99c-switch-debug-dobj-stats): which models and materials make a field's draws. Every 10 s one window of 60
- * retraces counts HSD_DObjDisp calls by the GSmodel being drawn (_modelRenderModelSub) and the DObj's MObj, then logs
- * the materials with the most draws per retrace (model, its position, MObj) and the models
- * with the most. Nothing is drawn differently; off (unset or 0): one load and a branch per call. */
-enum { DIAG_N = 1024 };
-static int diag_on = -1;
-static gptr diag_model;
-static float diag_pos[3];
-static u32 diag_start, diag_next;
-static int diag_open;
-static struct { gptr model, mobj, image; u32 n; float pos[3]; } diag_tab[DIAG_N];
-static u32 diag_used, diag_total, diag_lost;
-extern u32 VIGetRetraceCount(void);
-static void diag_report(u32 frames)
-{
-    if (!frames) frames = 1;
-    colo_log("dobj stats: %u draws in %u retraces (%.1f a retrace), %u (model, material) pairs%s\n", diag_total, frames,
-             (double)diag_total / frames, diag_used, diag_lost ? " (table full: some left out)" : "");
-    for (int k = 0; k < 16; k++) {   /* the materials with the most draws */
-        int best = -1;
-        for (u32 i = 0; i < diag_used; i++)
-            if (diag_tab[i].n && !(diag_tab[i].n & 0x80000000u) && (best < 0 || diag_tab[i].n > diag_tab[best].n)) best = (int)i;
-        if (best < 0) break;
-        colo_log("dobj stats:   %.1f a retrace: model %08x at (%.1f %.1f %.1f), mobj %08x\n",
-                 (double)diag_tab[best].n / frames, diag_tab[best].model, diag_tab[best].pos[0], diag_tab[best].pos[1],
-                 diag_tab[best].pos[2], diag_tab[best].mobj);
-        diag_tab[best].n |= 0x80000000u;
-    }
-    /* by model: its draws and how many materials */
-    static struct { gptr model; u32 n, mats; float pos[3]; } m[256];
-    u32 nm = 0;
-    for (u32 i = 0; i < diag_used; i++) {
-        u32 j = 0;
-        while (j < nm && m[j].model != diag_tab[i].model) j++;
-        if (j == nm) { if (nm == 256) continue; m[nm].model = diag_tab[i].model; m[nm].n = m[nm].mats = 0; memcpy(m[nm].pos, diag_tab[i].pos, sizeof m[nm].pos); nm++; }
-        m[j].n += diag_tab[i].n & 0x7FFFFFFFu;
-        m[j].mats++;
-    }
-    for (int k = 0; k < 12; k++) {
-        int best = -1;
-        for (u32 j = 0; j < nm; j++) if (m[j].n && (best < 0 || m[j].n > m[best].n)) best = (int)j;
-        if (best < 0) break;
-        colo_log("dobj stats:   model %08x at (%.1f %.1f %.1f): %.1f draws a retrace, %u materials\n", m[best].model,
-                 m[best].pos[0], m[best].pos[1], m[best].pos[2], (double)m[best].n / frames, m[best].mats);
-        m[best].n = 0;
-    }
-}
-static int diag_check(void)
-{
-    if (diag_on < 0) {
-        const char* e = getenv("COLO_DOBJ_STATS");
-        diag_on = e && *e && atoi(e) != 0;
-        if (diag_on) colo_log("dobj stats: on (COLO_DOBJ_STATS): a window of 60 retraces every 10 s\n");
-        diag_next = VIGetRetraceCount() + 300;
-    }
-    if (!diag_on) return 0;
-    const u32 now = VIGetRetraceCount();
-    if (diag_open && now - diag_start >= 60) {
-        diag_report(now - diag_start);
-        diag_open = 0;
-        diag_next = now + 540;
-    } else if (!diag_open && (s32)(now - diag_next) >= 0) {
-        diag_open = 1;
-        diag_start = now;
-        diag_used = diag_total = diag_lost = 0;
-    }
-    return diag_open;
-}
-/* (game, XD: GSmodel.cpp _modelRenderModelSub) the model being drawn, 0 after it */
-void colo_diag_model(gptr model, float x, float y, float z)
-{
-    if (!diag_on) return;
-    diag_model = model;
-    diag_pos[0] = x; diag_pos[1] = y; diag_pos[2] = z;
-}
-/* (game, XD: dobj.cpp HSD_DObjDisp) a DObj drawn with its MObj */
-void colo_diag_dobj(gptr mobj, gptr image)
-{
-    if (!diag_on || !diag_check()) return;
-    diag_total++;
-    u32 i = 0;
-    while (i < diag_used && !(diag_tab[i].model == diag_model && diag_tab[i].mobj == mobj)) i++;
-    if (i == diag_used) {
-        if (diag_used == DIAG_N) { diag_lost++; return; }
-        diag_tab[i].model = diag_model; diag_tab[i].mobj = mobj; diag_tab[i].image = image; diag_tab[i].n = 0;
-        memcpy(diag_tab[i].pos, diag_pos, sizeof diag_pos);
-        diag_used++;
-    }
-    diag_tab[i].n++;
-}
-
 /* ---------------------------------------------------------------- COLO_DOBJ_CULL (XD decomp patch
  * 999-switch-dobj-frustum-cull): HSD draws every DObj of a model each frame, a room's map whole (Gateon Port: ~570 a
  * frame), each with its full material setup on the game's thread. 0: as before; 1: each rigid DObj is tested
@@ -2099,6 +2052,7 @@ void colo_diag_dobj(gptr mobj, gptr image)
  * view is left out before its material is set up (the test and the projection it uses: pobj.cpp). Unset is 2. */
 static int cull_mode = -1;
 static u32 cull_from;
+extern u32 VIGetRetraceCount(void);
 extern u32 colo_retrace_count(void);   /* (host/vi.c: the retraces, no deterministic poll) */
 int colo_dobj_cull_mode(void)
 {
@@ -2127,67 +2081,3 @@ void colo_dobj_cull_note(u32 tested, u32 out, u32 made, u32 timed, u32 ticks)
     cull_from = now;
 }
 
-/* ---------------------------------------------------------------- COLO_FX_COUNT (DEBUG, removable; XD decomp patch
- * 9999-switch-debug-fx-count, sms_gx port patch 99zzzzf-sms-gx-switch-fx-count): counts what XD's battle effects give the
- * GPU to do that cannot be seen. Nothing is drawn differently. The game (GSparticle/peParticle.cpp) puts each frame's
- * particle counts here (fields as its COLO_FXC_* enum); a "fx count:" line every 600 frames, and a "fx frame:" line for a
- * frame with at least COLO_FX_COUNT_MIN particles (64), at most one every 30 frames and 20 in 600. The renderer's own
- * counts (screen area, frame copies) are its "fx gpu" lines. */
-enum { FXC_N = 23 };
-static const char* const fxc_name[FXC_N] = {
-    "drawn", "drawn one by one", "alpha 0", "colour 0", "faint", "not judged", "no area", "repeated", "repeated (replace)",
-    "particle containers", "distortion containers", "shape containers", "model containers", "strip containers",
-    "repeats not checked", "mode 0", "mode 1", "mode 2", "mode 3", "mode 4", "mode 5", "mode 6", "mode 7"};
-static int fxc_on = -1;
-static u32 fxc_min = 64, fxc_frames, fxc_max, fxc_lines, fxc_last;
-static u32 fxc_frame[FXC_N];
-static u64 fxc_sum[FXC_N];
-int colo_fx_count_mode(void)
-{
-    if (fxc_on < 0) {
-        const char* e = getenv("COLO_FX_COUNT");
-        fxc_on = e && *e && atoi(e) != 0;
-        e = getenv("COLO_FX_COUNT_MIN");
-        if (e && *e) fxc_min = (u32)atoi(e);
-        if (fxc_on) colo_log("fx count: on (COLO_FX_COUNT): particles counted, nothing drawn differently; a frame line from %u particles\n", fxc_min);
-    }
-    return fxc_on;
-}
-void colo_fx_count_put(u32 field, u32 value)
-{
-    if (field < FXC_N) fxc_frame[field] += value;
-}
-static void fxc_line(const char* head, const u64* v, double per)
-{
-    char buf[1024];
-    int n = snprintf(buf, sizeof buf, "%s", head);
-    for (u32 i = 0; i < FXC_N && n < (int)sizeof buf - 64; i++)
-        if (v[i]) n += snprintf(buf + n, sizeof buf - n, "%s%s %.1f", i ? ", " : " ", fxc_name[i], (double)v[i] / per);
-    colo_log("%s\n", buf);
-}
-void colo_fx_count_frame(void)
-{
-    u64 f[FXC_N];
-    for (u32 i = 0; i < FXC_N; i++) { f[i] = fxc_frame[i]; fxc_sum[i] += f[i]; fxc_frame[i] = 0; }
-    if (f[0] > fxc_max) fxc_max = (u32)f[0];
-    fxc_frames++;
-    if (f[0] >= fxc_min && fxc_frames - fxc_last >= 30 && fxc_lines < 20) {
-        char head[96];
-        snprintf(head, sizeof head, "fx frame: retrace %u, particles:", colo_retrace_count());
-        fxc_line(head, f, 1.0);
-        fxc_last = fxc_frames;
-        fxc_lines++;
-    }
-    if (fxc_frames % 600 == 0) {
-        int any = 0;
-        for (u32 i = 0; i < FXC_N; i++) any |= fxc_sum[i] != 0;
-        if (any) {
-            char head[96];
-            snprintf(head, sizeof head, "fx count: 600 frames, most particles in one %u; a frame:", fxc_max);
-            fxc_line(head, fxc_sum, 600.0);
-        }
-        memset(fxc_sum, 0, sizeof fxc_sum);
-        fxc_max = 0;
-        fxc_lines = 0;
-    }
-}

@@ -70,6 +70,7 @@ static int nui_place(double t)   /* (model/mapbg.c) */
     if (disc_problem || applet_mode || !disc[0]) return 0;
     char save[460];
     save_dat_path(save, sizeof save);
+    mapbg_generations(ORRE_DIR "/generations");   /* (its later generations' Pokémon with their models: both games') */
     mapbg_party(save);   /* (the title shows this save's party) */
     title_hero_push();   /* (and the hero Customize says the story is played as: titlehero.h) */
     /* (1 also while it is on its way: the shade alone until then, not the drifting rounds for a moment and then the place) */
@@ -419,12 +420,12 @@ static void nui_menu_allstars(float age)
 static void nui_value(const LRow* r, int i, float mid, int on, int off)
 {
     const LOpt* o = &r->opts[effective(i)];
-    const char* v = r->kind == LK_SWITCH ? (!strcmp(o->value, "true") ? "On" : "Off") : o->label;
-    const float right = UI_LIST_X + UI_LIST_W, end = right - (on ? 26 : 0);
+    const char* v = r->kind == LK_SWITCH ? (!strcmp(o->value, "true") ? "On" : "Off") : r->kind >= LK_TEXT ? row_shown(i) : o->label;
+    const float right = UI_LIST_X + UI_LIST_W, end = right - (on && r->kind < LK_TEXT ? 26 : 0);
     const char* shown_v = fit(F_BODY, v, CTRL_W - 50);
     const float w = text_width(F_BODY, shown_v);
     text_mid(F_BODY, end, mid, off ? 0x6c6c72 : on ? 0xffffff : NUI_GREY, 255, RIGHT, shown_v);
-    if (on && !off) { ui_chevron(right - 6, mid, 1, 0xffffff, 255); ui_chevron(end - w - 14, mid, -1, 0xffffff, 255); }
+    if (on && !off && r->kind < LK_TEXT) { ui_chevron(right - 6, mid, 1, 0xffffff, 255); ui_chevron(end - w - 14, mid, -1, 0xffffff, 255); }   /* (Seed, New seed: A, no left / right) */
 }
 
 static void nui_manage(const char** help, char* meta, size_t meta_n)

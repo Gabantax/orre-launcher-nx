@@ -29,7 +29,7 @@ diff --git a/host/mtx.c b/host/mtx.c
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -141,6 +141,7 @@
+@@ -150,6 +150,7 @@
      now = time.time()
      print('link: %s %.1f s' % (name, now - _stage_from[0]), flush=True)
      _stage_from[0] = now
@@ -37,10 +37,10 @@ diff --git a/tools/link.py b/tools/link.py
  host_objs = list(ThreadPoolExecutor(os.cpu_count() or 4).map(cc, HOST_C + HOST_CXX))
  stage('host code')
  host_objs = [o for o in host_objs if not o.endswith(('stubs.c.o', 'fntab.c.o', 'rels.c.o'))]
-@@ -519,6 +520,7 @@
+@@ -533,6 +534,7 @@
+ if SWITCH:
      # (host/showcase.c, the Switch's shader-key collector, hooks each game's move animations)
      WRAP += ',--wrap=fightWazaDoEffectFunc'
-     WRAP += ',--wrap=streamKill,--wrap=hwBreak,--wrap=hwKeyOff,--wrap=adsrStartRelease,--wrap=adsrRelease,--wrap=salActivateVoice'   # DEBUG (59b, host/streamdebug.c): who kills a music stream voice
 +    WRAP += ',--wrap=HSD_MtxScaledAdd'   # skinning with NEON (host/mtx.c, host/mtxneon.h)
      GX_LIBS = [S + '/sms_gx/libsms_gx.a']
      sys.path.insert(0, P + '/tools')

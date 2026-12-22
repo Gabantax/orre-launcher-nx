@@ -4,7 +4,7 @@
 //
 //   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" [--xd "Pokemon XD (USA).iso"] [--sd <folder>] [--languages all|none|fr,de,...]
 //                                 [--story <the launcher's story-edits.json>]
-//                                 [--models [<the launcher's usum-models/models>] [--only <generations file>]] [--walks <the launcher's usum-models/walks.bin>]
+//                                 [--models [<the launcher's usum-models/models>] [--only <generations file>] [--no-strips]] [--walks <the launcher's usum-models/walks.bin>]
 //                                 [--names <your Pokémon Ultra Sun / Ultra Moon / Sun / Moon ROM .3ds>]
 // (the launcher's files are found in its data folder on Linux, macOS and Windows when not given: launcherData below)
 //
@@ -19,6 +19,9 @@
 //                                 goes beside it (COLO_MEGA_EFFECT). Such a file is ~800 MB and all of them some 40 GB, so
 //                                 only one gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin); the others are
 //                                 made without, as always. Its -relearner copy is left out (the Switch plays the file without it).
+//                                 The models go in redrawn as longer triangle strips (tools/pkxstrip: same triangles, ~28 %
+//                                 fewer vertices for the Switch's GPU), from a copy in switch-port/work/pkxstrip-models;
+//                                 the launcher's models folder is only read. --no-strips: the models as the launcher made them.
 //                                 --only without --models makes that one file alone.
 //   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
 //                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
@@ -77,6 +80,7 @@ const args = { sd: path.join(process.cwd(), 'switch-sd', 'switch'), languages: '
 for (let i = 2; i < process.argv.length; i++) {
   const k = process.argv[i];
   if (k === '-h' || k === '--help') usage();
+  if (k === '--no-strips') { args.noStrips = true; continue; }
   if (k === '--models' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.models = path.join(DATA, 'usum-models', 'models'); continue; }
   if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
   args[k.slice(2)] = process.argv[++i];
@@ -105,6 +109,16 @@ function fileName(chosen) {
   return [chosen.battleRules > generations.COLOSSEUM_RULES ? `rules${chosen.battleRules}` : '', ...chosen.generationPokemon.map(g => `pokemon${g}`),
     fairy ? 'fairy' : ''].filter(Boolean).join('-') + '.bin';
 }
+// The 3DS models redrawn as longer triangle strips (tools/pkxstrip/pkxstrip.py --tree: a mirror of the folder with each
+// .pkx's display lists rewritten, same triangles, checked as it writes them), unless --no-strips
+function stripped(models) {
+  if (args.noStrips) return models;
+  const to = path.join(__dirname, 'work', 'pkxstrip-models');
+  console.log(`== the 3DS models as longer triangle strips into ${to}`);
+  const run = require('node:child_process').spawnSync(process.env.PYTHON || 'python3', [path.join(__dirname, 'tools', 'pkxstrip', 'pkxstrip.py'), '--tree', models, to], { stdio: 'inherit' });
+  if (run.status !== 0) throw new Error(`pkxstrip.py failed (${run.error ? run.error.message : `exit ${run.status}`}): --no-strips makes the file without`);
+  return to;
+}
 function makeGenerations() {
   const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
   const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
@@ -119,6 +133,7 @@ function makeGenerations() {
   const cries = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'packcries.c');
   const formCries = fs.existsSync(cries) && fs.readFileSync(cries, 'utf8').includes('u16 species, u16 form');
   const made = new Set(), lines = [];
+  const drawn = args.models && stripped(args.models);   // (the models folder the file's models are read from)
   for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
   if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
     for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
@@ -129,7 +144,7 @@ function makeGenerations() {
         const name = fileName(chosen);
         if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
         made.add(name);
-        const models = args.models && name === args.only ? args.models : null;   // (the one file with the 3DS models)
+        const models = args.models && name === args.only ? drawn : null;   // (the one file with the 3DS models)
         // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks), with no packs; the 3DS
         // models for every later generation with --models (main.js modelLooks with each source '3ds'), else none
         const built = generations.build(tables, chosen);

@@ -1,0 +1,259 @@
+# why: each pad read (host/test.c's fn_800F7BC4 wrap: several a frame) colo_pokemon_packs_sync compared every row the packs
+# file puts into the game's tables (its Pokemon's 0x11C-byte species rows, the rules' abilities and move rows, Fairy types,
+# later base stats, evolutions and level-up moves) and wrote what differed: ~1.2 ms of the game thread a frame on the
+# console with the later generations (profile: memcmp 0.32, memcpy 0.23, evolutions 0.17, the rest in mechanics/types/species;
+# after: unmeasured), in every scene. Those rows change only when what they hang on changes: common_rel linked again (its memory
+# the disc's again at the same home: host/rel.c now counts links), a table or count the game publishes, the sound table
+# (a row's voice), a move row the battle lends (Z-Move, Crafty Shield). A cheap signature of those is taken at each sync;
+# when it equals the last one and the last sync ran without it changing, the comparing loops are skipped (their rows
+# would compare equal). The cheap parts (table copies, message groups, cries, the move check) still run each time.
+# The signature fills every word it is compared by: its first version left the last of 16 unwritten, the stack's garbage
+# in the copies, and on the console the gate never closed (Phenac battle profile, md5 56027084: memcmp 1.92 %, memcpy,
+# evolutions, species, form voices ~6 % of the game thread, ~1 ms a frame; the x86 test's stack happened to hold 0 there:
+# it now runs with locals filled with a pattern).
+# Test: games/tests/packsync/run.sh (with and without, byte-equal after every pad read). COLO_PACKS_SYNC_ALWAYS=1: as before.
+diff --git a/host/evolutions.c b/host/evolutions.c
+index 78ec214..49a3794 100644
+--- a/host/evolutions.c
++++ b/host/evolutions.c
+@@ -224,8 +224,15 @@ static void sync_row(const u8* e, gptr row)
+ #endif
+ 
+ /* each frame (colo_pokemon_packs_sync; XD: host/xd/packs.c's colo_xd_packs_frame), once the species table is there */
++#ifdef __SWITCH__
++extern int colo_packs_tables_settled;   /* (host/mechanics.c) */
++#define PACKS_SETTLED colo_packs_tables_settled
++#else
++#define PACKS_SETTLED 0
++#endif
+ void colo_evolutions_sync(void)
+ {
++    if (PACKS_SETTLED) return;
+     gptr species = rd32(SPECIES_TABLE), count_p = rd32(SPECIES_COUNT);
+     if (!nrows || !species || !count_p) return;
+     u32 count = rd32(count_p);
+diff --git a/host/gen6_moves.inc b/host/gen6_moves.inc
+index f5e5c23..afa4bd6 100644
+--- a/host/gen6_moves.inc
++++ b/host/gen6_moves.inc
+@@ -1759,6 +1759,10 @@ static void g6_build_parting_shot(const G6Move* m)
+  * Shield loses it, where the move is a status move King's Shield lets through; it's put back once the move is over. */
+ enum { J_PROTECT_6 = 0x2B };
+ static struct { gptr given[SLOTS], taken[SLOTS]; int ngiven, ntaken; gptr shielded_by; u8 shield_kind; u16 move, lent_flag; } pr;
++#ifdef __SWITCH__
++/* the move whose row has Protect's flag lent by Crafty Shield, or 0 (host/pokemonpacks.c: the tables changed) */
++u32 colo_gen6_crafty_lent(void) { return pr.lent_flag; }
++#endif
+ static void g6a_move_over(void);
+ static void g6a_move_starts(gptr attacker, u32 move);
+ static void g6a_move_ends(void);
+diff --git a/host/mechanics.c b/host/mechanics.c
+index faf88a1..0d94196 100644
+--- a/host/mechanics.c
++++ b/host/mechanics.c
+@@ -194,13 +194,21 @@ u32 colo_mechanics_special_defense(u32 defender, u32 weather, u32 value)
+     return value;
+ }
+ 
++#ifdef __SWITCH__
++/* Set by host/pokemonpacks.c for one sync when nothing the tables' rows hang on has changed since a sync that put them
++ * right: the rows the syncs write are as they'd write them, so the loops that compare them are skipped (XD: never set) */
++int colo_packs_tables_settled;
++#define PACKS_SETTLED colo_packs_tables_settled
++#else
++#define PACKS_SETTLED 0
++#endif
+ /* The moves whose numbers this generation changed, written into the move table (whichever copy the game has now) */
+ void colo_mechanics_sync(void)
+ {
+     if (log_on < 0) log_on = getenv("COLO_MECHANICS_LOG") && !strcmp(getenv("COLO_MECHANICS_LOG"), "1");
+     { extern void colo_gen4_sync(void); colo_gen4_sync(); }
+     gptr species = rd32(SPECIES_TABLE), species_count = rd32(SPECIES_COUNT);
+-    for (u32 i = 0; i < nspecies && species && species_count; i++) {
++    for (u32 i = 0; i < nspecies && species && species_count && !PACKS_SETTLED; i++) {
+         const u8* e = species_abilities + i * 4;
+         u32 id = be16(e);
+ #if COLO_XD
+@@ -216,7 +224,7 @@ void colo_mechanics_sync(void)
+     u32 count = table && count_at ? rd32(count_at) : 0;
+     extern u32 colo_gen6_z_row_lent(void);   /* (a Z-Move's move, whose row has the Z-Move's name for the move: host/gen6_zmove.inc) */
+     u32 lent = colo_gen6_z_row_lent();
+-    for (u32 i = 0; i < noverrides && count; i++) {
++    for (u32 i = 0; i < noverrides && count && !PACKS_SETTLED; i++) {
+         const u8* o = overrides + i * (4 + MOVE_ROW);
+         u32 move = be16(o);
+         if (lent && move == lent) continue;
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+index 7d1a294..cc0fbda 100644
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -696,8 +696,8 @@ static void sync_faces(void)
+ /* The species table, copied when a Pokemon's row is past retail's (the egg, 412, stays the last of those) */
+ static void sync_species_table(void)
+ {
+-    u32 highest = 0;
+-    for (int i = 0; i < npacked; i++) if (packed[i].species > highest) highest = packed[i].species;
++    static u32 highest;   /* (the file's Pokemon, read once at the start) */
++    if (!highest) for (int i = 0; i < npacked; i++) if (packed[i].species > highest) highest = packed[i].species;
+     if (highest < RETAIL_SPECIES) return;
+     species_rows = highest + 1;
+     u32 from = 0;
+@@ -731,8 +731,8 @@ u8* colo_waza_func_row(u32 idx)
+ static void sync_move_table(void)
+ {
+     if (!nmoves) return;
+-    u32 highest = 0;
+-    for (u32 i = 0; i < nmoves; i++) if (moves[i].move > highest) highest = moves[i].move;
++    static u32 highest;   /* (the file's moves, read once at the start) */
++    if (!highest) for (u32 i = 0; i < nmoves; i++) if (moves[i].move > highest) highest = moves[i].move;
+     gptr table = rd32(MOVE_TABLE), count_p = rd32(MOVE_COUNT);
+     if (!table || !count_p) return;
+     if (!grow(MOVE_TABLE, MOVE_COUNT, MOVE_ROW, highest + 1, &moves_copy, &moves_count, &moves_from)) return;
+@@ -791,7 +791,56 @@ static u16 launcher_voice(u32 species)
+     return table && count && species < rd32(count) ? rd16(table + species * SPECIES_SIZE + SP_VOICE) : 0;
+ }
+ 
++#ifdef __SWITCH__
++static void packs_sync(void);
++/* What the rows the syncs compare (this file's species rows, host/mechanics.c, types.c, species.c, evolutions.c) hang
++ * on besides the file's data, which is read once before the game starts: a module linked again (its memory the disc's
++ * again: host/rel.c), the tables and counts the game has published, the sound table (a row's voice), and the move rows
++ * the battle lends for a while (a Z-Move's name, Crafty Shield's flag), which the syncs put back as they find them */
++enum { SIG_N = 16 };   /* (room for one more: the words past those taken are 0) */
++static u32 sig_start[SIG_N];   /* this pad read's, as it began */
++/* fills every one of o's SIG_N words: a word left out was the stack's garbage in the copies compared, so on the
++ * console the gate never closed (a profile of the Phenac battle: every sync ran whole) */
++static void packs_signature(u32* o)
++{
++    extern u32 colo_rel_links, colo_gen6_z_row_lent(void), colo_gen6_crafty_lent(void);
++    static const u32 at[] = { SPECIES_TABLE, SPECIES_COUNT, MOVE_TABLE, MOVE_COUNT, FACE_TABLE, FACE_COUNT };
++    u32 n = 0;
++    o[n++] = colo_rel_links;
++    for (u32 i = 0; i < sizeof at / sizeof at[0]; i += 2) {
++        gptr table = rd32(at[i]), count_p = rd32(at[i + 1]);
++        o[n++] = table; o[n++] = count_p; o[n++] = table && count_p ? rd32(count_p) : 0;
++    }
++    gptr sounds = rd32(0x80478FACu), sounds_n = rd32(0x80478FA8u);   /* (host/packcries.c's SOUND_TABLE, SOUND_COUNT) */
++    o[n++] = sounds; o[n++] = sounds_n; o[n++] = sounds && sounds_n ? rd32(sounds_n) : 0;
++    o[n++] = colo_gen6_z_row_lent();
++    o[n++] = colo_gen6_crafty_lent();
++    while (n < SIG_N) o[n++] = 0;
++}
++
++/* Each pad read (host/test.c): the rows were compared and written at every one, ~1.5 ms a frame on the console with
++ * the later generations. Now they are once a sync has run with nothing above changing during it, and nothing has
++ * changed since: the same rows again would be equal. COLO_PACKS_SYNC_ALWAYS=1: every time, as before. */
++void colo_pokemon_packs_sync(void)
++{
++    extern int colo_packs_tables_settled;   /* (host/mechanics.c) */
++    static u32 last[SIG_N];
++    static int have, stable, always = -1;
++    if (always < 0) { const char* e = getenv("COLO_PACKS_SYNC_ALWAYS"); always = e && !strcmp(e, "1"); }
++    u32 after[SIG_N];
++    packs_signature(sig_start);
++    colo_packs_tables_settled = !always && have && stable && !memcmp(sig_start, last, sizeof sig_start);
++    packs_sync();
++    colo_packs_tables_settled = 0;   /* (another caller of the syncs gets them whole) */
++    packs_signature(after);
++    stable = !memcmp(sig_start, after, sizeof after);
++    memcpy(last, after, sizeof last);
++    have = 1;
++}
++static void packs_sync(void)
++#else
+ void colo_pokemon_packs_sync(void)
++#endif
+ {
+     extern void colo_pack_cries_sync(u16 (*voice_of)(u32 species));
+     extern void colo_mechanics_sync(void);
+@@ -815,6 +864,13 @@ void colo_pokemon_packs_sync(void)
+     sync_species_table();
+     species = rd32(SPECIES_TABLE);
+     sync_faces();
++#ifdef __SWITCH__
++    /* (and a table copied in this sync, which a settled one shouldn't see: the rows now, as before) */
++    extern int colo_packs_tables_settled;
++    u32 now[SIG_N];
++    packs_signature(now);
++    if (colo_packs_tables_settled && !memcmp(now, sig_start, sizeof now)) return;
++#endif
+     for (int i = 0; i < npacked; i++) {
+         Packed* p = &packed[i];
+         u8 row[SPECIES_SIZE];
+diff --git a/host/rel.c b/host/rel.c
+index f0fab9f..da4b9cc 100644
+--- a/host/rel.c
++++ b/host/rel.c
+@@ -87,6 +87,10 @@ static void relocate(const struct ColoRel* r, gptr M, u32 self, u32 target_id, g
+     }
+ }
+ 
++#ifdef __SWITCH__
++/* Each link and unlink: the modules' memory is the disc's again (host/pokemonpacks.c puts its tables right after one) */
++u32 colo_rel_links;
++#endif
+ int OSLink(gptr module, gptr bss)
+ {
+     (void)bss;
+@@ -107,6 +111,9 @@ int OSLink(gptr module, gptr bss)
+             if (rd32(module + imp + i + 4) > r->size) bad_module(r, "its relocations start past its end");
+     }
+     gptr M = r->base;
++#ifdef __SWITCH__
++    colo_rel_links++;
++#endif
+     memcpy(G(M), G(module), r->size);
+     if (r->bss_size) memset(G(r->bss), 0, r->bss_size);
+     u32 nsec = rd32(M + 0xC), soff = rd32(M + 0x10);
+@@ -142,6 +149,9 @@ int OSUnlink(gptr module)
+ {
+     u32 id = rd32(module);
+     if (id < 256) linked[id] = 0;
++#ifdef __SWITCH__
++    colo_rel_links++;
++#endif
+     colo_log("OSUnlink: module %u\n", id);
+     return 1;
+ }
+diff --git a/host/species.c b/host/species.c
+index 3ff9a90..53513af 100644
+--- a/host/species.c
++++ b/host/species.c
+@@ -89,8 +89,15 @@ void colo_species_exp_load(const u8* d, u32 n)
+ }
+ 
+ /* each sync: the stats into the species table, as the game has it now */
++#ifdef __SWITCH__
++extern int colo_packs_tables_settled;   /* (host/mechanics.c) */
++#define PACKS_SETTLED colo_packs_tables_settled
++#else
++#define PACKS_SETTLED 0
++#endif
+ void colo_species_sync(void)
+ {
++    if (PACKS_SETTLED) return;
+     gptr table = rd32(SPECIES_TABLE), count_at = rd32(SPECIES_COUNT);
+     if ((!entries && !exps) || !table || !count_at) return;
+     u32 rows = rd32(count_at);
+diff --git a/host/types.c b/host/types.c
+index 93d6221..6bebad1 100644
+--- a/host/types.c
++++ b/host/types.c
+@@ -478,10 +478,17 @@ int colo_types_xd_memo_row(gptr window, gptr sprite)
+ #endif
+ 
+ /* ---- the tables ---- */
++#ifdef __SWITCH__
++extern int colo_packs_tables_settled;   /* (host/mechanics.c) */
++#define PACKS_SETTLED colo_packs_tables_settled
++#else
++#define PACKS_SETTLED 0
++#endif
+ void colo_types_sync(void)
+ {
+     if (!on) return;
+     attach_messages();
++    if (PACKS_SETTLED) return;
+     gptr species = rd32(SPECIES_TABLE), species_count = rd32(SPECIES_COUNT);
+     for (u32 i = 0; i < nspecies && species && species_count; i++) {
+         const u8* e = species_types + i * 4;

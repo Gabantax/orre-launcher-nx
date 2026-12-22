@@ -1,0 +1,173 @@
+# why (Switch, SMS_GX_FX_OPAQUE=1 on, off by default): the arena's opaque draws cost the console's GPU as much as the
+# particles in a battle frame (console 2026-12-22, fx28, CPU 1020 / GPU 460.8: the floor and walls 8-13 ms of a 17-20 ms
+# GPU frame; the GPU is the limit there, CPU threads 60-72 % idle). The look-alike of 99zzzzzzzi (the TEV in float
+# without the integer steps' XMAD/conversions) now serves opaque draws too, always rounded as SMS_GX_FX_FAST=2 (key
+# bit 10, whatever SMS_GX_FX_FAST says): texels, vertex colours and the output rounded as the TEV does. Same fit as for
+# blended draws (fxFastFits: at most 3 stages, no wrap, compare, scale, indirect stage, alpha test or other discard)
+# and no gl_FragDepth. 4 stages (the arena floor: 4 stages, 3 textures) stay exact: 4 chained products went to 2/255
+# (gate below), and the user's condition is that attacks and places look the same.
+# Gate games/tests/fxfast (FX_OPAQUE=1, fseq on host GL): XD 567 and Colosseum 180 programs within 1/255 a channel
+# (default, XD's console switches, and with SMS_GX_TEV_RANGES=0), negative control caught; tests/fxfast/same.sh: with
+# the switch off every seed program byte for byte as before (XD 4436, Colosseum 3552 files, three switch sets).
+# Log: "fx opaque: N of M opaque draws with a look-alike" every 600 frames, each program at its first draw.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -782,11 +782,12 @@
+     const char* const TEXI = cv ? "texu" : "texi";
+     // (99zzzzzzzi) dualTex bit 9: the fast look-alike (shaderFxFast): the float TEV without its integer rounding
+     const bool fx = (k.dualTex & 512) && testFlat() < 2 && !zeroSkipMask(k) && !k.depthOnly && !(k.dualTex & 256);
++    const bool rd = fx && (fxRound() || (k.dualTex & 1024));  // (99zzzzzzzk) bit 10: rounded as =2, whatever SMS_GX_FX_FAST says
+     const bool tf = fx;  // the TEV's values in float
+     if (fx) s += "vec3 lerp3(vec3 a, vec3 b, vec3 c) { return a + (b - a) * ((c + step(128.0, c)) * (1.0 / 256.0)); }\n"
+                  "float lerp1(float a, float b, float c) { return a + (b - a) * ((c + step(128.0, c)) * (1.0 / 256.0)); }\n";
+-    const char* const TEXF = !fx ? TEXI : fxRound() ? "fxtex" : "255.0 * ";
+-    if (fx && fxRound()) s += "vec4 fxtex(vec4 c) { return round(c * 255.0); }\n";
++    const char* const TEXF = !fx ? TEXI : rd ? "fxtex" : "255.0 * ";
++    if (rd) s += "vec4 fxtex(vec4 c) { return round(c * 255.0); }\n";
+     if (projSelectOn()) {  // (99zzzzzzzb) proj() without its branch
+         static const char kProj[] = "vec2 proj(vec3 t) { return t.xy / (t.z == 0.0 ? 1.0 : t.z); }\n";
+         const size_t at = s.find(kProj);
+@@ -850,7 +851,7 @@
+     if (zsStage == 0) zsTest(k.order[0] & 7, (k.order[0] >> 3) & 7);
+     if (tf)
+         s += "  vec4 cprev = vec4(u_tevreg[0]), creg0 = vec4(u_tevreg[1]), creg1 = vec4(u_tevreg[2]), creg2 = vec4(u_tevreg[3]);\n"
+-             + std::string(fx && !fxRound() ? "  vec4 ras0 = clamp(v_c0, 0.0, 1.0) * 255.0, ras1 = clamp(v_c1, 0.0, 1.0) * 255.0;\n"
++             + std::string(fx && !rd ? "  vec4 ras0 = clamp(v_c0, 0.0, 1.0) * 255.0, ras1 = clamp(v_c1, 0.0, 1.0) * 255.0;\n"
+                               : "  vec4 ras0 = round(clamp(v_c0, 0.0, 1.0) * 255.0), ras1 = round(clamp(v_c1, 0.0, 1.0) * 255.0);\n");
+     else {
+     s += "  ivec4 cprev = u_tevreg[0], creg0 = u_tevreg[1], creg1 = u_tevreg[2], creg2 = u_tevreg[3];\n";
+@@ -1114,7 +1115,7 @@
+ #ifdef __SWITCH__
+     if (tf) {  // (99zzzzzzzi)
+         const bool mc = !(rng && regC[lastDest].byte()), ma = !(rng && regA[lastA].byte());
+-        snprintf(buf, sizeof buf, fx && fxRound() ? "  vec4 outc = round(vec4(%s%s.rgb%s, %s%s.a%s));\n" : "  vec4 outc = vec4(%s%s.rgb%s, %s%s.a%s);\n",
++        snprintf(buf, sizeof buf, rd ? "  vec4 outc = round(vec4(%s%s.rgb%s, %s%s.a%s));\n" : "  vec4 outc = vec4(%s%s.rgb%s, %s%s.a%s);\n",
+                  mc ? "fm255(" : "", kRegName[lastDest], mc ? ")" : "",
+                  ma ? "fm255(" : "", kRegName[lastA], ma ? ")" : "");
+     } else
+@@ -1186,13 +1187,17 @@
+ // would be a whole pixel), no scale by 2 or 4, at most 3 stages: the rounding of each step is left out, and in longer
+ // or scaled chains its error passed 1/255 (games/tests/fxfast: both seeds, 3 of 4-8 stages or a scale went to 3/255).
+ // games/tests/fxfast reads it from here.
+-static bool fxFastFits(const ShaderKey& key) {
+-    if (key.numInd || key.depthOnly || testFlat() || zeroSkipMask(key) || (key.dualTex & 768) || key.numStages > 3) return false;
++// (99zzzzzzzk) opaque: the rounded look-alike (bits 9 and 10, as SMS_GX_FX_FAST=2) and nothing that writes depth from the
++// shader. Also at most 3 stages: 4 chained products (the arena floor's 4 stages, 3 textures) were 2/255 off (fxfast gate).
++static bool fxFastFits(const ShaderKey& key, bool opaque = false) {
++    if (key.numInd || key.depthOnly || testFlat() || zeroSkipMask(key) || (key.dualTex & 1792) || key.numStages > 3)
++        return false;
+     ShaderKey f = key;
+-    f.dualTex |= 512;
++    f.dualTex |= opaque ? 1536 : 512;
+     const std::string t = genFS(f);
+     for (const char* bad : {"fm255(", "discard", "greaterThan(", "equal(", "bvec3(", "? Ca :", "ind0", "*= 2;", "*= 4;"})
+         if (t.find(bad) != std::string::npos) return false;
++    if (opaque && t.find("gl_FragDepth") != std::string::npos) return false;
+     return true;
+ }
+ #endif
+@@ -2333,7 +2338,7 @@
+ #ifdef __SWITCH__
+ static uint32_t s_zsWant = 0;   // (99zzzzzzzf) shaderZeroSkip: the variant's channels for the key below
+ static bool s_zsBase = false;   // (99zzzzzzzf) the last call gave a keyed program for s_curKey
+-static bool s_fxWant = false;   // (99zzzzzzzi) shaderFxFast: the look-alike for the key below
++static uint32_t s_fxWant = 0;   // (99zzzzzzzi) shaderFxFast: the look-alike's key bits (99zzzzzzzk: 1536 opaque) for the key below
+ #endif
+ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin) {
+     if (s_cacheState < 0) shaderSetup();
+@@ -2360,7 +2365,7 @@
+         if (s_genericReady || s_genericFallback) return nullptr;
+     }
+     if (s_fxWant) {  // (99zzzzzzzi) recorded like any key: prepared from the next start on
+-        k.dualTex |= 512;
++        k.dualTex |= s_fxWant;
+         if (s_genericReady || s_genericFallback) return nullptr;
+     }
+ #endif
+@@ -2529,23 +2534,24 @@
+     s_zsWant = 0;
+     return sp;
+ }
+-// (99zzzzzzzi) fxFastFits, once a key
+-static bool fxFastOk(const ProgramKey& key) {
+-    static std::unordered_map<ProgramKey, bool, ProgramKeyHash> s_ok;
+-    auto it = s_ok.find(key);
+-    if (it != s_ok.end()) return it->second;
+-    const bool ok = fxFastFits(key.k);
+-    s_ok.emplace(key, ok);
++// (99zzzzzzzi) fxFastFits, once a key (99zzzzzzzk: and once more for an opaque draw)
++static bool fxFastOk(const ProgramKey& key, bool opaque) {
++    static std::unordered_map<ProgramKey, bool, ProgramKeyHash> s_ok[2];
++    auto it = s_ok[opaque].find(key);
++    if (it != s_ok[opaque].end()) return it->second;
++    const bool ok = fxFastFits(key.k, opaque);
++    s_ok[opaque].emplace(key, ok);
+     return ok;
+ }
+-const ShaderProgram* shaderFxFast(bool skin) {
+-    if (!s_zsBase || zeroSkipMask(s_curKey.k) || (s_curKey.k.dualTex & 768) || !fxFastOk(s_curKey)) return nullptr;
+-    s_fxWant = true;
++const ShaderProgram* shaderFxFast(bool skin, bool opaque) {
++    if (!s_zsBase || zeroSkipMask(s_curKey.k) || (s_curKey.k.dualTex & 1792) || !fxFastOk(s_curKey, opaque)) return nullptr;
++    s_fxWant = opaque ? 1536 : 512;
+     const ShaderProgram* sp = shaderForCurrentState(false, false, skin);
+-    s_fxWant = false;
++    s_fxWant = 0;
+     static std::unordered_set<GLuint> s_logged;  // (with SMS_GX_ASYNC_SHADERS it is made in the background: logged at its first draw)
+     if (sp && s_logged.insert(sp->prog).second)  // a new look-alike: each HW log shows the switch at work
+-        logmsg("fx fast: look-alike program %d (GL %u, SMS_GX_FX_FAST=%c)", sp->id, sp->prog, fxRound() ? '2' : '1');
++        logmsg("fx fast: look-alike program %d (GL %u, %s)", sp->id, sp->prog,
++               opaque ? "opaque, rounded (SMS_GX_FX_OPAQUE)" : fxRound() ? "SMS_GX_FX_FAST=2" : "SMS_GX_FX_FAST=1");
+     return sp;
+ }
+ #endif
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3704,7 +3704,7 @@
+         static uint32_t s_fxFrame;
+         if (fxf && g_glc.blend == 1) {
+             s_fxBlended++;
+-            if (const ShaderProgram* v = shaderFxFast((s_bfmt & VF_SKIN) != 0)) {
++            if (const ShaderProgram* v = shaderFxFast((s_bfmt & VF_SKIN) != 0, false)) {
+                 sp = v;
+                 glcUseProgram(sp->prog);
+                 s_fxDraws++;
+@@ -3715,6 +3715,24 @@
+             s_fxDraws = s_fxBlended = 0;
+             s_fxFrame = g_displayFrames;
+         }
++        // (99zzzzzzzk, SMS_GX_FX_OPAQUE=1) an opaque draw (the arena's floor, walls, models) with the rounded look-alike
++        static int fxo = -1;
++        if (fxo < 0) fxo = getenv("SMS_GX_FX_OPAQUE") && getenv("SMS_GX_FX_OPAQUE")[0] == '1';
++        static unsigned s_foDraws, s_foOpaque;
++        static uint32_t s_foFrame;
++        if (fxo && g_glc.blend == 0) {
++            s_foOpaque++;
++            if (const ShaderProgram* v = shaderFxFast((s_bfmt & VF_SKIN) != 0, true)) {
++                sp = v;
++                glcUseProgram(sp->prog);
++                s_foDraws++;
++            }
++        }
++        if (fxo && g_displayFrames - s_foFrame >= 600) {
++            logmsg("fx opaque: %u of %u opaque draws with a look-alike in %u frames", s_foDraws, s_foOpaque, g_displayFrames - s_foFrame);
++            s_foDraws = s_foOpaque = 0;
++            s_foFrame = g_displayFrames;
++        }
+     }
+ #endif
+     // textures: every map referenced by an enabled TEV stage or an indirect stage
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -434,7 +434,7 @@
+ const ShaderProgram* shaderZeroSkip(const ZsState& st, const int tevreg[16], const int konst[16], bool skin);
+ // (99zzzzzzzi, SMS_GX_FX_FAST=1) the fast look-alike of the program shaderForCurrentState just gave a blended draw (TEV in
+ // plain float, no integer rounding: within 1/255 a channel); nullptr: keep it (its TEV needs the integer steps)
+-const ShaderProgram* shaderFxFast(bool skin);
++const ShaderProgram* shaderFxFast(bool skin, bool opaque);
+ #endif
+ void shaderPrepareStage(int stage);  // while a stage loads: its programs (the warm-up)
+ size_t shaderGenericBlock(const ShaderProgram* sp, int32_t* out);   // a generic program's material (GenBlock), 0 if not one

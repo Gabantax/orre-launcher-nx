@@ -1,0 +1,35 @@
+# why (Switch, XD split-screen co-op): dynamic shadows showed only near player 1 (console 2026-12-22): the shadows' off and
+# blob distances are measured from the hero's camera. colo_coop_cam2_offset gives decomp patch 99d player 2's camera (the
+# hero's moved by player 2's offset), so a model near either camera gets its shadow.
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -1057,3 +1057,28 @@
+     return on;
+ }
+ #endif
++
++#ifdef __SWITCH__
++/* (Switch) for decomp patch 99d (GSmodel.cpp GSmodelGetDistanceFromCamera, the shadows' off and blob distances): while
++ * the screen is split, player 2's camera is the hero's moved by player 2's offset from the hero (world), as view_fix
++ * has it. out: that offset (x, y, z). Worked out once a retrace. 0: not split. */
++int colo_coop_cam2_offset(gptr out)
++{
++    static u32 at = 0xFFFFFFFFu;
++    static int on;
++    static f32 d[3];
++    const u32 now = VIGetRetraceCount();
++    if (now != at) {
++        at = now;
++        on = splitting();
++        if (on) {
++            f32 p1[3], p2[3];
++            GSmodelGetPosition(hero_model(), vec(14)); getv(vec(14), p1);
++            GSmodelGetPosition(p2_model(), vec(15)); getv(vec(15), p2);
++            for (int i = 0; i < 3; i++) d[i] = p2[i] - p1[i];
++        }
++    }
++    if (on) for (int i = 0; i < 3; i++) wrf32(out + 4 * (u32)i, d[i]);
++    return on;
++}
++#endif

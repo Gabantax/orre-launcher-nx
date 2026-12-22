@@ -1,0 +1,186 @@
+# why: in a Phenac battle at stock clocks (console, 2026-12-21, logs c-r4/c-r4b/c-pp, md5 2fd51262) the game took 6-9 ms
+# a frame and the GPU 6-9 ms, yet 20-89 frames per 5 s took over 17.7 ms (bn verdict "unclear"). The GL thread waited
+# 11-13 ms a frame for a free command list (bn "ring"; COLO_PROFILE 120-160 s: GL thread 60 % in svcWaitSynchronization),
+# the GX thread for the GL thread (gxwait 3-6 ms), the game for the GX thread (gamewait 3-6 ms), in the middle of its
+# frame. The GPU was not busy then: "gpu times" shows 10-11 ms a frame parked before the frame's first batch (the
+# previous present's swapchain acquire, a wait on the GPU queue that the CPU never sees: present=0.8 ms) and only
+# 5.6-6.6 ms of batches and copies. With 3 lists in rotation, the list sent at the present behind that park is needed
+# again two submits later, i.e. after the next frame's first 512 draws (500-870 draws a frame there): the GL thread
+# stands until the display gives the image back. 166 windows of 60 fps play: ring < 2 ms -> 12 slow frames per 5 s,
+# ring >= 2 ms -> 33-47; game+GX on core 0 does not correlate (r=+0.02), patch 35's pacing never fell back.
+# Now gldk keeps SMS_GX_DK_SEGMENTS lists in rotation (3-8, default 8; 3 is the old behaviour): a frame of up to 1279
+# draws then never needs a list behind the park (up to 1535: only after its own present). Each present also waits until the GPU is past
+# the list of the present three before (gldk_ring.h PresentRing: the vertex stream ring takes a fence four presents old
+# as passed; with 3 lists that held by itself). Costs 16 MiB of upload memory per list, 8 MiB of command memory once a
+# list is used (8 lists: 120 MiB more than 3); lists past the third are made after the image heap, and one that gets
+# no memory is left out (log: "gldk: N command lists in rotation"). Renderer only:
+# the game, its timing and its RNG are untouched. Test: games/tests/dkring (the setting, and a model of the ring
+# behind a parked GPU built from those numbers). Shared with XD (gldk is both games' renderer).
+diff --git a/ext/sms_gx/src/gldk/gldk_device.cpp b/ext/sms_gx/src/gldk/gldk_device.cpp
+--- a/ext/sms_gx/src/gldk/gldk_device.cpp	2026-12-21 22:41:26.099913301 +0100
++++ b/ext/sms_gx/src/gldk/gldk_device.cpp	2026-12-21 22:41:26.101428794 +0100
+@@ -240,7 +240,7 @@
+     s.serial = D.serialNext++;
+     s.submitted = true;
+     g_stats.submits++;
+-    D.cur = (D.cur + 1) % kSegments;
++    D.cur = (D.cur + 1) % D.segs;
+     beginSegment(D.cur);
+ }
+ 
+@@ -294,7 +294,7 @@
+ void startList() {
+     Segment& bs = D.seg[D.cur];
+     // (made at the first list after the counter came on: the setting is read at the game's first frame, after the device)
+-    if (colo_bn_on && !g_bnmem.b) g_bnmem = newMem(kSegments * 32, kCpuRead);
++    if (colo_bn_on && !g_bnmem.b) g_bnmem = newMem(kMaxSegments * 32, kCpuRead);
+     bs.bnOpen = colo_bn_on && g_bnmem.b && !g_dead;
+     if (bs.bnOpen) {
+         bs.bnTag = g_stats.frames;
+@@ -618,12 +618,15 @@
+     }
+     if (!D.swapFrameBegun) {
+         submit();  // a frame that drew nothing into the window shows nothing new
++        waitSerial(D.presents.sent(g_stats.frames, D.serialNext - 1));  // (99zzzzzzzc, gldk_ring.h)
+         return;
+     }
+     submit();
+     const uint64_t bn0 = colo_bn_tick();
+     dkQueuePresentImage(D.queue, D.swapchain, D.swapSlot);
+     colo_bn_since(BN_PRESENT, bn0);
++    // (99zzzzzzzc, gldk_ring.h) never more than three presents ahead of the GPU, whatever the count of lists
++    waitSerial(D.presents.sent(g_stats.frames, D.serialNext - 1));
+     colo_bn_presented(g_stats.frames);
+     D.swapFrameBegun = false;
+     D.swapSlot = -1;
+@@ -744,7 +747,8 @@
+                g_citronPrimed ? "yes" : "no");
+     t_primeChannel = false;
+     if (!D.queue) return fail("no queue");
+-    for (Segment& s : D.seg) {
++    // (99zzzzzzzc, gldk_ring.h) the old three here, the others after the image heap: they must not take its memory
++    auto makeSegment = [](Segment& s) {
+         DkCmdBufMaker cm;
+         dkCmdBufMakerDefaults(&cm, D.dev);
+         cm.userData = &s;
+@@ -752,14 +756,29 @@
+         s.cmd = dkCmdBufCreate(&cm);
+         s.uni.slab = newMem(kUniSlab, kCpuGpu);
+         s.stage.slab = newMem(kStageSlab, kCpuGpu);
+-        if (!s.cmd || !s.uni.slab.b || !s.stage.slab.b) return fail("no command buffer memory");
+-    }
++        return s.cmd && s.uni.slab.b && s.stage.slab.b;
++    };
++    D.segs = kMinSegments;
++    for (uint32_t i = 0; i < kMinSegments; i++)
++        if (!makeSegment(D.seg[i])) return fail("no command buffer memory");
+     D.heap = newMem(uint64_t(D.heapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+     if (!D.heap.b) return fail("no image memory");
+     D.heapFree[0] = D.heap.size;
+     D.desc = newMem(kImgDescs * sizeof(DkImageDescriptor) + kSmpDescs * sizeof(DkSamplerDescriptor), kCpuGpu);
+     g_qmem = newMem(kQueries * 16, kCpuRead);
+     if (!D.desc.b || !g_qmem.b) return fail("no descriptor memory");
++    {   // (99zzzzzzzc) a list past the third that gets no memory is left out, with those after it
++        const uint32_t want = ringSegments(getenv("SMS_GX_DK_SEGMENTS"));
++        while (D.segs < want && makeSegment(D.seg[D.segs])) D.segs++;
++        if (D.segs < want) {  // (the one that failed: what it got back)
++            Segment& s = D.seg[D.segs];
++            if (s.cmd) dkCmdBufDestroy(s.cmd);
++            s.cmd = nullptr;
++            freeMem(s.uni.slab);
++            freeMem(s.stage.slab);
++        }
++        logmsg("gldk: %u command lists in rotation (SMS_GX_DK_SEGMENTS, %u asked for; 3 was the old count)", D.segs, want);
++    }
+     D.imgDesc = reinterpret_cast<DkImageDescriptor*>(D.desc.cpu);
+     D.smpDesc = reinterpret_cast<DkSamplerDescriptor*>(D.desc.cpu + kImgDescs * sizeof(DkImageDescriptor));
+     g_qfree.clear();  // (a second init in one process: the launcher makes its screen again on a dock change)
+diff --git a/ext/sms_gx/src/gldk/gldk_impl.h b/ext/sms_gx/src/gldk/gldk_impl.h
+--- a/ext/sms_gx/src/gldk/gldk_impl.h	2026-12-21 22:41:26.099947306 +0100
++++ b/ext/sms_gx/src/gldk/gldk_impl.h	2026-12-21 22:41:26.101465674 +0100
+@@ -15,6 +15,7 @@
+ #include <vector>
+ 
+ #include "gldk.h"
++#include "gldk_ring.h"  // (99zzzzzzzc) the command buffers in rotation: kMaxSegments, SMS_GX_DK_SEGMENTS
+ #include "../../../../host/bottleneck.h"   // COLO_BOTTLENECK
+ 
+ namespace gx {
+@@ -29,7 +30,6 @@
+ constexpr uint32_t kUnits = 32;         // texture units
+ constexpr uint32_t kGlUbos = 14;        // GL uniform buffer bindings (0-13); 14 is the loose uniforms' (shader.cpp)
+ constexpr uint32_t kLooseBinding = 14;
+-constexpr uint32_t kSegments = 3;       // command buffers in rotation
+ constexpr uint32_t kImgDescs = 8192, kSmpDescs = 2048;
+ constexpr uint32_t kUniSlab = 4u << 20, kStageSlab = 12u << 20;  // host memory per segment
+ constexpr uint32_t kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+@@ -82,7 +82,9 @@
+     DkDevice dev = nullptr;
+     DkQueue queue = nullptr;
+     DkSwapchain swapchain = nullptr;
+-    Segment seg[kSegments];
++    Segment seg[kMaxSegments];
++    uint32_t segs = kMinSegments;   // (99zzzzzzzc) of them in rotation (gldk_ring.h)
++    PresentRing presents;           // (99zzzzzzzc) the list each recent present went out with
+     uint32_t cur = 0;               // the segment being recorded
+     uint64_t serialNext = 1;        // the serial the segment being recorded will signal
+     uint64_t completed = 0;         // the last serial known finished
+diff --git a/ext/sms_gx/src/gldk/gldk_ring.h b/ext/sms_gx/src/gldk/gldk_ring.h
+--- a/ext/sms_gx/src/gldk/gldk_ring.h	1970-01-01 01:00:00.000000000 +0100
++++ b/ext/sms_gx/src/gldk/gldk_ring.h	2026-12-21 22:41:26.101487355 +0100
+@@ -0,0 +1,55 @@
++// gldk: how many command lists are in rotation (99zzzzzzzc). Nothing of deko3d in here: games/tests/dkring builds it on
++// the PC.
++//
++// why: a list goes back to recording only once the GPU is past it (gldk_device.cpp beginSegment). The present's
++// swapchain acquire (dkQueueAcquireImage) is a wait on the GPU queue, not on the CPU: the GPU parks there until the
++// display gives the image back, and every list sent after it waits behind it. A frame sends draws / 256 lists, one at
++// the acquire and one at the present. With 3 lists in rotation the list sent at the present is needed again two submits
++// later, i.e. after the next frame's first 512 draws: the GL thread then stands until the park is over, the GX thread
++// for the GL thread, the game for the GX thread, in the middle of its frame. Console, Phenac battle, stock clocks
++// (2026-12-21, log c-r4b): GPU parked 10-11 ms a frame ("gpu times" first interval), GPU work 6-9 ms, the GL thread
++// 11-13 ms a frame waiting for a list ("ring"), gamewait 3-6 ms, 20-89 frames over 17.7 ms per 5 s; windows with ring
++// under 2 ms had 12 slow frames, those over 2 ms 33-47. With K lists that list is needed again only K - 1 submits later:
++// K - 1 >= a frame's submits keeps every such wait at the end of a frame, after its draws.
++//
++// The vertex stream ring (gx_render.cpp StreamBuffer::waitSegment) takes a fence four presents old as passed without
++// asking the GPU. With 3 lists the GL thread could never be that far ahead of the GPU; with more it could (a frame that
++// draws nothing into the window sends a single list), so each present also waits until the GPU is past the list the
++// present three before it went out with (PresentRing, gldk_device.cpp presentFrame). With the GPU about a frame behind
++// that list is long done and nothing waits.
++//
++// SMS_GX_DK_SEGMENTS=N: lists in rotation, 3 (the old count) to 8; default 8 (a frame of up to 1279 draws then waits for
++// a list only at its end, with one list to spare). Each list costs 16 MiB of upload memory, and 8 MiB of command memory
++// once it is used: 8 lists take 120 MiB more than 3. A list beyond the third that gets no memory is left out.
++#ifndef SMS_GX_GLDK_RING_H
++#define SMS_GX_GLDK_RING_H
++
++#include <stdint.h>
++#include <stdlib.h>
++
++namespace gldk {
++
++constexpr uint32_t kMinSegments = 3, kMaxSegments = 8, kDefaultSegments = 8;
++
++// the count SMS_GX_DK_SEGMENTS asks for (null, empty or not a number: the default), held to [kMinSegments, kMaxSegments]
++inline uint32_t ringSegments(const char* e) {
++    if (!e || !*e) return kDefaultSegments;
++    char* end = nullptr;
++    const long n = strtol(e, &end, 10);
++    if (end == e) return kDefaultSegments;
++    return n < long(kMinSegments) ? kMinSegments : n > long(kMaxSegments) ? kMaxSegments : uint32_t(n);
++}
++
++// the list each of the last four presents was sent with
++struct PresentRing {
++    uint64_t serial[4] = {};
++    // present number p (1, 2, ...) went out with list `serial`: the list to wait for now (0: none), present p - 3's
++    uint64_t sent(uint32_t p, uint64_t s) {
++        serial[p % 4] = s;
++        return p > 3 ? serial[(p - 3) % 4] : 0;
++    }
++};
++
++}  // namespace gldk
++
++#endif

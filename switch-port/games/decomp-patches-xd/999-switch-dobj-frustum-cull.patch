@@ -1,4 +1,4 @@
-# why (Switch): HSD draws every DObj of a model each frame, a room's whole map (Gateon Port: ~570 a frame of ~940), each with its full material setup on the game's thread, which is what holds XD's field under 60 fps (game thread ~16.4 ms; the per-DObj draw path is ~half of it, console profile 2026-12-20; 516-666 of ~740 batches shaded no fragment). COLO_DOBJ_CULL=2 leaves out a DObj wholly outside the view before its material is set up, =1 only counts them (host/horizon.c), unset or 0: as before. Only rigid PObjs of the default class with indexed positions and primitive-only display lists are tested (one matrix: the pmtx SetupRigidModelMtx loads), with a box over every indexed position made once per PObj and checked against its pointers, sizes and a sample of its bytes on every use (XD reuses freed memory); a box counts as outside only when all 8 corners lie beyond one side of the view of the projection last written (the game notes each one: GSgfx's raw XF write, HSD_CObjSetupProjection, the shadow and perf bar ones), x with room for twice the 4:3 width (sms_gx's widescreen), y with 25 %. A DObj left out sets up nothing, so the state after it is the one before it.
+# why (Switch): HSD draws every DObj of a model each frame, a room's whole map (Gateon Port: ~570 a frame of ~940), each with its full material setup on the game's thread, which is what holds XD's field under 60 fps (game thread ~16.4 ms; the per-DObj draw path is ~half of it, console profile 2026-12-20; 516-666 of ~740 batches shaded no fragment). COLO_DOBJ_CULL=2 leaves out a DObj wholly outside the view before its material is set up, =1 only counts them (host/horizon.c), unset or 0: as before. Only rigid PObjs of the default class with indexed positions and primitive-only display lists are tested (one matrix: the pmtx SetupRigidModelMtx loads), with a box over every indexed position made once per PObj and checked against its pointers, sizes and a sample of its bytes on every use (XD reuses freed memory); a box counts as outside only when all 8 corners lie beyond one side of the view of the projection last written (the game notes each one: GSgfx's raw XF write, HSD_CObjSetupProjection, the shadow and perf bar ones), x with room for twice the 4:3 width (sms_gx's widescreen), y with 25 %. A DObj left out sets up nothing, so the state after it is the one before it. A shadow's casters (RENDER_SHADOW) are never left out. While the screen is split for a second player (host/xd/coop.c colo_coop_cull_view2), XD records each 3D layer once through the hero's view and runs it again for player 2's half through a matrix from the hero's view space to player 2's: a DObj is then left out only when it lies outside both views (the hero's, and player 2's through that matrix), with x room for the narrower or wider part (testing only the hero's view lost player 2's map parts; testing none cost Gateon Port's split-screen its frame rate).
 diff --git a/src/game/maximum/GSAPI/baselib/cobj.cpp b/src/game/maximum/GSAPI/baselib/cobj.cpp
 index aa72001..9db27d5 100644
 --- a/src/game/maximum/GSAPI/baselib/cobj.cpp
@@ -31,26 +31,27 @@ index aa72001..9db27d5 100644
      return 1;
  }
 diff --git a/src/game/maximum/GSAPI/baselib/dobj.cpp b/src/game/maximum/GSAPI/baselib/dobj.cpp
-index 76af292..d7fd884 100644
 --- a/src/game/maximum/GSAPI/baselib/dobj.cpp
 +++ b/src/game/maximum/GSAPI/baselib/dobj.cpp
-@@ -325,6 +325,11 @@ void HSD_DObjDisp(HSD_DObj* dobj, MtxPtr vmtx, MtxPtr pmtx, u32 rendermode) {
+@@ -320,6 +320,13 @@
+ 
+ void HSD_DObjDisp(HSD_DObj* dobj, MtxPtr vmtx, MtxPtr pmtx, u32 rendermode) {
      HSD_PObj* p;
- #ifdef COLO_SWITCH
-     colo_diag_dobj(dobj->mobj, (void*)0);
++#ifdef COLO_SWITCH
 +    {   /* (port, Switch) COLO_DOBJ_CULL: a DObj wholly outside the view is left out before its material is set up
 +         * (pobj.cpp colo_dobj_culled: rigid PObjs only; HSD_MObjSetCurrent is NULL again here, as after a draw) */
 +        int colo_dobj_culled(HSD_PObj* pobj, MtxPtr pmtx);
-+        if (colo_dobj_culled(dobj->pobj, pmtx)) return;
++        if (!(rendermode & (1u << 26)) && colo_dobj_culled(dobj->pobj, pmtx)) return;   /* (not RENDER_SHADOW, mobj.h: a shadow's casters, drawn through the shadow's camera into its texture, stay; console 2026-12-22: the dynamic shadows were gone) */
 +    }
- #endif
++#endif
  
      HSD_MObjSetCurrent(dobj->mobj);
+     if ((rendermode & 0x4000000) == 0) {
 diff --git a/src/game/maximum/GSAPI/baselib/pobj.cpp b/src/game/maximum/GSAPI/baselib/pobj.cpp
 index b52b7cd..72f3548 100644
 --- a/src/game/maximum/GSAPI/baselib/pobj.cpp
 +++ b/src/game/maximum/GSAPI/baselib/pobj.cpp
-@@ -1513,3 +1513,246 @@ static void PObjInfoInit(void)
+@@ -1513,3 +1513,264 @@ static void PObjInfoInit(void)
      HSD_POBJ_INFO(&hsdPObj)->load = PObjLoad;
      HSD_POBJ_INFO(&hsdPObj)->update = PObjUpdateFunc;
  }
@@ -67,6 +68,7 @@ index b52b7cd..72f3548 100644
 +int colo_dobj_cull_mode(void);
 +void colo_dobj_cull_note(u32 tested, u32 out, u32 made, u32 timed, u32 ticks);   /* host/horizon.c: the counts so far */
 +u32 colo_cull_clock(void);   /* host/horizon.c: the system tick (19.2 MHz), low 32 bits */
++int colo_coop_cull_view2(f32* out);   /* host/xd/coop.c: 1 while split for player 2: out = the 3x4 rows from the hero's view space to theirs, then x room */
 +
 +/* the projection last written to the GPU, as GX keeps it (type, then its 6 values), told by every place that writes one
 + * (GSgfx's raw XF write, HSD_CObjSetupProjection, the shadow's and the perf bar's GXSetProjection). Kept here, in game
@@ -236,11 +238,12 @@ index b52b7cd..72f3548 100644
 +}
 +/* 1: every PObj of the list is rigid, testable and wholly outside the view (pmtx: the model-view SetupRigidModelMtx
 + * loads, proj: GX's 7 projection values) */
-+static int colo_pobjs_outside(HSD_PObj* pobj, Mtx pmtx, const f32* proj)
++static int colo_pobjs_outside(HSD_PObj* pobj, Mtx pmtx, const f32* proj, const f32* view2)
 +{
 +    f32 lo[3], hi[3];
 +    int any = 0, c, k;
-+    int side[6] = {0, 0, 0, 0, 0, 0};
++    int side[4];
++    const f32 xr = view2 != NULL ? 2.0F * view2[12] : 2.0F;   /* x room: twice the 4:3 width, more for a wider part */
 +    for (; pobj != NULL; pobj = pobj->next) {
 +        ColoCullBox* b;
 +        if (pobj_type(pobj) != POBJ_SKIN || pobj->u.jobj != NULL) return 0;
@@ -254,27 +257,41 @@ index b52b7cd..72f3548 100644
 +        any = 1;
 +    }
 +    if (!any) return 0;
++    /* the 8 corners in the hero's view space (x, y, z), then each view's test: the hero's first, and only a box
++     * wholly outside it is tried in player 2's (view2's rows: from the hero's view space to player 2's; perspective draws
++     * only: sms_gx places those) */
++    f32 e[8][3];
 +    for (c = 0; c < 8; c++) {
 +        const f32 x = c & 1 ? hi[0] : lo[0], y = c & 2 ? hi[1] : lo[1], z = c & 4 ? hi[2] : lo[2];
-+        const f32 ex = pmtx[0][0] * x + pmtx[0][1] * y + pmtx[0][2] * z + pmtx[0][3];
-+        const f32 ey = pmtx[1][0] * x + pmtx[1][1] * y + pmtx[1][2] * z + pmtx[1][3];
-+        const f32 ez = pmtx[2][0] * x + pmtx[2][1] * y + pmtx[2][2] * z + pmtx[2][3];
-+        f32 cx, cy, w;
-+        if (proj[0] != 0.0F) {   /* orthographic */
-+            cx = proj[1] * ex + proj[2];
-+            cy = proj[3] * ey + proj[4];
-+            w = 1.0F;
-+        } else {
-+            cx = proj[1] * ex + proj[2] * ez;
-+            cy = proj[3] * ey + proj[4] * ez;
-+            w = -ez;
-+        }
-+        side[0] += cx < -2.0F * w;
-+        side[1] += cx > 2.0F * w;
-+        side[2] += cy < -1.25F * w;
-+        side[3] += cy > 1.25F * w;
++        e[c][0] = pmtx[0][0] * x + pmtx[0][1] * y + pmtx[0][2] * z + pmtx[0][3];
++        e[c][1] = pmtx[1][0] * x + pmtx[1][1] * y + pmtx[1][2] * z + pmtx[1][3];
++        e[c][2] = pmtx[2][0] * x + pmtx[2][1] * y + pmtx[2][2] * z + pmtx[2][3];
 +    }
-+    return side[0] == 8 || side[1] == 8 || side[2] == 8 || side[3] == 8;
++    for (k = 0; k < (view2 != NULL && proj[0] == 0.0F ? 2 : 1); k++) {
++        side[0] = side[1] = side[2] = side[3] = 0;
++        for (c = 0; c < 8; c++) {
++            const f32* q = e[c];
++            const f32 ex = k ? view2[0] * q[0] + view2[1] * q[1] + view2[2] * q[2] + view2[3] : q[0];
++            const f32 ey = k ? view2[4] * q[0] + view2[5] * q[1] + view2[6] * q[2] + view2[7] : q[1];
++            const f32 ez = k ? view2[8] * q[0] + view2[9] * q[1] + view2[10] * q[2] + view2[11] : q[2];
++            f32 cx, cy, w;
++            if (proj[0] != 0.0F) {   /* orthographic */
++                cx = proj[1] * ex + proj[2];
++                cy = proj[3] * ey + proj[4];
++                w = 1.0F;
++            } else {
++                cx = proj[1] * ex + proj[2] * ez;
++                cy = proj[3] * ey + proj[4] * ez;
++                w = -ez;
++            }
++            side[0] += cx < -xr * w;
++            side[1] += cx > xr * w;
++            side[2] += cy < -1.25F * w;
++            side[3] += cy > 1.25F * w;
++        }
++        if (!(side[0] == 8 || side[1] == 8 || side[2] == 8 || side[3] == 8)) return 0;   /* (seen in this view) */
++    }
++    return 1;
 +}
 +int colo_dobj_culled(HSD_PObj* pobj, Mtx pmtx)
 +{
@@ -283,13 +300,15 @@ index b52b7cd..72f3548 100644
 +    int out;
 +    if (mode < 0) mode = colo_dobj_cull_mode();
 +    if (mode == 0 || pmtx == NULL || !colo_cull_proj_set) return 0;
++    static f32 view2[13];   /* (game memory: the host writes it) */
++    const f32* v2 = colo_coop_cull_view2(view2) ? view2 : NULL;   /* split-screen: outside both views, or drawn */
 +    if ((tested & 63) == 0) {   /* one test in 64 timed: what the test costs (the clock's two calls included) */
 +        const u32 t0 = colo_cull_clock();
-+        out = colo_pobjs_outside(pobj, pmtx, colo_cull_proj);
++        out = colo_pobjs_outside(pobj, pmtx, colo_cull_proj, v2);
 +        ticks += colo_cull_clock() - t0;
 +        timed++;
 +    } else {
-+        out = colo_pobjs_outside(pobj, pmtx, colo_cull_proj);
++        out = colo_pobjs_outside(pobj, pmtx, colo_cull_proj, v2);
 +    }
 +    tested++;
 +    outside += out != 0;

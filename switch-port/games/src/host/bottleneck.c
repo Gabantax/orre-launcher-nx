@@ -105,7 +105,22 @@ static uint64_t cpu0, gpu0;
 static double ns_per_gpu_tick = 625.0 / 384.0 * 31.25 / 19.2;   /* a first guess; measured against the CPU below */
 static uint64_t gpu_samples;
 
-void colo_bn_presented(uint32_t pictures) { if (colo_bn_on) __atomic_store_n(&presented, pictures, __ATOMIC_RELEASE); }
+/* the cadence: the time between two presents (the GL thread's), in fields of 1/60 s: [0] under half a field, [1] one,
+ * [2] two, [3] three or more; and each game frame's step in retraces (colo_bn_frame) */
+static uint32_t gaps[4];         /* (atomic) */
+static uint64_t last_present;
+void colo_bn_presented(uint32_t pictures)
+{
+    if (!colo_bn_on) return;
+    __atomic_store_n(&presented, pictures, __ATOMIC_RELEASE);
+    const uint64_t now = armGetSystemTick();
+    if (last_present) {
+        const double fields = (double)armTicksToNs(now - last_present) / 16666667.0;
+        const int k = fields < 0.5 ? 0 : fields < 1.5 ? 1 : fields < 2.5 ? 2 : 3;
+        __atomic_fetch_add(&gaps[k], 1, __ATOMIC_RELAXED);
+    }
+    last_present = now;
+}
 
 void colo_bn_gpu(uint32_t tag, uint64_t cpu, uint64_t start, uint64_t end)
 {
@@ -233,6 +248,25 @@ void colo_bn_frame(void)
     } else {
         start_tick = now;
         colo_log("bn: on (COLO_BOTTLENECK): a line every 5 s and one per frame over 25 ms; ms per frame\n");
+    }
+    {   /* the cadence line: steps per game frame (retraces since the last) and the presents' gaps, every 5 s */
+        static uint32_t last_count, steps[5];
+        static uint64_t cad_t;
+        extern uint32_t colo_retrace_count(void);
+        const uint32_t rc = colo_retrace_count();
+        if (last_tick) { const uint32_t d = rc - last_count; steps[d < 4 ? d : 4]++; }
+        last_count = rc;
+        if (!cad_t) cad_t = now;
+        if (armTicksToNs(now - cad_t) >= 5000000000ull) {
+            uint32_t g[4];
+            for (int i = 0; i < 4; i++) g[i] = __atomic_exchange_n(&gaps[i], 0, __ATOMIC_RELAXED);
+            extern int colo_clock_tenths(void);
+            colo_log("bn: cadence t=%.1f speed=%.1fx steps 0:%u 1:%u 2:%u 3:%u 4+:%u presents <0.5:%u 1:%u 2:%u 3+:%u fields\n",
+                     tick_ms(now - start_tick) / 1e3, colo_clock_tenths() / 10.0, steps[0], steps[1], steps[2], steps[3], steps[4],
+                     g[0], g[1], g[2], g[3]);
+            memset(steps, 0, sizeof steps);
+            cad_t = now;
+        }
     }
     last_tick = now; last_retrace = retrace; last_pic = p;
 }

@@ -1,0 +1,45 @@
+# why (Switch, XD split-screen co-op): player 2's replay of the hero's 3D stretches ran GXPC_DlSnapRefresh over the same
+# bytes a second time (console profile 2026-12-22: DlSnapRefresh 3.4 % of the game thread, half from replays), though
+# the hero's run had already copied every list they call. The replay leaves that scan out. SMS_GX_REPLAY_DL_SCAN=1 keeps it.
+diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
+--- a/ext/sms_gx/src/gx_gxthread.cpp
++++ b/ext/sms_gx/src/gx_gxthread.cpp
+@@ -583,8 +583,18 @@
+ unsigned int __real_GXPC_FifoRun(const void* data, unsigned int size);
+ unsigned int GXPC_FifoRunPlayback(const void* data, unsigned int size);   // gx_api.cpp: the run alone
+ extern "C" void GXPC_DlSnapRefresh(const void* data, uint32_t size);   // gx_fifo.cpp
++#ifdef __SWITCH__
++// (99zzzzzzzy) on while split-screen co-op runs the hero's stretches again for player 2 (game thread's side of
++// GXPC_SetReplay): their lists were copied at the hero's run of the same bytes, so a replay finds no copy left to make
++// (snapPendingAt: heads already copied have a clock) and the scan of its bytes is left out. SMS_GX_REPLAY_DL_SCAN=1 keeps it.
++static bool s_replayGame;
++#endif
+ unsigned int __wrap_GXPC_FifoRun(const void* data, unsigned int size) {
+     if (!gxt::forwardAlways() || !data || !size) return __real_GXPC_FifoRun(data, size);
++#ifdef __SWITCH__
++    static const bool replayScan = [] { const char* e = getenv("SMS_GX_REPLAY_DL_SCAN"); return e && e[0] == '1'; }();
++    if (!s_replayGame || replayScan)
++#endif
+     GXPC_DlSnapRefresh(data, size);   // the copies of the lists it calls, as they are now (gx_fifo.cpp)
+ #ifdef __SWITCH__
+     // (99zy, SMS_GX_RUN_IN_QUEUE=0 off) the stretch's copy in the GX thread's queue, beside its command: no malloc and
+@@ -1140,7 +1150,19 @@
+ GXT_ASYNC(GXPC_SetSplitView, (int on, float x, float y, float w, float h), (on, x, y, w, h))
+ GXT_ASYNC(GXPC_SetSplitFrameHeight, (float h), (h))
+ GXT_ASYNC(GXPC_SetSplitProj, (float xScale), (xScale))
++#ifdef __SWITCH__
++extern "C" void __real_GXPC_SetReplay(int on);
++extern "C" void __wrap_GXPC_SetReplay(int on) {   // (99zzzzzzzy) GXT_ASYNC's, noting it for __wrap_GXPC_FifoRun
++    s_replayGame = on != 0;
++    if (gxt::alwaysQueued("GXPC_SetReplay") ? gxt::forwardAlways() : gxt::forward()) {
++        gxt::post([=] { __real_GXPC_SetReplay(on); });
++        return;
++    }
++    __real_GXPC_SetReplay(on);
++}
++#else
+ GXT_ASYNC(GXPC_SetReplay, (int on), (on))
++#endif
+ GXT_ASYNC(GXPC_RestoreState, (const void* kept), (kept))
+ void __real_GXPC_SetViewFix(const float* m);
+ void __wrap_GXPC_SetViewFix(const float* m) {   // (the caller's matrix changes each view: queued as a copy)

@@ -88,7 +88,7 @@ def main():
             continue
         if users and target != users[-1] and target < users[-1]:
             sys.exit('refresh-patches.py: %s is changed after %s by %s: put the change into that one' % (f, target, users[-1]))
-        # (a Switch-only file a patch changes too, as 59a gx_tegra.cpp: its base is switch/src's, which prepare.py puts first)
+        # (a Switch-only file a patch changes too, as 99zy gx_gxthread.cpp: its base is switch/src's, which prepare.py puts first)
         base = os.path.join(S, 'src', f) if os.path.isfile(os.path.join(S, 'src', f)) else os.path.join(R, f)
         state = open(base).read() if os.path.isfile(base) else ''
         for n in names:

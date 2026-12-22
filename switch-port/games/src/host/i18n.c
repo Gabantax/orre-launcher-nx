@@ -167,9 +167,14 @@ I18nStats i18n_load(const char* path)
     return st;
 }
 
+/* The file loaded when nobody chose one: the menu language's (COLO_UI_LANGUAGE), but inside a game the game's language
+ * (gamelang.c, which only the games link: the games' own screens follow the game's text, not the launcher's) */
+extern const char* colo_game_language_file(void) __attribute__((weak));
+static const char* default_file(void) { return colo_game_language_file ? colo_game_language_file() : getenv("COLO_UI_LANGUAGE"); }
+
 static const Entry* find(const char* key)
 {
-    if (!loaded) i18n_load(getenv("COLO_UI_LANGUAGE"));
+    if (!loaded) i18n_load(default_file());
     if (!key || !tables) return NULL;
     int lo = 0, hi = tables->n;
     while (lo < hi) {
@@ -196,7 +201,7 @@ static int by_int(const void* a, const void* b) { return *(const int*)a - *(cons
 
 int i18n_codepoints(int* out, int max)
 {
-    if (!loaded) i18n_load(getenv("COLO_UI_LANGUAGE"));
+    if (!loaded) i18n_load(default_file());
     int n = 0;
     for (int i = 0; tables && i < tables->n; i++)
         for (const unsigned char* s = (const unsigned char*)tables->e[i].val; *s;) {   /* (valid UTF-8: parse checked) */

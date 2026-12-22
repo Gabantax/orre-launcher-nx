@@ -161,12 +161,19 @@ function settingsPanes(html = PINNED_HTML) {
     // (and a bare label round a checkbox and its text: the randomizer's generations, under the field before them)
     // (the feature a row needs, as the launcher marks it: data-feature on its label, its group's heading or its
     // settings-group; launcher.js shows it only for a game that has the feature, games.js)
-    const re = /<h2 class="group-title"([^>]*)>([\s\S]*?)<\/h2>|<label\b([^>]*)>([\s\S]*?)<\/label>|<div class="field[^"]*"><span>([^<]*)<small>([^<]*)<\/small>|<div class="settings-group" data-feature="([^"]*)"/g;
+    const re = /<h2 class="group-title"([^>]*)>([\s\S]*?)<\/h2>|<label\b([^>]*)>([\s\S]*?)<\/label>|<div class="field[^"]*"><span>([^<]*)<small>([^<]*)<\/small>|<div class="settings-group" data-feature="([^"]*)"|<input id="([\w-]+)" type="text"[^>]*>(?:<button id="([\w-]+)"[^>]*>([\s\S]*?)<\/button>)?/g;
     let field = null, groupFeature = '';
     const featureOf = a => ((a || '').match(/\bdata-feature="([^"]*)"/) || [])[1] || '';
     for (const mm of body.matchAll(re)) {
       const m = [mm[0], mm[2], ((mm[3] || '').match(/\bclass="([^"]*)"/) || [])[1], mm[4], mm[5], mm[6]];
       if (mm[7] !== undefined) { groupFeature = mm[7]; continue; }
+      // (a text box in a field, and the button beside it: the randomizer's Seed and New seed, randomizerRow)
+      if (mm[8] !== undefined) {
+        if (!field) die(`${mm[8]}: a text box outside a field`);
+        pane.rows.push({ id: mm[8], label: field.name, help: field.help, group, kind: 'text', feature: groupFeature,
+                         button: mm[9] ? { id: mm[9], label: clean(mm[10]) } : null });
+        continue;
+      }
       if (mm[2] !== undefined) { group = clean(mm[2]); groupFeature = featureOf(mm[1]); continue; }
       if (m[4] !== undefined) { field = { name: clean(m[4]), help: clean(m[5]) }; continue; }
       const cls = m[2] || '', inner = m[3];
@@ -337,6 +344,12 @@ function randomizerRow(r, base, read) {
     return { kind: 'switch', launcherOnly: false, keys: ['COLO_RANDOMIZER'], opts: [
       { value: 'false', raw: false, label: 'Off', env: '' }, { value: 'true', raw: true, label: 'On', env: 'COLO_RANDOMIZER=@RANDOMIZER@' }] };
   }
+  // the seed (launcher.txt randomizerSeed, launcher.c rand_seed): shown, typed with the keyboard (LK_TEXT), and the
+  // button beside it (New seed, LK_BUTTON) makes a new one; switch.json textRows adds what the Switch says to them
+  if (r.id === 'randomizerSeed') {
+    if (!read.has('COLO_RANDOMIZER')) return 'the pinned game does not read COLO_RANDOMIZER';
+    return { kind: 'text', launcherOnly: true, keys: [], opts: [{ value: '', raw: '', label: '', env: '' }] };
+  }
   const opt = RZ.OPTIONS[r.id], gen = RZ.GENERATIONS[r.id];
   if (opt === undefined && gen === undefined) return undefined;   // not one of the randomizer's
   const src = fs.existsSync(path.join(GAME, 'host', 'randomizer.c')) ? fs.readFileSync(path.join(GAME, 'host', 'randomizer.c'), 'utf8') : '';
@@ -438,10 +451,18 @@ function build() {
       if (r.feature && !GAMES.supports(GAME_ID, r.feature)) { left.push(`${r.id} (${GAME_ID} has no ${r.feature})`); continue; }
       const rz = sdRow(r, read) ?? randomizerRow(r, base, read);
       if (typeof rz === 'string') { left.push(`${r.id} (${rz})`); continue; }
+      if (!rz && r.kind === 'text') { left.push(`${r.id} (a text box the Switch has no use for yet)`); continue; }
       if (rz) {
         const later = /^generation(\d)Pokemon$/.exec(r.id);
         const dv = later ? String((base.generationPokemon || []).includes(Number(later[1]))) : String(cfg.defaults[r.id] ?? base[r.id]);
         const d = rz.opts.findIndex(o => o.value === dv);
+        if (rz.kind === 'text') {
+          const more = (cfg.textRows || {})[r.id] || die(`${r.id}: a text box with no switch.json textRows entry`);
+          const plus = (h, after) => after ? (h ? `${h} ${after}` : after) : h;
+          tab.rows.push({ id: r.id, label: r.label, help: plus(r.help, more.helpAfter), group: r.group, kind: 'text', opts: rz.opts, def: 0, launcherOnly: true, keys: [] });
+          if (r.button) tab.rows.push({ id: r.button.id, label: r.button.label, help: plus('', more.buttonHelp), group: r.group, kind: 'button', opts: rz.opts, def: 0, launcherOnly: true, keys: [] });
+          continue;
+        }
         tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: rz.kind, opts: rz.opts, def: d < 0 ? 0 : d, launcherOnly: rz.launcherOnly, keys: rz.keys });
         continue;
       }
@@ -700,7 +721,7 @@ function main() {
     c.push(`static const LOpt ${r.sym}[] = {\n` + r.opts.map(o => `    {${q(o.value)}, ${q(o.label)}, ${q(o.env)}},`).join('\n') + '\n};');
   c.push('const LRow lnc_rows[] = {');
   for (const t of tabs) for (const r of t.rows)
-    c.push(`    {${q(r.id)}, ${q(r.label)}, ${q(r.help)}, ${q(r.group)}, ${{ switch: 'LK_SWITCH', select: 'LK_SELECT', range: 'LK_RANGE' }[r.kind]}, ${r.launcherOnly ? 1 : 0}, ${r.opts.length}, ${r.def}, ${r.lock ?? -1}, ${r.sym}, ${r.dep ?? -1}, ${r.depMask ?? 0}u},`);
+    c.push(`    {${q(r.id)}, ${q(r.label)}, ${q(r.help)}, ${q(r.group)}, ${{ switch: 'LK_SWITCH', select: 'LK_SELECT', range: 'LK_RANGE', text: 'LK_TEXT', button: 'LK_BUTTON' }[r.kind]}, ${r.launcherOnly ? 1 : 0}, ${r.opts.length}, ${r.def}, ${r.lock ?? -1}, ${r.sym}, ${r.dep ?? -1}, ${r.depMask ?? 0}u},`);
   c.push('};');
   let first = 0;
   c.push('const LTab lnc_tabs[] = {');

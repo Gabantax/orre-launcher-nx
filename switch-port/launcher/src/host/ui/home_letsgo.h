@@ -153,7 +153,8 @@ static void lg_value(const LRow* r, int i, float x, float y, int on, int off)
         for (int c = 0; c < n; c++) labels[c] = r->kind == LK_SWITCH ? onoff[c] : r->opts[c].label;
         const float w = fminf(140, CTRL_W / n);
         lg_choice_draw(&(UiChoice){{x + CTRL_W - n * w, y + 13, n * w, 32}, labels, n, r->kind == LK_SWITCH ? !strcmp(o->value, "true") : effective(i), a});
-    } else if (r->kind == LK_SELECT) lg_picker_draw(&(UiPicker){{x, y + 6, CTRL_W, 45}, fit(F_LABEL, o->label, CTRL_W - 70), on, a});
+    } else if (r->kind >= LK_TEXT) text_mid(F_BODY, x + CTRL_W - 12, y + 29, 0xffffff, a, RIGHT, row_shown(i));   /* (Seed: the seed; New seed: nothing) */
+    else if (r->kind == LK_SELECT) lg_picker_draw(&(UiPicker){{x, y + 6, CTRL_W, 45}, fit(F_LABEL, o->label, CTRL_W - 70), on, a});
     else lg_slider_draw(&(UiSlider){{x, y + 4, CTRL_W, 50}, r->nopts > 1 ? (float)effective(i) / (r->nopts - 1) : 0, o->label, a});
 }
 

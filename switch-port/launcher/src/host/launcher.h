@@ -6,7 +6,7 @@
 
 /* a choice: the launcher's value, its label, and what it sets for the game (KEY=VALUE lines) */
 typedef struct { const char* value; const char* label; const char* env; } LOpt;
-enum { LK_SWITCH, LK_SELECT, LK_RANGE };
+enum { LK_SWITCH, LK_SELECT, LK_RANGE, LK_TEXT, LK_BUTTON };   /* (LK_TEXT: a text the keyboard sets, the randomizer's seed; LK_BUTTON: an action, New seed; both one empty option) */
 typedef struct {
     const char* id;       /* the launcher's setting (port.js normalizeSettings) */
     const char* label;

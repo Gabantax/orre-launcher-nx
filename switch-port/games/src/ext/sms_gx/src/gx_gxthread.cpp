@@ -6,8 +6,6 @@
 #include "sms_gx/gx_pc.h"
 #include "gx_glthread.h"
 #include "../../../host/bottleneck.h"  // COLO_BOTTLENECK
-#include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace (host/frametrace.h)
-namespace gx { uint64_t g_dbgItems; }  // COLO_FT: DEBUG, the GX thread's queue items (gx_render.cpp write stats)
 
 #include <dolphin/gx.h>
 
@@ -96,11 +94,9 @@ void wakeMain() {
     }
 }
 
-int s_ftWhy = FT_WHY_OTHER;  // COLO_FT: what the next wait is for (DEBUG frame trace)
 // The game's thread waits until cond() holds; the sound's interrupts are taken meanwhile (port_wait_*).
 template <class C> void mainWait(const C& cond) {
     if (cond()) return;
-    COLO_FT(FT_G_WAIT_B, unsigned(s_ftWhy)); s_ftWhy = FT_WHY_OTHER;  // COLO_FT
     const double t0 = monoSeconds();
     wakeGx();
     for (int i = 0; i < 4000 && !cond(); i++) relax();
@@ -127,7 +123,6 @@ template <class C> void mainWait(const C& cond) {
         }
         port_wait_end();
     }
-    COLO_FT(FT_G_WAIT_E, 0);  // COLO_FT
     s_waited += monoSeconds() - t0;
     if (colo_bn_on) colo_bn_add(BN_GAMEWAIT, uint64_t((monoSeconds() - t0) * 19200000.0));  // (ticks)
 }
@@ -138,7 +133,7 @@ void* reserveRaw(Thunk fn, size_t bytes) {
     size_t at = size_t(s_head % kRing);
     const size_t pad = at + total > kRing ? kRing - at : 0;
     if (s_head + pad + total - s_tailSeen > kRing)  // (the GX thread's word is read only when the ring looks full)
-        s_ftWhy = FT_WHY_SPACE, mainWait([&] { return s_head + pad + total - (s_tailSeen = s_tail.load(std::memory_order_acquire)) <= kRing; });  // COLO_FT: s_ftWhy
+        mainWait([&] { return s_head + pad + total - (s_tailSeen = s_tail.load(std::memory_order_acquire)) <= kRing; });
     if (pad) {
         Header* w = reinterpret_cast<Header*>(s_ring + at);
         w->fn = nullptr;
@@ -199,10 +194,8 @@ void threadMain(std::atomic<int>* ready) {
             if (!more) {
                 std::unique_lock<std::mutex> l(s_mtx);
                 s_gxSleeping.store(true);
-                COLO_FT(FT_X_IDLE_B, 0);  // COLO_FT
                 while (s_published.load(std::memory_order_acquire) == tail && !s_quit.load())
                     s_gxCv.wait_for(l, std::chrono::milliseconds(2));
-                COLO_FT(FT_X_IDLE_E, 0);  // COLO_FT
                 s_gxSleeping.store(false);
             }
             continue;
@@ -211,7 +204,6 @@ void threadMain(std::atomic<int>* ready) {
         const double glWaited0 = colo_bn_on ? gx::glt::waitedSeconds() : 0;
         while (tail != pub) {
             Header* h = reinterpret_cast<Header*>(s_ring + tail % kRing);
-            g_dbgItems++;  // COLO_FT: DEBUG, queue items (patch 59's write stats)
             if (h->fn) h->fn(reinterpret_cast<uint8_t*>(h) + 16);
             tail += h->size;
             s_tail.store(tail, std::memory_order_release);
@@ -248,7 +240,6 @@ void pipeBytes(const void* bytes, uint32_t n) {
 }
 
 void waitFlag(const std::atomic<int>& done) {
-    s_ftWhy = FT_WHY_SYNC;  // COLO_FT
     mainWait([&] { return done.load(std::memory_order_acquire) != 0; });
 }
 
@@ -266,7 +257,6 @@ void finish() {
     if (!g_running.load() || t_onGx) return;
     pipeClose();
     const uint64_t upto = s_head;
-    s_ftWhy = FT_WHY_FINISH;  // COLO_FT
     mainWait([&] { return s_tail.load(std::memory_order_acquire) >= upto; });
 }
 
@@ -280,7 +270,6 @@ uint16_t waitToken(uint16_t last) {
     if (!g_running.load() || t_onGx) return gx::g.drawSyncToken;
     pipeClose();
     const uint64_t upto = s_head;
-    s_ftWhy = FT_WHY_FINISH;  // COLO_FT
     mainWait([&] {
         return __atomic_load_n(&gx::g.drawSyncToken, __ATOMIC_ACQUIRE) != last || s_tail.load(std::memory_order_acquire) >= upto;
     });
@@ -528,11 +517,8 @@ unsigned int __wrap_GXPC_FifoRun(const void* data, unsigned int size) {
     void* copy = malloc(size);
     if (!copy) return __real_GXPC_FifoRun(data, size);
     memcpy(copy, data, size);
-    COLO_FT(FT_G_RUN, size);  // COLO_FT
     gxt::post([=] {
-        COLO_FT(FT_X_RUN_B, size);  // COLO_FT
         GXPC_FifoRunPlayback(copy, size);
-        COLO_FT(FT_X_RUN_E, 0);  // COLO_FT
         free(copy);
     });
     // at once: a run is a command of a few bytes, and the GX thread wakes by itself only after 16 KiB of them; the

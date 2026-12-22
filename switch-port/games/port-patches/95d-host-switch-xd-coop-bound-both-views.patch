@@ -1,0 +1,78 @@
+# why (Switch, XD split-screen co-op): the split overworld ran 50-60 fps at stock clocks (console 2026-12-22): upstream's
+# GSboundIsInViewFast wrap counts every bound as in view while split, so every model of a floor was animated and drawn
+# each frame (retail leaves one out of view unanimated and undrawn). The bound test now asks both views: in view if the
+# hero's or player 2's sees it. COLO_COOP_BOUND_VIEWS=0: upstream's all in view.
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -906,9 +906,15 @@
+ }
+ 
+ extern s32 __real_GSboundIsInViewFast(gptr bound);
++#ifdef __SWITCH__
++static s32 bound_in_view2(gptr bound);
++#endif
+ s32 __wrap_GSboundIsInViewFast(gptr bound)
+ {
+     const s32 r = __real_GSboundIsInViewFast(bound);
++#ifdef __SWITCH__
++    if (r == 0 && splitting()) return bound_in_view2(bound);
++#endif
+     return r == 0 && splitting() ? 1 : r;
+ }
+ 
+@@ -1082,3 +1088,54 @@
+     return on;
+ }
+ #endif
++
++#ifdef __SWITCH__
++/* (Switch) the bound test of a split screen, for both views: retail leaves a model out of view unanimated and undrawn
++ * (GSmodel.cpp _modelPreUpdate, flag 0x4000000), and shadow volumes and particle bounds the same way. Upstream counts
++ * every bound as in view while split, so every model of the floor was animated and drawn each frame. Here a bound is
++ * in view if the hero's view (its x room widened as GXPC_SetSplitProj widens it) or player 2's (the hero's camera moved
++ * by colo_coop_cam2_offset) sees it, in GSboundIsInViewFast's own way (GSbound.cpp). COLO_COOP_BOUND_VIEWS=0: all in
++ * view, as upstream. */
++extern void GSboundGetMinMax(gptr b, gptr mn, gptr mx, u8 scale, u8 rot, u8 trans, u8 ignore_root);
++extern s32 GSgfxProjectFastList(gptr points, gptr screen, u32 count);
++static s32 bound_in_view2(gptr bound)
++{
++    static int on = -1;
++    static gptr buf;
++    if (on < 0) {
++        const char* e = getenv("COLO_COOP_BOUND_VIEWS");
++        on = !(e && e[0] == '0');
++        colo_log("coop: bound test for both views %s\n", on ? "on" : "off (COLO_COOP_BOUND_VIEWS=0)");
++    }
++    if (!on) return 1;
++    if (!buf) buf = colo_low_alloc(0x100);   /* 8 points +0, 8 screen points +0x60, min +0xC0, max +0xCC, offset +0xD8 */
++    if (!buf) return 1;
++    f32 d[3], mm[6];
++    if (!colo_coop_cam2_offset(buf + 0xD8)) return 1;
++    for (int i = 0; i < 3; i++) d[i] = rdf32(buf + 0xD8 + 4 * (u32)i);
++    float r[4];
++    view_rect(1, r);
++    const f32 s = r[2] > 0.0f ? r[3] / r[2] : 1.0f;
++    const f32 w = s > 0.0f && s < 1.0f ? 1.0f / s : 1.0f;   /* x room: [320 - 320 w, 320 + 320 w] */
++    GSboundGetMinMax(bound, buf + 0xC0, buf + 0xCC, 1, 1, 1, 0);
++    for (int i = 0; i < 6; i++) mm[i] = rdf32(buf + 0xC0 + 4 * (u32)i);
++    for (int view = w > 1.0f ? 0 : 1; view < 2; view++) {
++        for (int k = 0; k < 8; k++)
++            for (int a = 0; a < 3; a++)
++                wrf32(buf + (u32)(k * 12 + a * 4), mm[(k >> (2 - a) & 1) * 3 + a] - (view ? d[a] : 0.0f));
++        if (GSgfxProjectFastList(buf, buf + 0x60, 8) != 2) return 1;
++        u8 and_code = 0x1f;
++        for (int k = 0; k < 8; k++) {
++            const gptr p = buf + 0x60 + (u32)k * 12;
++            const f32 x = rdf32(p), y = rdf32(p + 4), z = rdf32(p + 8);
++            u8 code = x < 320.0f - 320.0f * w ? 1 : x > 320.0f + 320.0f * w ? 2 : 0;
++            if (y < 0.0f) code |= 4;
++            else if (y > 480.0f) code |= 8;
++            if (z == -1.0f) code |= 0x10;
++            and_code &= code;
++        }
++        if (!and_code) return 1;
++    }
++    return 0;
++}
++#endif

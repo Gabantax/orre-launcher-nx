@@ -265,6 +265,80 @@ void dexpacks_close(DexPacks* p)
     memset(p, 0, sizeof *p);
 }
 
+/* a window of the file: a read fetches `ahead` bytes (or n, if more) from off into its buffer; most of what follows a
+ * Pokémon's two big models (its sprites, faces, the next one's head: ~48 KB in the 3DS file) comes in one read */
+enum { WIN = 64 << 10 };
+typedef struct { FILE* f; uint8_t* buf; uint32_t at, have, end; int reads; } Win;
+static const uint8_t* win_get(Win* w, uint32_t off, uint32_t n, uint32_t ahead)
+{
+    if (off >= w->at && n <= w->have && off - w->at <= w->have - n) return w->buf + (off - w->at);
+    if (n > WIN || off > w->end || n > w->end - off) return NULL;
+    uint32_t want = ahead > n ? ahead : n;
+    if (want > WIN) want = WIN;
+    if (want > w->end - off) want = w->end - off;
+    w->reads++;
+    if (fseek(w->f, (long)off, SEEK_SET) || fread(w->buf, 1, want, w->f) != want) { w->have = 0; return NULL; }
+    w->at = off; w->have = want;
+    return w->buf;
+}
+
+int dexpacks_species(const char* path, const volatile int* quit, DexPackSpec** out, int* n, int* reads, char* why, size_t ws)
+{
+    *out = NULL; *n = 0;
+    if (reads) *reads = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) { snprintf(why, ws, "it can't be opened"); return 0; }
+    setvbuf(f, NULL, _IONBF, 0);   /* (the window is the buffer: stdio's would read again after every seek) */
+    Win w = { f, malloc(WIN), 0, 0, 0, 0 };
+    long end = -1;
+    if (!fseek(f, 0, SEEK_END)) end = ftell(f);
+    const char* bad = NULL;
+    if (!w.buf) bad = "out of memory";
+    else if (end < 16 || (unsigned long)end > 0xffffffffu) bad = "it isn't a later generations file";
+    w.end = bad ? 0 : (uint32_t)end;
+    const uint8_t* h = bad ? NULL : win_get(&w, 0, 16, 4096);
+    if (!bad && (!h || memcmp(h, "CPKM", 4) || be32(h + 4) != 2)) bad = "it isn't a later generations file";
+    uint32_t at = 0, size = 0;
+    for (uint32_t c = 0, chunks = bad ? 0 : be32(h + 8), pos = 16; c < chunks && !at; c++) {   /* (SPEC: the first, in every file so far) */
+        const uint8_t* t = win_get(&w, pos, 8, 4096);
+        if (!t || be32(t + 4) > w.end - pos - 8) { bad = "it is cut short or damaged"; break; }
+        const uint32_t len = be32(t + 4);
+        if (!memcmp(t, "SPEC", 4)) { at = pos + 8; size = len; }
+        pos += 8 + (pad4(len) <= w.end - pos - 8 ? pad4(len) : len);
+    }
+    if (!bad && !at) bad = "it has no Pokémon (no SPEC)";
+    const uint32_t stop = at + size;
+    w.end = bad ? 0 : stop;   /* (nothing past the chunk) */
+    const uint8_t* c = bad ? NULL : win_get(&w, at, 4, 4096);
+    const uint32_t count = c ? be32(c) : 0;
+    if (!bad && (!c || count > MAX_MONS)) bad = "it is cut short or damaged";
+    DexPackSpec* s = bad ? NULL : malloc((count ? count : 1) * sizeof *s);
+    if (!bad && !s) bad = "out of memory";
+    uint32_t p = at + 4;
+    for (uint32_t i = 0; !bad && i < count; i++) {   /* as read_spec: u16 species, base, name length, flags, the row, the name, six blobs */
+        if (quit && *quit) { bad = "stopped"; break; }
+        const uint8_t* e = win_get(&w, p, 8 + ROW, 1024);
+        if (!e || be16(e + 4) > 64) { bad = "it is cut short or damaged"; break; }
+        s[i].id = be16(e); s[i].height = be16(e + 8 + 0x0a);
+        p += 8 + ROW + pad4(be16(e + 4) * 2u);
+        for (int a = 0; a < 6 && !bad; a++) {
+            /* (after a model the next length lies ~1 MB on: read just it; after the shiny model what is left of this one
+             * and the next one's head lie together) */
+            const uint8_t* l = p <= stop ? win_get(&w, p, 4, a == 1 ? 512 : 52 << 10) : NULL;
+            const uint32_t len = l ? be32(l) : 0;
+            if (!l || len > stop - p - 4) { bad = "it is cut short or damaged"; break; }
+            if (a == 0) s[i].model = (DexBlob){ p + 4, len };
+            p += 4 + (pad4(len) <= stop - p - 4 ? pad4(len) : len);
+        }
+    }
+    if (reads) *reads = w.reads;
+    free(w.buf);
+    fclose(f);
+    if (bad) { snprintf(why, ws, "%s", bad); free(s); return 0; }
+    *out = s; *n = (int)count;
+    return 1;
+}
+
 unsigned char* dexpacks_blob(const DexPacks* p, DexBlob b)
 {
     if (!b.len || b.len > (16u << 20)) return NULL;   /* (the game's models are far under this) */

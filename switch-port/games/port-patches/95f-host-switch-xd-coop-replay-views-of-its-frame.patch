@@ -1,0 +1,127 @@
+# why (Switch, XD split-screen co-op): player 2's view still moved when only the hero walked (console 2026-12-22): XD's
+# GP blocks of a frame run after GSgfxRender handed it over, when the next frame's logic has moved the hero and camera
+# already, and the replay made player 2's matrix then. It is now made at the hand-over and used by that frame's replay.
+# COLO_COOP_DEBUG=1 logs once a second whether player 2's eye moved while they stood still, and how much making the matrix at the replay would have changed.
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -1003,6 +1003,11 @@
+     for (int r = 0; r < 3; r++) c[r * 4 + 3] = m ? -(rdf32(m + (u32)(r * 16)) * d[0] + rdf32(m + (u32)(r * 16 + 4)) * d[1] + rdf32(m + (u32)(r * 16 + 8)) * d[2]) : 0.0f;
+ }
+ 
++#ifdef __SWITCH__
++static f32 frame_c[12], pending_c[12];
++static int frame_c_ok, pending_c_ok, pending_new;
++static f32 diag_timing;   /* most a matrix value of the replay differed from one made at the replay, this second */
++#endif
+ static void replay_view2(void)
+ {
+     float r[4], c[12];
+@@ -1011,6 +1016,16 @@
+     view_rect(1, r);
+     GXPC_SetSplitView(1, r[0], r[1], r[2], r[3]);
+     GXPC_SetSplitProj(r[3] / r[2]);
++#ifdef __SWITCH__
++    if (frame_c_ok) {
++        memcpy(c, frame_c, sizeof c);   /* (the views of the frame these stretches were recorded in) */
++        if (logging()) {   /* (log: what making it at the replay, as before, would have changed) */
++            f32 live[12];
++            view_fix(live);
++            for (int i = 0; i < 12; i++) { const f32 dl = fabsf(live[i] - c[i]); if (dl > diag_timing) diag_timing = dl; }
++        }
++    } else
++#endif
+     view_fix(c);
+     GXPC_SetViewFix(c);
+     GXPC_SetReplay(1);
+@@ -1046,6 +1061,10 @@
+         return;
+     }
+     if (in_scene) replay_view2();
++#ifdef __SWITCH__
++    /* a frame's first block (the immediate FIFO's, no layer's): the views noted when that frame was handed over */
++    if (pending_new && scene_layer(from) == -1) { memcpy(frame_c, pending_c, sizeof frame_c); frame_c_ok = pending_c_ok; pending_new = 0; }
++#endif
+     GXPC_SetSplitView(0, 0, 0, 1, 1);
+     GXPC_SetSplitProj(1.0f);
+ }
+@@ -1225,6 +1244,7 @@
+ /* c: from the hero's view space to player 2's (V2 V1^-1); w: a world point to the one the hero's view shows where player
+  * 2's shows it (V1^-1 V2); off: player 2's eye minus the hero's. fresh: made now (the replay), else kept for the
+  * retrace while the hero's view matrix is the same. 0: no own camera now (the caller does as before). */
++static f32 p2v_eye[3], p2v_look[3], p2v_pos[3];   /* (the last p2_view's inputs, for colo_xd_coop_frame_submit's log) */
+ static int p2_view(f32* c, f32* w, f32* off, int fresh)
+ {
+     static u32 at = 0xFFFFFFFFu, v1raw[12];
+@@ -1247,6 +1267,7 @@
+         eye[0] = p2[0] + to[0] + d * sinf(r); eye[1] = p2[1] + to[1] + h; eye[2] = p2[2] + to[2] + d * cosf(r);
+         for (int i = 0; i < 3; i++) look[i] = in1[i] + p2[i] - tp[i];
+         ok = look_at(eye, look, v2);
++        memcpy(p2v_eye, eye, sizeof p2v_eye); memcpy(p2v_look, look, sizeof p2v_look); memcpy(p2v_pos, p2, sizeof p2v_pos);
+         if (ok) {
+             inv34x(v1, i1);
+             inv34x(v2, i2);
+@@ -1272,3 +1293,52 @@
+     return 1;
+ }
+ #endif
++
++#ifdef __SWITCH__
++/* (Switch) the replay's views from the frame it replays: XD hands a frame over in GSgfxRender and its GP blocks run
++ * after that, while the next frame's logic has already moved the hero, player 2 and the camera; the replay worked out
++ * player 2's matrix (view_fix) then, so player 2's view moved by however far the hero had walked in a frame (only the
++ * hero: player 2's own move goes into both matrices alike). The matrix is now made when the frame is handed over
++ * (host/xd/presence.c's GSgfxRender wrap) and taken up at that frame's first block. COLO_COOP_DEBUG logs once a second
++ * which camera player 2 has. */
++void colo_xd_coop_frame_submit(void)
++{
++    if (!splitting()) { pending_c_ok = frame_c_ok = 0; pending_new = 0; return; }
++    const int own = p2_view(pending_c, NULL, NULL, 1);
++    if (!own) view_fix(pending_c);
++    pending_c_ok = 1;
++    pending_new = 1;
++    static u32 logged;
++    const u32 now = VIGetRetraceCount();
++    /* (log) frames where player 2 stood still: how far their eye and look point moved all the same (p2_view's input) */
++    static f32 last_eye[3], last_look[3], last_pos[3], still_eye, still_look;
++    static u32 still_frames, frames;
++    static int have_last;
++    if (logging() && own) {
++        f32 dp = 0.0f, de = 0.0f, dk = 0.0f;
++        for (int i = 0; i < 3; i++) {
++            dp += fabsf(p2v_pos[i] - last_pos[i]);
++            de += fabsf(p2v_eye[i] - last_eye[i]);
++            dk += fabsf(p2v_look[i] - last_look[i]);
++        }
++        if (have_last && dp < 0.001f) {
++            still_frames++;
++            if (de > still_eye) still_eye = de;
++            if (dk > still_look) still_look = dk;
++        }
++        memcpy(last_eye, p2v_eye, sizeof last_eye); memcpy(last_look, p2v_look, sizeof last_look); memcpy(last_pos, p2v_pos, sizeof last_pos);
++        have_last = 1;
++        frames++;
++    }
++    if (logging() && now - logged >= 60) {
++        logged = now;
++        colo_log("coop: p2 still in %u of %u frames: eye moved up to %.3f, look point up to %.3f a frame (p2_view's input); "
++                 "replay made later would differ by up to %.3f (timing, 95f)\n", still_frames, frames, still_eye, still_look, diag_timing);
++        still_frames = frames = 0;
++        still_eye = still_look = diag_timing = 0.0f;
++        colo_log("coop: p2 view %s (h %.1f d %.1f turn %.3f), move %.1f,%.1f,%.1f in the hero's view\n",
++                 own ? "own camera" : "hero's camera moved (no field camera)", p2cam[0], p2cam[1], p2cam[2],
++                 pending_c[3], pending_c[7], pending_c[11]);
++    }
++}
++#endif
+diff --git a/host/xd/presence.c b/host/xd/presence.c
+--- a/host/xd/presence.c
++++ b/host/xd/presence.c
+@@ -146,6 +146,7 @@
+ {
+ #ifdef __SWITCH__   /* (XD waits for its retraces elsewhere than VIWaitForRetrace: patch 37's hook there may not come) */
+     { static int reg; if (!reg) { reg = 1; extern void colo_profile_game_thread(void); colo_profile_game_thread(); } }
++    { extern void colo_xd_coop_frame_submit(void); colo_xd_coop_frame_submit(); }   /* (host/xd/coop.c: the frame's views) */
+ #endif
+     { extern void colo_xd_packs_frame(void); colo_xd_packs_frame(); }   /* (host/xd/packs.c) */
+     { extern void colo_randomizer_sync(void); colo_randomizer_sync(); }   /* (host/randomizer.c, after the packs' rows) */

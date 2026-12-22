@@ -1,0 +1,126 @@
+# why (Switch): kCopyFs picks the copy's format from the uniform u_mode in a chain of branches; deko3d's compiler (uam)
+# makes it 324 instructions with 32 branches. On the console every full-screen texture copy cost ~1.35 ns a pixel
+# whatever its format (XD battle at 1.5x, 2026-12-21: an RGBA8 and a B8 copy of the 1281x720 EFB once or twice a frame,
+# 1.25-1.32 ms each, 2.2-2.3 ms at 2x). Each mode gets its own program, kCopyFs with u_mode a constant (35-43
+# instructions, no branches), all made in rendererInit (no compile in a battle); the arithmetic of a mode is unchanged,
+# so are the texels (games/tests/tevranges copy check). Expected to cut the copies' GPU time; the console's gpu times
+# decide (a full-screen TEV quad costs about the same per pixel, so part of it may be bandwidth). SMS_GX_COPY_PER_MODE=0:
+# the one program for all, as before.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -615,6 +615,63 @@
+ }
+ )";
+ 
++#ifdef __SWITCH__
++// why (99zzzzzr, SMS_GX_COPY_PER_MODE=0 off): kCopyFs picks its format from the uniform u_mode in a chain of branches,
++// and deko3d's compiler (uam) makes it 324 instructions with 32 branches. On the console a full-screen texture copy cost
++// ~1.35 ns a pixel whatever its format (XD battle at 1.5x: an RGBA8 and a B8 copy of the 1281x720 EFB once or twice a
++// frame, 1.25-1.32 ms each, 2.2-2.3 ms at 2x). Each mode a copy uses gets its own program, kCopyFs with u_mode a
++// constant (35-43 instructions, no branches); the arithmetic of that mode is the same, so the texels are too. Expected to cut the copies' GPU time; whether it does is for the console's gpu times to say.
++struct CopyProg {
++    GLuint prog;
++    GLint mode, rect, alphaOne, src;
++};
++static const CopyProg& copyProgFor(uint32_t mode) {
++    static int on = -1;
++    static CopyProg generic, byMode[64];
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_COPY_PER_MODE");
++        on = !(e && e[0] == '0');
++        logmsg("EFB copies: %s (SMS_GX_COPY_PER_MODE)", on ? "one program per copy format" : "one program for every format");
++    }
++    generic = {s_copyProg, s_copyUMode, s_copyURect, s_copyUAlphaOne, s_copyUSrc};
++    if (!on || mode >= 64) return generic;
++    CopyProg& p = byMode[mode];
++    if (!p.prog) {
++        static const char kDecl[] = "uniform int u_mode;";
++        std::string fs = kCopyFs;
++        const size_t at = fs.find(kDecl);
++        if (at == std::string::npos) return generic;
++        char decl[48];
++        snprintf(decl, sizeof decl, "const int u_mode = %u;", mode);
++        fs.replace(at, sizeof kDecl - 1, decl);
++        const GLuint prog = compileProgram(kCopyVs, fs.c_str());
++        GLint ok = 0;
++        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
++        if (!ok) {
++            logmsg("EFB copies: the program for mode %u did not link; that mode keeps the shared one", mode);
++            glDeleteProgram(prog);
++            byMode[mode] = generic;
++            return byMode[mode];
++        }
++        glUseProgram(prog);
++        glUniform1i(glGetUniformLocation(prog, "u_color"), 0);
++        glUniform1i(glGetUniformLocation(prog, "u_depth"), 1);
++        p = {prog, -1, glGetUniformLocation(prog, "u_rect"), glGetUniformLocation(prog, "u_alphaOne"),
++             glGetUniformLocation(prog, "u_src")};
++    }
++    return p;
++}
++// (99zzzzzr) every mode a copy can have, made with the shared program at the start: no compile at a battle's first effect
++// (uam takes 80-330 ms a program on the console; the first start after a build compiles them, later starts load them)
++static void copyProgsMake() {
++    for (uint32_t f = 0; f <= 12; f++) {
++        copyProgFor(f);        // colour
++        copyProgFor(32 + f);   // depth
++    }
++    for (uint32_t f = 0; f <= 6; f++) copyProgFor(16 + f);  // intensity
++}
++#endif
++
+ // EFB copy write-back, encoded on the GPU: each output pixel holds 4 bytes of
+ // the copy's GX tile layout (byte k in pixel k / 4 of rows 256 pixels wide),
+ // so what is read back is the bytes to store. The game sees tw x th texels of
+@@ -1594,6 +1651,9 @@
+     s_copyURect = glGetUniformLocation(s_copyProg, "u_rect");
+     s_copyUAlphaOne = glGetUniformLocation(s_copyProg, "u_alphaOne");
+     s_copyUSrc = glGetUniformLocation(s_copyProg, "u_src");
++#ifdef __SWITCH__
++    copyProgsMake();  // (99zzzzzr)
++#endif
+     s_encProg = compileProgram(kCopyVs, kEncodeFs);
+     glUseProgram(s_encProg);
+     glUniform1i(glGetUniformLocation(s_encProg, "u_src"), 0);
+@@ -4921,22 +4981,40 @@
+         glBindFramebuffer(GL_FRAMEBUFFER, s_tmpFbo);
+         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+         glViewport(0, 0, ow, oh);
++#ifdef __SWITCH__
++        const CopyProg& cp = copyProgFor(mode);  // (99zzzzzr)
++        glUseProgram(cp.prog);
++#else
+         glUseProgram(s_copyProg);
++#endif
+         glActiveTexture(GL_TEXTURE1);
+         glBindTexture(GL_TEXTURE_2D, s_efbDepth);
+         glActiveTexture(GL_TEXTURE0);
+         glBindTexture(GL_TEXTURE_2D, s_efbColor);
+         float rect[4] = {fx / float(s_efbW), fy / EFB_H, fw / float(s_efbW), fh / EFB_H};
++#ifdef __SWITCH__
++        glUniform4fv(cp.rect, 1, rect);
++#else
+         glUniform4fv(s_copyURect, 1, rect);
++#endif
+         // the copy's rectangle in EFB pixels (the scaled EFB is scaled(s_efbW) x scaled(EFB_H) of them)
+         const float pxX = float(scaled(s_efbW)) / float(s_efbW), pxY = float(scaled(EFB_H)) / EFB_H;
+         const float left = fx * pxX, top = fy * pxY, across = fw * pxX, down = fh * pxY;
+         const float src[4] = {left, top, half ? 0.0f : across / float(ow), down / float(oh)};
++#ifdef __SWITCH__
++        glUniform4fv(cp.src, 1, src);
++#else
+         glUniform4fv(s_copyUSrc, 1, src);
++#endif
+         const CopyMap map{left - floorf(left), top - floorf(top), across / float(tw), down / float(th),
+                           across / float(ow), down / float(oh)};
++#ifdef __SWITCH__
++        if (cp.mode >= 0) glUniform1i(cp.mode, GLint(mode));
++        glUniform1i(cp.alphaOne, (g.bp[BP_PE_CONTROL] & 7) != 1);
++#else
+         glUniform1i(s_copyUMode, GLint(mode));
+         glUniform1i(s_copyUAlphaOne, (g.bp[BP_PE_CONTROL] & 7) != 1);
++#endif
+         glBindVertexArray(s_copyVao);
+         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+         glBindVertexArray(s_vao);

@@ -19,10 +19,9 @@ index c4e25fe..319f086 100644
  # The SDK functions here that compute in floats round every operation as the
  # DOL's objects do, which MWCC built without contraction: no host compiler may
 diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
-index f62343d..0d72b87 100644
 --- a/ext/sms_gx/src/gx_platform.cpp
 +++ b/ext/sms_gx/src/gx_platform.cpp
-@@ -68,7 +68,11 @@
+@@ -65,7 +65,11 @@
  #include <SDL_metal.h>
  #endif
  #ifdef SMS_GX_HAVE_VULKAN
@@ -34,7 +33,7 @@ index f62343d..0d72b87 100644
  #ifdef SMS_GX_HAVE_SDL2
  #include <SDL_vulkan.h>
  #endif
-@@ -196,7 +200,8 @@ bool wantVulkan() {
+@@ -193,7 +197,8 @@
      if (s_wantVulkan < 0) {
          const char* e = getenv("SMS_GX_BACKEND");
          // (when Metal could not start: Vulkan is next)
@@ -44,7 +43,7 @@ index f62343d..0d72b87 100644
      }
  #ifdef SMS_GX_HAVE_VULKAN
      return s_wantVulkan == 1;
-@@ -746,7 +751,11 @@ void windowDrawableSize(int* w, int* h) {
+@@ -743,7 +748,11 @@
  #endif
  #ifdef SMS_GX_HAVE_VULKAN
      if (s_vulkan) {
@@ -56,7 +55,7 @@ index f62343d..0d72b87 100644
          return;
      }
  #endif
-@@ -939,6 +948,11 @@ bool x11Ready(bool vulkan) {
+@@ -936,6 +945,11 @@
  }
  #endif
  
@@ -68,7 +67,7 @@ index f62343d..0d72b87 100644
  // `vulkan` and `metal`: which backend (neither: OpenGL).
  bool openWindow(float scale, bool vulkan, bool metal = false) {
      const bool native = vulkan || metal;  // not a GL context
-@@ -1070,7 +1084,7 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
+@@ -1067,7 +1081,7 @@
      const bool textInput = SDL_IsTextInputActive();
      if (textInput) SDL_StopTextInput();
      s_window = SDL_CreateWindow(s_title.c_str(), layout.x, layout.y, layout.w, layout.h,
@@ -77,7 +76,7 @@ index f62343d..0d72b87 100644
                                  SDL_WINDOW_HIDDEN);
      if (s_window && textInput) SDL_StartTextInput();
      if (!s_window) {
-@@ -1257,8 +1271,8 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
+@@ -1254,8 +1268,8 @@
                 (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP ? "exclusive" : "desktop",
                 display, s_videoDriver, scale, deviceWord);
      else
@@ -88,7 +87,7 @@ index f62343d..0d72b87 100644
      s_windowFailure = WF_NONE;
      if (!native) showVulkanNotice();
      s_mouseCamera = !getenv("SMS_MOUSE_CAMERA") || !*getenv("SMS_MOUSE_CAMERA") || envTrue("SMS_MOUSE_CAMERA");
-@@ -1328,6 +1342,7 @@ bool openWindowAnyBackend(float scale) {
+@@ -1325,6 +1339,7 @@
  #if !defined(_WIN32) && !defined(__APPLE__)
      findDesktop();
  #endif
@@ -96,7 +95,7 @@ index f62343d..0d72b87 100644
      if (wantMetal()) {
          if (openWindow(scale, false, true)) return true;
          if (s_windowFailure != WF_WINDOW) return false;
-@@ -2086,6 +2101,9 @@ void GXPC_Present(const void* xfb) {
+@@ -2083,6 +2098,9 @@
              const gx::PresentJob job = gx::presentPrepare(xfb, w, h);
              const int fw = w, fh = h;
              glt::post([=] {
@@ -106,16 +105,16 @@ index f62343d..0d72b87 100644
                  gx::presentDraw(job);
                  gx::g_presentJob = true;   // (the overlays: gx_internal.h)
                  modLayerRender(fw, fh);
-@@ -2101,6 +2119,9 @@ void GXPC_Present(const void* xfb) {
+@@ -2097,6 +2115,9 @@
+                 extOverlayRender(fw, fh);
                  gx::g_presentJob = false;
                  captureWindow(s_frame, fw, fh);
-                 COLO_FT(FT_L_SWAP_B, 0);  // COLO_FT: DEBUG frame trace
 +#ifdef SMS_GX_DEKO3D
 +                if (s_vulkan) glvk::present(); else  // (gldk presents on the console's window, not through SDL)
 +#endif
                  SDL_GL_SwapWindow(s_window);
-                 COLO_FT(FT_L_SWAP_E, 0);  // COLO_FT
                  gx::g_presentsShown.fetch_add(1, std::memory_order_release);
+                 glt::signalFlag(s_presentDone);
 diff --git a/host/main.c b/host/main.c
 index 16a3af6..b33a288 100644
 --- a/host/main.c

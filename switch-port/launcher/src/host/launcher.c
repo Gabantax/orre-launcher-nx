@@ -329,7 +329,9 @@ static void files_scan(LGameCtx* g, short* keep)
     }
 }
 
-/* the randomizer's seed (the launcher's randomizerSeed): eight hex digits, made when the randomizer is first turned on */
+/* the randomizer's seed (the launcher's randomizerSeed): eight hex digits, made when the randomizer is first turned on;
+ * the Randomizer tab shows it, the keyboard sets it (Seed) and New seed makes another (rand_type, rand_reroll) */
+#include "randseed.h"
 static char rand_seed[9];
 static void rand_new_seed(void) { u32 v = 0; randomGet(&v, sizeof v); snprintf(rand_seed, sizeof rand_seed, "%08X", v); }
 
@@ -353,6 +355,7 @@ static void choices_text_kept(void);   /* (below) */
 static void choices_load(void)
 {
     files_scan(gm, NULL);   /* (file rows: this game's rows made, their folders listed) */
+    rand_seed[0] = 0;   /* (each game's launcher.txt has its own seed: the other game's isn't carried over at a switch) */
     choice = malloc(sizeof *choice * (ld->nrows ? ld->nrows : 1));
     for (int i = 0; i < ld->nrows; i++) choice[i] = ld->rows[i].def;
     FILE* f = fopen(CHOICES, "r");
@@ -364,11 +367,9 @@ static void choices_load(void)
         if (l[0] == '#' || !e) continue;
         *e = 0;
         if (!strcmp(l, "autoBackups")) { auto_backups = strcmp(e + 1, "false") != 0; continue; }
-        if (!strcmp(l, "randomizerSeed")) {
-            const char* v = e + 1; size_t n = strlen(v);
-            if (n >= 1 && n <= 8 && strspn(v, "0123456789ABCDEFabcdef") == n) {
-                snprintf(rand_seed, sizeof rand_seed, "%08lX", strtoul(v, NULL, 16));
-            }
+        if (!strcmp(l, "randomizerSeed")) {   /* (as the PC reads it: normalizeSeed; none, and the next turn-on makes one) */
+            char v[9];
+            if (rand_seed_normalize(e + 1, v)) memcpy(rand_seed, v, sizeof v);
             continue;
         }
         for (int i = 0; i < ld->nrows; i++)
@@ -519,7 +520,9 @@ static size_t choices_text(char* t, size_t cap)
 {
     size_t n = snprintf(t, cap, "# The launcher's settings (its ids and values), kept by the launcher on the Switch.\nautoBackups=%s\n",
                         auto_backups ? "true" : "false");
-    for (int i = 0; i < ld->nrows && n < cap; i++) n += snprintf(t + n, cap - n, "%s=%s\n", ld->rows[i].id, ld->rows[i].opts[choice[i]].value);
+    for (int i = 0; i < ld->nrows && n < cap; i++)
+        if (ld->rows[i].kind != LK_TEXT && ld->rows[i].kind != LK_BUTTON)   /* (the seed: its own line below; a button keeps nothing) */
+            n += snprintf(t + n, cap - n, "%s=%s\n", ld->rows[i].id, ld->rows[i].opts[choice[i]].value);
     if (rand_seed[0] && n < cap) n += snprintf(t + n, cap - n, "randomizerSeed=%s\n", rand_seed);
     return n;
 }
@@ -772,6 +775,14 @@ static int row_on(const char* id)   /* a switch row's state */
 /* a row's option in effect: the Switch's value while the row is held (the override row off), else the player's */
 static int held(int i) { return ld->rows[i].lock >= 0 && !(*ld->override_id && row_on(ld->override_id)); }
 static int effective(int i) { return held(i) ? ld->rows[i].lock : choice[i]; }
+/* the value a row shows: its option's, the seed for Seed (- before there is one), nothing for a button (New seed) */
+static const char* row_shown(int i)
+{
+    const LRow* r = &ld->rows[i];
+    if (r->kind == LK_TEXT) return rand_seed[0] ? rand_seed : "-";
+    if (r->kind == LK_BUTTON) return "";
+    return r->opts[effective(i)].label;
+}
 /* a row that only matters with another one on (Exp All's share, the difficulty's Higher than): on as the launcher has it
  * enabled, greyed out and not written otherwise */
 static int dep_on(int i) { const LRow* r = &ld->rows[i]; return r->dep < 0 || ((r->dep_mask >> effective(r->dep)) & 1); }
@@ -2484,6 +2495,8 @@ static void draw_control(const LRow* r, int i, float x, float y, float h, int on
     const LOpt* o = &r->opts[effective(i)];
     float cy = y + h / 2;
     if (r->kind == LK_SWITCH) toggle(x + CTRL_W - 58, cy - 17, !strcmp(o->value, "true"));
+    else if (r->kind == LK_TEXT) text_mid(F_LABEL, x + CTRL_W - 8, cy, C->title, 255, RIGHT, row_shown(i));
+    else if (r->kind == LK_BUTTON) return;
     else if (r->kind == LK_SELECT) {
         stepper(-1, 0, x, cy - 22, CTRL_W, 44, F_BODY, 16, C->label, o->label, 1, on);
     } else {
@@ -3740,6 +3753,26 @@ static int keyboard(const char* header, const char* sub, const char* guide, cons
     return R_SUCCEEDED(rc) && out[0];
 }
 
+/* Seed (A): the keyboard, with the seed in it; what comes back is taken as the PC takes it (normalizeSeed), else the old one stays */
+static void rand_type(void)
+{
+    char t[64], v[9];
+    if (!keyboard("Seed", NULL, "Up to 8 of 0-9 and A-F", rand_seed, 8, t, sizeof t)) return;
+    if (!rand_seed_normalize(t, v)) {
+        if (rand_seed[0]) say("\"%s\" isn't a seed: use up to 8 of 0-9 and A-F. The seed stays %s.", t, rand_seed);
+        else say("\"%s\" isn't a seed: use up to 8 of 0-9 and A-F.", t);
+        return;
+    }
+    memcpy(rand_seed, v, sizeof v);
+    say("Seed %s: your next New Game takes it. A save you already started keeps its own.", rand_seed);
+}
+/* New seed: another one at random, as the PC's randomizerNewSeed */
+static void rand_reroll(void)
+{
+    rand_new_seed();
+    say("Seed %s: your next New Game takes it. A save you already started keeps its own.", rand_seed);
+}
+
 #include "storypage.h"   /* the Story editor page */
 #include "importpage.h"   /* Customize's own characters: a .glb from the SD card played as the hero */
 #include "titlehero.h"   /* the title's hero: the one Customize says the story is played as, in its colours */
@@ -4064,9 +4097,17 @@ static const Page PAGES[NPAGES] = {
 
 /* ---- Input: activating items, touch, focus ---- */
 /* Left / right / A on a settings row: refused when the Switch holds it or its dependency is off; a range clamps, a select wraps. */
+static void rand_type(void);
+static void rand_reroll(void);
 static void change_row(int i, int dir)
 {
     const LRow* r = &ld->rows[i];
+    if (r->kind == LK_TEXT || r->kind == LK_BUTTON) {   /* the randomizer's Seed and New seed (the only ones gen.js makes) */
+        if (!strcmp(r->id, "randomizerSeed")) rand_type();
+        else if (!strcmp(r->id, "randomizer-reroll")) rand_reroll();
+        (void)dir;
+        return;
+    }
     if (!strcmp(r->id, "switch.storyHero")) imp_select(NULL);   /* (an imported character would win over the row: importpage.h) */
     if (held(i) && own_entry(r->id) >= 0) {   /* held: the in-game value goes, the Switch's tuning applies again */
         shared_user_changed(i);
@@ -4382,7 +4423,9 @@ static void direction(int d)
     if (page == P_STORY && (d == D_LEFT || d == D_RIGHT) && !dir_stick && se_direction(d == D_LEFT ? -1 : 1)) return;
     if (tp_here() && (d == D_LEFT || d == D_RIGHT) && !dir_stick && tp_direction(d == D_LEFT ? -1 : 1)) return;
     if (d == D_UP || d == D_DOWN) move_vertical(d == D_DOWN ? 1 : -1);
-    else if (!dir_stick && (focused_kind == I_ROW || focused_kind == I_PICK || focused_kind == I_IMP_ROLE)) activate(focused_kind, focused_arg, d == D_LEFT ? -1 : 1);
+    else if (!dir_stick && (focused_kind == I_ROW || focused_kind == I_PICK || focused_kind == I_IMP_ROLE)) {
+        if (focused_kind != I_ROW || ld->rows[focused_arg].kind < LK_TEXT) activate(focused_kind, focused_arg, d == D_LEFT ? -1 : 1);   /* (Seed, New seed: A only) */
+    }
     else if (!dir_stick && focused_kind == I_HERO_COLOR_SLIDER) hc_set(focused_arg, hc_hsv[focused_arg] + (d == D_LEFT ? -1 : 1) * dir_accel * (focused_arg ? 0.02f : 1 / 180.0f));
     else if (!dir_stick && focused_kind == I_HERO_COLOR_HERO) hero_color_select(hero_color_step(hero_color_hero, d == D_LEFT ? -1 : 1));
     else if (!dir_stick && focused_kind == I_HERO_COLOR_REGION) {
