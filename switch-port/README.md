@@ -37,7 +37,10 @@ The Orre Launcher draws with deko3d, as the games do (lgfx on gldk; its compiled
 
 Settings: the Display and Graphics tabs and the menu language are one set for both games (`orre-launcher/graphics.txt`,
 `ui-language.txt`); Frame Tap, output size and the menu language also go into both games' `launcher.env`, so a game NRO
-started directly has them too (`ss_console_rows` in `launcher/src/host/ui/sharedsettings.h`). A change on a game's
+started directly has them too (`ss_console_rows` in `launcher/src/host/ui/sharedsettings.h`). In the dock, and while
+Switch Frame Tap has a viewer (the game then outputs 1080p at 2x in the hand too), the game sets the dock's clocks, GPU
+768 MHz and memory 1600 MHz (in the dock on a power supply that carries them, as the console itself does; with a viewer
+on the battery too, which drains it faster and runs warmer). They go back when the viewer leaves (`dock_wanted` in `games/src/host/horizon.c`). A change on a game's
 own Settings screen holds for that game only and is kept (`<game folder>/ingame.txt`), until the same setting is changed
 in the launcher. Order, last wins: launcher, in-game, `settings.txt`. Test: `sh launcher/test/sharedsettings-test.sh`. Start the Orre Launcher from the
 Homebrew Menu held with R (title mode): Album mode has too little memory. The first start compiles the shaders and takes a few
@@ -149,6 +152,16 @@ sit at the right edge as a block and show 10 and 12 rows instead of 8 and 10 (po
 9983). Title, party menu, field menu and battle are unchanged. The layout numbers in `games/src/host/ws848.h` are made
 by `games/ws848_table.py` from a community widescreen patch applied to your own disc: numbers only, none of its code
 or pictures. Test: `games/tests/ws848/run.sh`. `COLO_WIDESCREEN_HUD=center` puts the edge placement back to the middle.
+
+## Switch buttons in the games' menus
+
+Colosseum and XD paint a GameCube controller's buttons into their menu pictures. On the Switch they show a Switch
+controller's instead, as `bindings.txt` has them by default: A B X Y as named, L is ZL, R is ZR, Z is R, START is +, the
+C-stick is the right stick (port patch 210, `games/src/ext/sms_gx/src/gx_switchbuttons.cpp`; 19 menu pictures, 57
+buttons). The drawings are the port's own, in the two looks the games use, made by `tools/switchbuttons/make.py`
+(needs Pillow) into `gx_switchbuttons_data.inc`. `SMS_GX_SWITCH_BUTTONS=0` shows the games' own. The pictures of a
+GameCube controller and console (options, Game Boy Advance connection) are unchanged, and a rebound button still shows
+the default. Test: `games/tests/switchbuttons/run.sh`.
 
 ## In-game menus
 

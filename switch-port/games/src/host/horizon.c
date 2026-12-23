@@ -904,8 +904,14 @@ static int console_docked(void);   /* (below) */
  * them, as the system itself decides; handheld always the handheld ones, also with docked drawing chosen (the user,
  * 2026-12-07; until then docked drawing in the hand had the dock's clocks, as asked 2026-11-25). */
 static int console_powered(void);
+/* (the user, 2026-12-23: the dock's clocks also while Switch Frame Tap has a viewer, in the hand: the game then draws the
+ * dock's picture, 1080p at 2x, frametap.h. tap_now: colo_horizon_poll. With a viewer the dock's clocks come on the
+ * battery too (the user, the same day: 460.8 MHz without a power supply was "no change", 1080p needs the 768); in the
+ * dock itself the power rule stays.) */
+static volatile int tap_now;
+static int dock_wanted(void) { return console_docked() || tap_now; }
 static int clock_docked(void) { return console_docked(); }
-static int dock_clocks(void) { return console_docked() && console_powered(); }
+static int dock_clocks(void) { return tap_now || (console_docked() && console_powered()); }
 /* ---------------------------------------------------------------- the clocks while the shader screen is up
  * The shader screen (sms_gx's preparation, nothing else drawn) wants other clocks for loading programs from the
  * driver's cache (a few ms each) than for compiling them (hundreds of ms). Which one it is doing shows in how long
@@ -1005,7 +1011,20 @@ static void ck_play_exit(void)
 static int shbg_on;   /* (port_boost_bg, below) */
 static void ck_play_apply(void)
 {
-    if (ck_play != CK_GPU || clk_ok != 1 || play_sets >= 100) return;
+    /* the dock's picture (the dock, or Switch Frame Tap's viewer) gets the dock's clocks whatever COLO_CLOCK_PLAY says;
+     * when it ends, what was raised for it goes back to what it was (COLO_CLOCK_PLAY=gpu keeps its own) */
+    const int dock = dock_wanted();
+    if (ck_play != CK_GPU && !dock) {
+        if ((play_raised || mem_raised) && clk_ok == 1) {
+            if (play_raised && play_orig) clkrstSetClockRate(&clk_gpu, play_orig);
+            if (mem_raised && mem_orig && clk_mem_ok) clkrstSetClockRate(&clk_mem, mem_orig);
+            colo_log("horizon: the dock's picture ended: GPU clock back to %.1f MHz\n", play_orig / 1e6);
+            play_raised = mem_raised = 0;
+            play_sets = 0;
+        }
+        return;
+    }
+    if (clk_ok != 1 || play_sets >= 100) return;
     if (__atomic_load_n(&shbg_on, __ATOMIC_RELAXED)) return;   /* (the background shader load keeps the GPU at its stock clock) */
     /* (the docked clock only in the dock and on a power supply that carries it, as the system itself decides:
      * 460.8 MHz was too little for 1080p, Phenac 37 fps against 41 at 768; started from the album the console
@@ -1023,10 +1042,11 @@ static void ck_play_apply(void)
     mutexLock(&ck_play_lock);
     u32 now = 0, got = 0;
     if (R_FAILED(clkrstGetClockRate(&clk_gpu, &now)) || !now || now >= want) { mutexUnlock(&ck_play_lock); return; }
-    if (!play_raised) { play_raised = 1; play_orig = now; atexit(ck_play_exit); }
+    if (!play_raised) { static int at_exit; play_raised = 1; play_orig = now; if (!at_exit) { at_exit = 1; atexit(ck_play_exit); } }
     clkrstSetClockRate(&clk_gpu, want);
     clkrstGetClockRate(&clk_gpu, &got);
-    if (play_sets++ < 8) colo_log("horizon: GPU clock for playing: %.1f MHz (it was %.1f)\n", got / 1e6, now / 1e6);
+    if (play_sets++ < 8) colo_log("horizon: GPU clock for playing%s: %.1f MHz (it was %.1f)%s\n", dock ? (console_docked() ? " docked" : " with Switch Frame Tap") : "",
+                                  got / 1e6, now / 1e6, dock && want != 768000000 ? " (no power supply for the dock's 768 MHz)" : "");
     if (play_sets == 100) colo_log("horizon: the GPU clock keeps being set back, left alone from here\n");
     mutexUnlock(&ck_play_lock);
 }
@@ -1188,6 +1208,7 @@ int colo_horizon_poll(void)
     int mode = colo_horizon_docked();
     if (mode != last_mode) { colo_log("horizon: %s\n", mode ? "docked" : "handheld"); last_mode = mode; }
     mode_now = mode;
+    tap_now = !console_docked() && colo_frame_tap_running();   /* (asks the sysmodule once a second at most; 0 with COLO_FRAME_TAP=0) */
     {   /* the process's memory, every 10 s: what the console's limit leaves (an application
          * gets about 3.2 GB in title takeover, an applet such as the album about 440 MB) */
         static u64 last_mem; static u64 peak;
@@ -1354,7 +1375,7 @@ static void* bg_thread(void* p)
     for (unsigned n = 1; bg_on; n++) {
         svcSleepThread(100000000);
         lg_drain(1);
-        if (n % 20 == 0 && !prep_on && ck_play == CK_GPU) ck_play_apply();
+        if (n % 20 == 0 && !prep_on && (ck_play == CK_GPU || ((dock_wanted() || play_raised || mem_raised) && clk_open()))) ck_play_apply();
         if (n % 300 == 0 && clk_ok == 1) {   /* (every 30 s: the clocks a measurement ran at, whoever set them) */
             u32 c = 0, g = 0, m = 0;
             clkrstGetClockRate(&clk_cpu, &c); clkrstGetClockRate(&clk_gpu, &g);

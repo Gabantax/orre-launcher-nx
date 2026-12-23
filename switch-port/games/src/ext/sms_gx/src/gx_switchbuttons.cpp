@@ -1,0 +1,111 @@
+// Switch buttons in the games' menu pictures (port patch 210).
+//
+// Colosseum and XD paint a GameCube controller's buttons into their menu pictures (the blue bar's A and B, the
+// PC's L and R, XD's sheet of buttons...). On the Switch those are the buttons of another controller: L is ZL, R is
+// ZR, Z is R, START is +, the C-stick is the right stick, and A B X Y look different. This paints a Switch
+// controller's buttons over them when such a picture is uploaded: the picture enlarged kSwBtnScale times (the
+// buttons are about 25 texels wide in the game's own, too few for a sharp letter), then each button's patch.
+//
+// The patches and their places come from gx_switchbuttons_data.inc, made by switch-port/tools/switchbuttons/make.py:
+// our own drawings, in the two looks the games use. A picture is known by the hash texture packs name it by.
+// SMS_GX_SWITCH_BUTTONS=0 keeps the games' own buttons. Which button stands for which is the default bindings.txt.
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vector>
+
+struct SwBtnAtlas {
+    uint64_t hash;
+    uint16_t w, h, first, count;
+};
+struct SwBtnSpot {
+    uint16_t x, y, w, h;
+    uint32_t off, len;
+    uint8_t over;  // painted on top of what is there; else its rectangle is cleared first
+};
+#include "gx_switchbuttons_data.inc"
+
+namespace gx {
+
+static bool enabled() {
+    static const bool on = [] {
+        const char* e = getenv("SMS_GX_SWITCH_BUTTONS");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+
+// Whether a menu picture with buttons has this size: asked before the data is hashed for switchButtonsPaint.
+bool switchButtonsSize(uint32_t w, uint32_t h) {
+    if (!enabled()) return false;
+    for (const SwBtnAtlas& a : kSwBtnAtlases)
+        if (a.w == w && a.h == h) return true;
+    return false;
+}
+
+int switchButtonsScale() { return kSwBtnScale; }
+
+// The picture (hash: XXH64 of its first level's data; rgba: w x h texels, top row first) enlarged kSwBtnScale
+// times with the Switch buttons painted in, into out. False when it is none of the pictures with buttons.
+bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rgba, std::vector<uint8_t>& out) {
+    const SwBtnAtlas* atlas = nullptr;
+    if (!enabled()) return false;
+    for (const SwBtnAtlas& a : kSwBtnAtlases)
+        if (a.hash == hash && a.w == w && a.h == h) atlas = &a;
+    if (!atlas) return false;
+    const int k = kSwBtnScale, W = int(w) * k, H = int(h) * k;
+    out.resize(size_t(W) * H * 4);
+    // enlarged smoothly; a texel's colour counts by its alpha, so a transparent texel's colour darkens no edge
+    for (int y = 0; y < H; y++) {
+        const float sy = (y + 0.5f) / k - 0.5f;
+        int y0 = int(sy < 0 ? 0 : sy), y1 = y0 + 1 < int(h) ? y0 + 1 : int(h) - 1;
+        const float fy = sy < 0 ? 0 : sy - y0;
+        for (int x = 0; x < W; x++) {
+            const float sx = (x + 0.5f) / k - 0.5f;
+            int x0 = int(sx < 0 ? 0 : sx), x1 = x0 + 1 < int(w) ? x0 + 1 : int(w) - 1;
+            const float fx = sx < 0 ? 0 : sx - x0;
+            const uint8_t* p[4] = {rgba + (size_t(y0) * w + x0) * 4, rgba + (size_t(y0) * w + x1) * 4,
+                                   rgba + (size_t(y1) * w + x0) * 4, rgba + (size_t(y1) * w + x1) * 4};
+            const float wt[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+            float c[3] = {0, 0, 0}, a = 0;
+            for (int i = 0; i < 4; i++) {
+                const float wa = wt[i] * p[i][3];
+                c[0] += wa * p[i][0];
+                c[1] += wa * p[i][1];
+                c[2] += wa * p[i][2];
+                a += wa;
+            }
+            uint8_t* o = &out[(size_t(y) * W + x) * 4];
+            for (int i = 0; i < 3; i++) o[i] = a > 0 ? uint8_t(c[i] / a + 0.5f) : 0;
+            o[3] = uint8_t(a + 0.5f);
+        }
+    }
+    for (int s = atlas->first; s < atlas->first + atlas->count; s++) {
+        const SwBtnSpot& sp = kSwBtnSpots[s];
+        if (sp.x + sp.w > W || sp.y + sp.h > H) continue;
+        // the patch: runs of equal pixels (a count, then R G B A), row by row
+        const uint8_t* d = kSwBtnData + sp.off;
+        const uint8_t* end = d + sp.len;
+        int px = 0;
+        const int total = int(sp.w) * sp.h;
+        while (d + 5 <= end && px < total) {
+            int n = d[0];
+            const uint8_t* q = d + 1;
+            d += 5;
+            for (; n > 0 && px < total; n--, px++) {
+                uint8_t* o = &out[(size_t(sp.y + px / sp.w) * W + sp.x + px % sp.w) * 4];
+                const unsigned a = q[3];
+                if (!sp.over || a == 255) {
+                    memcpy(o, q, 4);
+                } else if (a) {  // over what is there
+                    const unsigned oa = o[3], na = a * 255 + oa * (255 - a);
+                    for (int i = 0; i < 3; i++) o[i] = uint8_t((q[i] * a * 255 + o[i] * oa * (255 - a) + na / 2) / (na ? na : 1));
+                    o[3] = uint8_t((na + 127) / 255);
+                }
+            }
+        }
+    }
+    return true;
+}
+
+}  // namespace gx
