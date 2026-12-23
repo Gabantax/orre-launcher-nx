@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzzu-host-switch-language-ahead (tests/loadspikes/run.sh builds it twice: hdmodels.c as
+/* Gate test of port patch 173-host-switch-language-ahead (tests/loadspikes/run.sh builds it twice: hdmodels.c as
  * patched and as it was). A made-up language pack (argv[1]/files/<archive>/<member>.gtx, written here from a fixed seed)
  * and made-up FSYS archives on a fake disc; prepare_archive serves each (patched: members the thread made are
  * taken from it, unread), and every overlay it makes (head, then tail) is

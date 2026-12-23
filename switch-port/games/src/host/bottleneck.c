@@ -109,8 +109,25 @@ static uint64_t gpu_samples;
  * [2] two, [3] three or more; and each game frame's step in retraces (colo_bn_frame) */
 static uint32_t gaps[4];         /* (atomic) */
 static uint64_t last_present;
+/* why: the start's timeline across the two NROs: the Orre Launcher logs its Play, fade and exit in ms since the console's
+ * start (launcher/src/host/ui/playfade.h, the same clock in every process); this is when this process began and when
+ * its first picture was presented (gldk's present, every backend frame passes here), so Play -> the game's first
+ * picture is one subtraction. One line, always (not only with COLO_BOTTLENECK). */
+static uint64_t start_tick;
+__attribute__((constructor)) static void start_mark(void) { start_tick = armGetSystemTick(); }
+static void start_first_picture(void)
+{
+    static int said;
+    if (said || __atomic_exchange_n(&said, 1, __ATOMIC_ACQ_REL)) return;
+    const uint64_t now = armGetSystemTick();
+    colo_log("start: process at boot+%llu ms, first picture at boot+%llu ms (%llu ms after the process start)\n",
+             (unsigned long long)(armTicksToNs(start_tick) / 1000000), (unsigned long long)(armTicksToNs(now) / 1000000),
+             (unsigned long long)(armTicksToNs(now - start_tick) / 1000000));
+}
+
 void colo_bn_presented(uint32_t pictures)
 {
+    start_first_picture();
     if (!colo_bn_on) return;
     __atomic_store_n(&presented, pictures, __ATOMIC_RELEASE);
     const uint64_t now = armGetSystemTick();

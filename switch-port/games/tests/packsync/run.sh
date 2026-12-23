@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test of port patches 99zzzzzn-host-switch-packs-sync-on-change and -box-walk (tests/packsync/harness.c says what it runs).
+# Gate test of port patches 160-host-switch-packs-sync-on-change and -box-walk (tests/packsync/harness.c says what it runs).
 # $1: the patched tree's host/ (default: games/work/colosseum/tree/host, after a build). Builds the syncs as patched
 # and with the two patches taken back out (patch -R: the code as it was), both for the Switch, runs both on the same game
 # and compares every pad read's memory; then the patched build with COLO_PACKS_SYNC_ALWAYS=1, and with stray writes that
@@ -18,7 +18,7 @@ cp "$D/include/colo.h" "$T/colo.h"   # (the stand-in: next to the files, so thei
 grep -q colo_packs_tables_settled "$T/pokemonpacks.c" || { echo "packsync: $H/pokemonpacks.c hasn't the patch"; exit 1; }
 # the code as it was: the patches taken back out of a copy
 mkdir -p "$T/was/host"; cp "$T"/*.c "$T"/*.inc "$T/was/host/"
-for p in on-change box-walk; do patch -s -R -p1 -d "$T/was" -i "$D/../../port-patches/99zzzzzn-host-switch-packs-sync-$p.patch"; done
+for p in 160-host-switch-packs-sync-on-change 159-host-switch-packs-sync-box-walk; do patch -s -R -p1 -d "$T/was" -i "$D/../../port-patches/$p.patch"; done
 CC=${CC:-cc}
 F="-ftrivial-auto-var-init=pattern -std=gnu11 -O0 -w -fpermissive -fno-common -fsanitize=address,undefined -fno-sanitize-recover=all"
 for v in new old; do

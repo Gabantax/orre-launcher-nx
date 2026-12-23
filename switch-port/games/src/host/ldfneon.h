@@ -1,4 +1,4 @@
-/* n big-endian floats (n a multiple of 4) to native ones, four at a time with NEON, for host/gx_wrap.cpp (port patch 99zk).
+/* n big-endian floats (n a multiple of 4) to native ones, four at a time with NEON, for host/gx_wrap.cpp (port patch 123).
  * Bytes only, no arithmetic: every bit pattern comes through as rdf32 gives it. Test: games/tests/opt/ldfneon_test.c. */
 #ifndef COLO_LDFNEON_H
 #define COLO_LDFNEON_H

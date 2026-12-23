@@ -1,4 +1,4 @@
-/* Switch only. When host/os.c's stuck check (upstream 29e01b4) must not count time (port patch 99zzzzi-host-switch-stuck-check-paused).
+/* Switch only. When host/os.c's stuck check (upstream 29e01b4) must not count time (port patch 138-host-switch-stuck-check-paused).
  * The check reports a hang ("the game stopped answering", crashes/crash-<time>-hang.txt) when the game has not read its
  * controllers for 2-10 s. On the Switch the game's thread waits that long, and minutes at a first start, behind the host's
  * loading screens (the shader screen: os.c's wait_quiet; the packs and cries screen: horizon.c port_boost's prep_on), and a game that is not in

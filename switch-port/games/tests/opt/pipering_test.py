@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate test of port patch 99zm (XD's FIFO ring writes stored at once): takes setPipeRedirect, setPipeRedirectRing and
+"""Gate test of port patch 124 (XD's FIFO ring writes stored at once): takes setPipeRedirect, setPipeRedirectRing and
 pipePut out of the patched gx_fifo.cpp (argv[1]) and prints a C++ program that runs them, SMS_GX_PIPE_STORE on and
 off, against the pipePut without the patch: same ring bytes, write pointer and wrap count."""
 import re, sys
@@ -12,7 +12,7 @@ def func(head):
     return src[i:src.index('\n}\n', i) + 3]
 
 
-assert 's_ringFast' in src, sys.argv[1] + ': port patch 99zm is not in it (build first, or give a patched file)'
+assert 's_ringFast' in src, sys.argv[1] + ': port patch 124 is not in it (build first, or give a patched file)'
 decl = re.search(r'static uint8_t\* s_ringFast = nullptr;', src).group(0)
 new = [func('void setPipeRedirect(uint8_t* dest) {'), func('void setPipeRedirectRing(uint8_t* dest'),
        func('static inline void pipePut(const uint8_t* bytes, uint32_t n) {')]

@@ -134,10 +134,11 @@ static void games_init(void)
 #endif
     gm = &gctx[0]; ld = &gm->d;
 }
-/* a path in the game's folder (a few at a time: rotating buffers) */
+/* a path in the game's folder (a few at a time: rotating buffers, each thread its own: why: Play's worker (playfade.h)
+ * makes the backup and the hero paint while the main thread draws, and both take paths here) */
 static const char* gpath(const char* rest)
 {
-    static char b[8][320]; static int k;
+    static __thread char b[8][320]; static __thread int k;
     k = (k + 1) & 7;
     snprintf(b[k], sizeof b[k], "%s%s", gm->dir, rest);
     return b[k];
@@ -155,7 +156,7 @@ static void cards_dir(char* out, size_t n)   /* the folder the cards are in */
 }
 static const char* slot_path(int slot)
 {
-    static char b[4][360]; static int k;
+    static __thread char b[4][360]; static __thread int k;   /* (each thread its own, as gpath's) */
     char d[320];
     k = (k + 1) & 3;
     cards_dir(d, sizeof d);
@@ -385,7 +386,14 @@ static void choices_load(void)
 /* Writes the text so a crash can't lose the old file (fsutil: <path>.tmp, then the old one steps aside). */
 static int write_file(const char* path, const char* text)
 {
-    return fs_write_atomic(path, text, strlen(text));
+    /* why: Play's leaving wrote the same files again each time (launcher.env, ui-language), each a .tmp, a rename and a
+     * remove on the SD card (~40 ms apiece on the console): a file that already holds exactly these bytes is left as it is */
+    size_t had = 0;
+    char* old = fs_read_all(path, &had);
+    const size_t n = strlen(text);
+    const int same = old && had == n && !memcmp(old, text, n);
+    free(old);
+    return same || fs_write_atomic(path, text, n);
 }
 
 /* ---------------------------------------------------------------- Customize: the heroes' colours
@@ -672,6 +680,7 @@ static int pronouns_folder(char* out, size_t n)
 /* ---------------------------------------------------------------- launcher.env: the game's variables */
 /* what the game reads: as the launcher starts it */
 static int hero_paint_make(const char* path);
+static int hero_paint_for_play(const char* path);   /* (ui/playfade.h: Play's worker's, or kept: ui/heropaintkeep.h) */
 /* Order: each row's env lines in env_order, merged keys, then the fixed paths (prompts, packs, models).
  * Every append checks n < sizeof t, so a too long list is cut, not overrun. The game reads settings.txt after this file: a line there wins. */
 /* Customize's own characters (importpage.h, included further down) */
@@ -721,7 +730,7 @@ static void env_save(void)
         if (pronouns_folder(d, sizeof d) == 1 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_LANGUAGE=%s\n", d);
     }
     if (prompts_ready && n < sizeof t) n += snprintf(t + n, sizeof t - n, "SMS_BUTTON_PROMPT_DIR=%s\n", PROMPTS);   /* (prompts_make) */
-    {   /* a trade's arrivals waiting for this game (the Pokémon page's trade): the game shows them, with their trade evolution (patch 99i) */
+    {   /* a trade's arrivals waiting for this game (the Pokémon page's trade): the game shows them, with their trade evolution (patch 107) */
         struct stat st;
         if (stat(gpath("/arrivals.txt"), &st) == 0 && st.st_size > 0 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_ARRIVALS=%s\n", gpath("/arrivals.txt"));
         if (!this_xd() && n < sizeof t && stat(ORRE_DIR "/ecards", &st) == 0) n += snprintf(t + n, sizeof t - n, "COLO_ECARD=%s\nCOLO_ECARD_NEXT=%s\n", ORRE_DIR "/ecards", ORRE_DIR "/ecard-next.txt");   /* (host/ecard.c: the cards the player put there) */
@@ -760,7 +769,7 @@ static void env_save(void)
          * (games/port-patches/83-host-switch-hero-paint.patch) */
         char paint[320];
         snprintf(paint, sizeof paint, "%s", gpath("/cache/hero-paint.bin"));
-        if (hero_paint_make(paint) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_HERO_PAINT=%s\n", paint);
+        if (hero_paint_for_play(paint) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_HERO_PAINT=%s\n", paint);
     }
     if (n < sizeof t) n += imp_env(t + n, sizeof t - n);   /* an imported character (importpage.h): after the story hero row's line */
     if (!write_file(ENVFILE, t)) colo_log("launcher: cannot write %s\n", ENVFILE);
@@ -1248,6 +1257,8 @@ static void check_disc(void)
     } else disc_check_original();
 }
 
+#include "bgload.h"   /* the pages' data read on a thread of its own as the launcher starts */
+
 /* ---------------------------------------------------------------- save backups (the launcher's saves.js) */
 typedef struct { char id[64]; char reason[40]; char created[32]; int count; } Backup;
 static Backup backups[64];
@@ -1276,10 +1287,182 @@ static const char* json_str(const char* j, const char* key, char* out, size_t n)
     return out;
 }
 
+/* why: each visit of the Saves tab read every backup's manifest again: ~146 folders on the console's SD, 212-220 ms of one
+ * frame, 464 once (HW log 2026-12-22). A backup's folder is written once and never changed (saves.js: a new backup is a
+ * new folder, a deletion removes it), so a manifest read once is known by its path for the rest of the run; the folder
+ * is still listed every time, so new and deleted backups show as before. A manifest not there yet is not kept. */
+static char bk_listed[320], sl_listed[320];   /* (enter_saves: the game the lists were made for) */
+static unsigned pk_opens;          /* (pokepage.h pk_open: each card opened to be written) */
+static unsigned sl_opens = ~0u;    /* (pk_opens when the saves were listed) */
+#define BK_KNOWN 1024
+static struct { char path[200]; Backup b; } bk_cache[BK_KNOWN];
+static int bk_n;
+/* (bgload.h's thread fills it as well: under bk_mu; 1 with *out the manifest's backup, its count -1 when not one) */
+static int bk_known(const char* path, Backup* out)
+{
+    pthread_mutex_lock(&bk_mu);
+    int found = 0;
+    for (int i = 0; i < bk_n && !found; i++) if (!strcmp(bk_cache[i].path, path)) { *out = bk_cache[i].b; found = 1; }
+    pthread_mutex_unlock(&bk_mu);
+    return found;
+}
+static void bk_keep(const char* path, const Backup* b)
+{
+    pthread_mutex_lock(&bk_mu);
+    int there = 0;
+    for (int i = 0; i < bk_n && !there; i++) there = !strcmp(bk_cache[i].path, path);
+    if (!there && bk_n < BK_KNOWN && strlen(path) < sizeof bk_cache[0].path) {   /* (full: read each time, as before) */
+        snprintf(bk_cache[bk_n].path, sizeof bk_cache[0].path, "%s", path);
+        bk_cache[bk_n++].b = *b;
+    }
+    pthread_mutex_unlock(&bk_mu);
+}
+/* a backup's manifest read (0: none there yet); j: a buffer of jn bytes */
+static int bk_parse(const char* path, const char* id, Backup* got, char* j, size_t jn)
+{
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    size_t n = fread(j, 1, jn - 1, f); j[n] = 0;
+    fclose(f);
+    memset(got, 0, sizeof *got);
+    got->count = -1;   /* (not ours, or another version: kept as such, left out) */
+    if (strstr(j, "\"version\": 1")) {
+        snprintf(got->id, sizeof got->id, "%s", id);
+        json_str(j, "reason", got->reason, sizeof got->reason);
+        json_str(j, "createdAt", got->created, sizeof got->created);
+        got->count = 0;
+        for (const char* q = j; (q = strstr(q, "\"hash\"")); q++) got->count++;
+    }
+    return 1;
+}
+/* bgload.h's thread: a game's backups' manifests into bk_cache ahead of the Saves tab */
+static void bk_read_dir(const char* dir, const int* quit)
+{
+    static char j[64 << 10];   /* (the thread's own: list_backups has its own) */
+    DIR* d = dir[0] ? opendir(dir) : NULL;
+    char p[512];
+    for (struct dirent* e; d && (e = readdir(d)) && !__atomic_load_n(quit, __ATOMIC_ACQUIRE);) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "%s/%s/manifest.json", dir, e->d_name);
+        Backup b, got;
+        if (bk_known(p, &b)) continue;
+        if (bk_parse(p, e->d_name, &got, j, sizeof j)) bk_keep(p, &got);
+    }
+    if (d) closedir(d);
+}
+
+/* why: the Saves tab's first visit of a game listed its backups (readdir of ~146 folders) and counted the card's files
+ * on the UI thread, 51-60 ms in Colosseum (HW log 2026-12-23, run5), and each slot's party line decoded the save (SHA-1,
+ * 52-65 ms). bgload.h's thread makes both games' lists ahead (bl_lists): list_backups takes them when no backup was made
+ * and no card written since the thread began (bk_writes, card_changes), and slot_info takes a save's party levels by
+ * the save's path, size and time (lv_known). Otherwise each is made here as before. */
+static unsigned bk_writes;      /* (backup_dir: each backup made) */
+static unsigned bk_listed_w;    /* (bk_writes when the backups were listed: enter_saves lists again after a backup) */
+static unsigned card_changes;   /* (defined below, with restore_backup) */
+static struct { Backup b[64]; int n, files, bytes, done, taken; unsigned w0, c0; char backups[320], saves[460]; } bl_list[2];
+#define LV_KNOWN 200
+static struct { char path[420]; long long size, mtime; int party, lo, hi; } lv_cache[LV_KNOWN];
+static int lv_n;
+static pthread_mutex_t lv_mu = PTHREAD_MUTEX_INITIALIZER;
+static int lv_known(const char* path, long long size, long long mtime, int* party, int* lo, int* hi)
+{
+    int found = 0;
+    pthread_mutex_lock(&lv_mu);
+    for (int i = 0; i < lv_n && !found; i++)
+        if (lv_cache[i].size == size && lv_cache[i].mtime == mtime && !strcmp(lv_cache[i].path, path)) { *party = lv_cache[i].party; *lo = lv_cache[i].lo; *hi = lv_cache[i].hi; found = 1; }
+    pthread_mutex_unlock(&lv_mu);
+    return found;
+}
+static void lv_keep(const char* path, long long size, long long mtime, int party, int lo, int hi)
+{
+    pthread_mutex_lock(&lv_mu);
+    int at = -1;
+    for (int i = 0; i < lv_n && at < 0; i++) if (!strcmp(lv_cache[i].path, path)) at = i;   /* (the save written since: its new line) */
+    if (at < 0 && lv_n < LV_KNOWN && strlen(path) < sizeof lv_cache[0].path) at = lv_n++;
+    if (at >= 0) {
+        snprintf(lv_cache[at].path, sizeof lv_cache[0].path, "%s", path);
+        lv_cache[at].size = size; lv_cache[at].mtime = mtime; lv_cache[at].party = party; lv_cache[at].lo = lo; lv_cache[at].hi = hi;
+    }
+    pthread_mutex_unlock(&lv_mu);
+}
+/* bgload.h's thread: game gi's backups listed as list_backups lists them, its card's files counted as cards_count, and
+ * the party levels of its card folders' saves (the first 16, as slots_list) */
+static void bl_lists(int gi, const char* backups_dir, const char* save, int xd, const int* quit)
+{
+    if (gi < 0 || gi > 1) return;
+    typeof(bl_list[0])* L = &bl_list[gi];
+    L->w0 = __atomic_load_n(&bk_writes, __ATOMIC_ACQUIRE); L->c0 = __atomic_load_n(&card_changes, __ATOMIC_ACQUIRE);
+    snprintf(L->backups, sizeof L->backups, "%s", backups_dir);
+    snprintf(L->saves, sizeof L->saves, "%s", save);
+    char* cut = strrchr(L->saves, '/');
+    if (cut) *cut = 0;   /* (the card in use: SAVES) */
+    L->n = L->files = L->bytes = 0;
+    char p[512];
+    DIR* d = opendir(backups_dir);
+    for (struct dirent* e; d && (e = readdir(d)) && L->n < 64 && !__atomic_load_n(quit, __ATOMIC_ACQUIRE);) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "%s/%s/manifest.json", backups_dir, e->d_name);
+        Backup got;
+        if (bk_known(p, &got)) { if (got.count >= 0) L->b[L->n++] = got; }
+    }
+    if (d) closedir(d);
+    for (int i = 1; i < L->n; i++)   /* newest first */
+        for (int k = i; k > 0 && strcmp(L->b[k - 1].id, L->b[k].id) < 0; k--) { Backup t = L->b[k]; L->b[k] = L->b[k - 1]; L->b[k - 1] = t; }
+    if ((d = opendir(L->saves))) {
+        for (struct dirent* e; (e = readdir(d));) {
+            if (!is_card_file(e->d_name)) continue;
+            snprintf(p, sizeof p, "%s/%s", L->saves, e->d_name);
+            struct stat st;
+            if (!stat(p, &st)) { L->files++; L->bytes += st.st_size; }
+        }
+        closedir(d);
+    }
+    if (!__atomic_load_n(quit, __ATOMIC_ACQUIRE)) bl_set(&L->done);
+    /* the saves' party lines */
+    char cards[460];
+    snprintf(cards, sizeof cards, "%s", L->saves);
+    if ((cut = strrchr(cards, '/'))) *cut = 0;
+    const char* file = xd ? "PokemonXD.dat" : "pokemon_colosseum.dat";
+    int made = 0;
+    d = opendir(cards);
+    for (struct dirent* e; d && (e = readdir(d)) && made < 16 && !__atomic_load_n(quit, __ATOMIC_ACQUIRE);) {
+        int n = 0, end = 0;
+        if (strcmp(e->d_name, "card-a") && (sscanf(e->d_name, "card-a-%d%n", &n, &end) != 1 || e->d_name[end] || n < 2 || n > 99)) continue;
+        snprintf(p, sizeof p, "%s/%s/%s", cards, e->d_name, file);
+        struct stat st;
+        int party, lo = 0, hi = 0;
+        if (stat(p, &st) || st.st_size <= 0 || st.st_size % 8192) continue;
+        made++;
+        if (lv_known(p, (long long)st.st_size, (long long)st.st_mtime, &party, &lo, &hi)) continue;
+        party = tb_party_levels(p, xd, &lo, &hi);
+        lv_keep(p, (long long)st.st_size, (long long)st.st_mtime, party, lo, hi);
+    }
+    if (d) closedir(d);
+}
+/* list_backups: the thread's list of this game when nothing was written since it was made (1: backups and counts set) */
+static int bl_take_lists(void)
+{
+    for (int gi = 0; gi < 2; gi++) {
+        typeof(bl_list[0])* L = &bl_list[gi];
+        if (!bl_done(&L->done) || L->taken || strcmp(L->backups, BACKUPS)) continue;
+        L->taken = 1;   /* (once: later lists are made here, after writes) */
+        if (L->w0 != bk_writes || L->c0 != card_changes || strcmp(L->saves, SAVES)) return 0;
+        memcpy(backups, L->b, sizeof backups);
+        nbackups = L->n; save_files = L->files; save_bytes = L->bytes;
+        return 1;
+    }
+    return 0;
+}
+
 /* The manifests in BACKUPS (newest first, 64 at most) and the card's file count and size for the Saves tab. */
 static void cards_count(void);
 static void list_backups(void)
 {
+    if (bl_take_lists()) {
+        if (backup_pick >= nbackups) backup_pick = 0;
+        snprintf(bk_listed, sizeof bk_listed, "%s", BACKUPS); bk_listed_w = bk_writes;
+        return;
+    }
     nbackups = 0;
     DIR* d = opendir(BACKUPS);
     if (d) {
@@ -1289,17 +1472,11 @@ static void list_backups(void)
         while ((e = readdir(d)) && nbackups < 64) {
             if (e->d_name[0] == '.') continue;
             snprintf(p, sizeof p, "%s/%s/manifest.json", BACKUPS, e->d_name);
-            FILE* f = fopen(p, "r");
-            if (!f) continue;
-            size_t n = fread(j, 1, sizeof j - 1, f); j[n] = 0;
-            fclose(f);
-            if (!strstr(j, "\"version\": 1")) continue;
-            Backup* b = &backups[nbackups++];
-            snprintf(b->id, sizeof b->id, "%s", e->d_name);
-            json_str(j, "reason", b->reason, sizeof b->reason);
-            json_str(j, "createdAt", b->created, sizeof b->created);
-            b->count = 0;
-            for (const char* q = j; (q = strstr(q, "\"hash\"")); q++) b->count++;
+            Backup got;
+            if (bk_known(p, &got)) { if (got.count >= 0) backups[nbackups++] = got; continue; }
+            if (!bk_parse(p, e->d_name, &got, j, sizeof j)) continue;   /* (none yet, or one being written: read again next time) */
+            bk_keep(p, &got);
+            if (got.count >= 0) backups[nbackups++] = got;
         }
         closedir(d);
     }
@@ -1307,6 +1484,7 @@ static void list_backups(void)
         for (int k = i; k > 0 && strcmp(backups[k - 1].id, backups[k].id) < 0; k--) { Backup t = backups[k]; backups[k] = backups[k - 1]; backups[k - 1] = t; }
     if (backup_pick >= nbackups) backup_pick = 0;
     cards_count();
+    snprintf(bk_listed, sizeof bk_listed, "%s", BACKUPS); bk_listed_w = bk_writes;
 }
 /* the card's file count and size (the menus say whether there is a save to back up) */
 static void cards_count(void)
@@ -1327,8 +1505,56 @@ static void cards_count(void)
 }
 
 /* a card folder's files copied, 0 when there are none, -1 on an error */
+/* why: Play's backup took 2098 ms on the console for 16 files (2026-12-22), every Play, mostly the same bytes again (the
+ * other card slots, a save not played since): writing 4 folders, 16 files and 4 manifests on the SD card. A card
+ * folder whose files are, by SHA-256, exactly those of its last "before-play" backup (that backup's manifest still on the
+ * card) is not copied again: that backup already holds those bytes, verified when it was made. Its index:
+ * BACKUPS/.last-<FNV-1a of the folder>, the backup's id then "name hash" per file. Any other reason (before-restore)
+ * always copies. */
+static void backup_last_path(const char* src, char* out, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (const char* c = src; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    snprintf(out, n, "%s/.last-%08x", BACKUPS, (unsigned)h);
+}
+static int backup_names_cmp(const void* a, const void* b) { return strcmp(a, b); }
+/* the id of the last backup when the files (sorted names, their hashes) are the same as then, else NULL */
+static const char* backup_unchanged(const char* src, char names[][128], char hashes[][65], int n)
+{
+    static __thread char id[96];
+    char p[512], l[256];
+    backup_last_path(src, p, sizeof p);
+    FILE* f = fopen(p, "r");
+    if (!f) return NULL;
+    int same = fgets(l, sizeof l, f) != NULL, k = 0;
+    if (same) { l[strcspn(l, "\r\n")] = 0; snprintf(id, sizeof id, "%s", l); }
+    while (same && fgets(l, sizeof l, f)) {
+        char name[128], hash[65];
+        if (sscanf(l, "%127s %64s", name, hash) != 2) continue;
+        same = k < n && !strcmp(name, names[k]) && !strcmp(hash, hashes[k]);
+        k++;
+    }
+    fclose(f);
+    if (!same || k != n || !id[0] || strchr(id, '/')) return NULL;
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s/manifest.json", BACKUPS, id);
+    return stat(p, &st) == 0 ? id : NULL;
+}
+static void backup_last_write(const char* src, const char* id, char names[][128], char hashes[][65], int n)
+{
+    char p[512], t[560];
+    backup_last_path(src, p, sizeof p);
+    snprintf(t, sizeof t, "%s.tmp", p);
+    FILE* f = fopen(t, "w");
+    if (!f) return;
+    int ok = fprintf(f, "%s\n", id) > 0;
+    for (int i = 0; ok && i < n; i++) ok = fprintf(f, "%s %s\n", names[i], hashes[i]) > 0;
+    if (fclose(f) || !ok || !fs_replace(t, p)) remove(t);
+}
+
 static int backup_dir(const char* src, const char* reason)
 {
+    __atomic_add_fetch(&bk_writes, 1, __ATOMIC_RELEASE);   /* (bl_take_lists: the thread's list is older now) */
     char names[64][128]; int n = 0;
     DIR* d = opendir(src);
     if (!d) return 0;
@@ -1336,6 +1562,16 @@ static int backup_dir(const char* src, const char* reason)
     while ((e = readdir(d)) && n < 64) if (is_card_file(e->d_name)) snprintf(names[n++], sizeof names[0], "%s", e->d_name);
     closedir(d);
     if (!n) return 0;
+    qsort(names, (size_t)n, sizeof names[0], backup_names_cmp);   /* (one order for the index's comparison) */
+    static __thread char hashes[64][65];   /* (each file's, read once: the copy is checked against it) */
+    for (int i = 0; i < n; i++) {
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s", src, names[i]);
+        if (!sha256_file(p, hashes[i])) return -1;
+    }
+    const int play = !strcmp(reason, "before-play");
+    const char* last = play ? backup_unchanged(src, names, hashes, n) : NULL;
+    if (last) { colo_log("launcher: %s unchanged since backup %s: not copied again\n", src, last); return n; }
     time_t now = time(NULL); struct tm tm; gmtime_r(&now, &tm);
     u32 rnd; randomGet(&rnd, sizeof rnd);
     char id[64], created[32], dir[256], p[512], q[512], hash[65];
@@ -1352,7 +1588,8 @@ static int backup_dir(const char* src, const char* reason)
         snprintf(p, sizeof p, "%s/%s", src, names[i]);
         snprintf(q, sizeof q, "%s/files/%s", dir, names[i]);
         char h2[65];
-        if (!copy_file(p, q) || !sha256_file(p, hash) || !sha256_file(q, h2) || strcmp(hash, h2)) { remove_tree(dir); return -1; }
+        snprintf(hash, sizeof hash, "%s", hashes[i]);
+        if (!copy_file(p, q) || !sha256_file(q, h2) || strcmp(hash, h2)) { remove_tree(dir); return -1; }
         m += snprintf(man + m, sizeof man - m, "%s\n    {\n      \"name\": \"%s\",\n      \"hash\": \"%s\"\n    }", i ? "," : "", names[i], hash);
     }
     snprintf(man + m, sizeof man - m, "\n  ]\n}");
@@ -1360,6 +1597,7 @@ static int backup_dir(const char* src, const char* reason)
     FILE* f = fopen(p, "w");   /* last: a folder without a manifest isn't a backup */
     if (!f || fputs(man, f) < 0) { if (f) fclose(f); remove_tree(dir); return -1; }
     if (fclose(f)) { remove_tree(dir); return -1; }
+    if (play) backup_last_write(src, id, names, hashes, n);   /* (the next Play's comparison) */
     return n;
 }
 
@@ -1379,8 +1617,10 @@ static int backup_saves(const char* reason)
 
 /* Every file is checked against its SHA-256 first, the current saves are backed up (before-restore), then each file is copied over
  * through a .restore temp file. NULL on success, else the message to show. */
+static unsigned card_changes;   /* (bumped by the Saves tab's writes to a card: pokepage.h's cache of the save) */
 static const char* restore_backup(const Backup* b)
 {
+    card_changes++;
     char p[512], q[512], hash[65], man_path[512];
     static char j[64 << 10];
     snprintf(man_path, sizeof man_path, "%s/%s/manifest.json", BACKUPS, b->id);
@@ -1462,8 +1702,11 @@ static void slot_info(const char* dir, SaveSlot* s)
     if (stat(p, &is) || (long long)is.st_mtime < s->saved) s->trainer[0] = s->detail[0] = 0;   /* (older than the save: the game saved since) */
     if (s->detail[0]) return;   /* (the PC launcher's, or the one made here before) */
     snprintf(p, sizeof p, "%s/%s", dir, card_save_file());
-    int lo = 0, hi = 0;
-    const int party = tb_party_levels(p, this_xd(), &lo, &hi);
+    int lo = 0, hi = 0, party = 0;
+    struct stat ss;   /* (bl_lists: the thread's levels of this very file, else decoded here) */
+    const int known = !stat(p, &ss) && lv_known(p, (long long)ss.st_size, (long long)ss.st_mtime, &party, &lo, &hi);
+    if (!known) party = tb_party_levels(p, this_xd(), &lo, &hi);
+    if (!known && !stat(p, &ss)) lv_keep(p, (long long)ss.st_size, (long long)ss.st_mtime, party, lo, hi);
     if (party < 1) return;
     if (lo == hi) snprintf(s->detail, sizeof s->detail, TRF("%d Pokémon in the party, Lv. %d"), party, lo);
     else snprintf(s->detail, sizeof s->detail, TRF("%d Pokémon in the party, Lv. %d-%d"), party, lo, hi);
@@ -1506,10 +1749,13 @@ static void slots_list(void)
     }
     if (sslot_first > nsslots - SLOT_ROWS) sslot_first = nsslots - SLOT_ROWS;
     if (sslot_first < 0) sslot_first = 0;
+    snprintf(sl_listed, sizeof sl_listed, "%s", DIR_); sl_opens = pk_opens;
 }
 
+static unsigned card_slot_writes;   /* (slot_use: home.h nui_place reads card-slot again only after one) */
 static int slot_use(int n)   /* played from the next start: card-slot names it (the game's own title writes it too) */
 {
+    card_slot_writes++;
     char f[360], t[16];
     mkdir(gpath("/data"), 0755); mkdir(gpath("/data/colo-port"), 0755);
     if (strstr(gm->saves, "/xd/")) mkdir(gpath("/data/colo-port/xd"), 0755);
@@ -1539,6 +1785,7 @@ static void slot_new(void)   /* the slot in use if it has no save yet, else a ca
 /* Backs the slot up, removes its card files, and when it was the one in use moves card-slot to the newest save left. NULL or an error text. */
 static const char* slot_delete(int n)
 {
+    card_changes++;
     char dir[360];
     snprintf(dir, sizeof dir, "%s", slot_path(n));
     if (backup_dir(dir, "before-delete") < 0) return "The backup failed, so nothing was deleted: is the SD card full?";
@@ -2944,6 +3191,7 @@ static void jb_tab_set(int tab)
 /* SDL's audio thread: copies the song's 16-bit stereo PCM, loops between loop_start and loop_end when asked, plays silence when
  * paused or ended. jb_pos and jb_song are shared with the UI thread under SDL_LockAudioDevice. */
 #include "audiothread.h"
+#include "playfade.h"   /* Play's fade: picture and sound down together, the leaving's work behind it */
 #include "crymix.h"   /* the Pokédex's cries, mixed into the Jukebox's sound */
 
 static void jb_audio(void* user, Uint8* stream, int len)
@@ -2960,6 +3208,7 @@ static void jb_audio(void* user, Uint8* stream, int len)
         jb_pos++;
     }
     cry_mix(out, frames, jb_dev_rate);
+    pf_audio(out, frames, jb_dev_rate);   /* (Play's fade) */
 }
 
 static void title_music_yield(void);   /* (ui/titlemusic.h: one audio device at a time) */
@@ -3119,6 +3368,59 @@ static void jb_close(int keep_thread)
     pthread_mutex_unlock(&jb_mu);
 }
 
+/* why: on the console (2026-12-22, A/B runs) the title had 35-100 ms frames in its first ~1.2 s, one main-thread stall of
+ * ~300 ms between two frames (gldk's present times), and mapbg's late-frame line could not say what the frame did. Each
+ * turn of the main loop is now cut into steps (frame_step: the time since the step before), and a frame that took over
+ * 34 ms says which of them took 2 ms or more ("launcher: a slow frame"), at most 32 lines a run. Log only. */
+static Uint64 fstep_at;
+static int fstep_n, fstep_told;
+static struct { const char* what; float ms; } fstep[40];   /* (mapbg_draw adds 5 parts for each place, the loop 6) */
+static void frame_step(const char* what)
+{
+    const Uint64 t = SDL_GetPerformanceCounter();
+    if (fstep_at && fstep_n < 40) { fstep[fstep_n].what = what; fstep[fstep_n].ms = (float)((t - fstep_at) * 1000.0 / SDL_GetPerformanceFrequency()); fstep_n++; }
+    fstep_at = t;
+}
+/* after the present: the frame's steps said when it was slow, then a new frame */
+static void frame_done(void)
+{
+    frame_step("present");
+    float total = 0;
+    for (int i = 0; i < fstep_n; i++) total += fstep[i].ms;
+    if (total > 34 && fstep_told < 160) {   /* (160: the title's start alone took 30, the pages after it went unlogged) */
+        fstep_told++;
+        char l[700]; int o = snprintf(l, sizeof l, "launcher: a slow frame: %.0f ms (", total), any = 0;
+        for (int i = 0; i < fstep_n && o < (int)sizeof l - 40; i++)
+            if (fstep[i].ms >= 2) o += snprintf(l + o, sizeof l - (size_t)o, "%s%s %.0f", any++ ? ", " : "", fstep[i].what, fstep[i].ms);
+        colo_log("%s)\n", l);
+    }
+    fstep_n = 0;
+}
+/* why: a page's first visit took 150-350 ms of one frame on the console (2026-12-22 log: Saves, Pokémon, Pokédex) and the
+ * frame line could only say "loop". go() times a page's leave and enter by pieces (piece(): the time since the piece
+ * before) and logs the visit when it took 10 ms or more ("launcher: page ... entered in"). Outside a visit piece() does
+ * nothing. Log only. */
+static const char* pc_job;
+static Uint64 pc_t0, pc_t;
+static int pc_o, pc_told;
+static char pc_line[400];
+static void piece(const char* what)
+{
+    if (!pc_job) return;
+    const Uint64 t = SDL_GetPerformanceCounter();
+    const int ms = (int)((t - pc_t) * 1000 / SDL_GetPerformanceFrequency());
+    if (ms >= 2 && pc_o < (int)sizeof pc_line - 60) pc_o += snprintf(pc_line + pc_o, sizeof pc_line - (size_t)pc_o, "%s%s %d", pc_o ? ", " : "", what, ms);
+    pc_t = t;
+}
+static void piece_begin(const char* job) { pc_job = job; pc_t0 = pc_t = SDL_GetPerformanceCounter(); pc_o = 0; pc_line[0] = 0; }
+static void piece_end(const char* last)
+{
+    if (!pc_job) return;
+    piece(last);
+    const int ms = (int)((pc_t - pc_t0) * 1000 / SDL_GetPerformanceFrequency());
+    if (ms >= 10 && pc_told++ < 64) colo_log("launcher: page %s entered in %d ms (%s)\n", pc_job, ms, pc_line);
+    pc_job = NULL;
+}
 
 #include "jukeboxpage.h"   /* the Jukebox page: queue, drawing, touch */
 #include "titlemusic.h"    /* the start screen's music (model/titlejuke.c) */
@@ -3210,7 +3512,7 @@ static void dx_load(void)
     dx_why[0] = 0;
     if (disc_problem || !disc[0]) { snprintf(dx_why, sizeof dx_why, "%s", disc_problem ? disc_problem : TR("There's no game disc.")); return; }
     const u64 t0 = armGetSystemTick();
-    dx_disc = dexdisc_open(disc, dx_why, sizeof dx_why);
+    if (!bl_take_disc(disc, &dx_disc)) dx_disc = dexdisc_open(disc, dx_why, sizeof dx_why);   /* (bgload.h: read on its thread at the start, else here) */
     char* all = dx_disc ? dexdisc_text(dx_disc) : NULL;
     if (!all) { colo_log("launcher: the Pokédex: the disc can't be read: %s\n", dx_why); return; }
     int cap = 0, ecap = 0;
@@ -3267,13 +3569,24 @@ static const DexMon* dx_mon(int national)
     return NULL;
 }
 /* The list sprite, decoded and uploaded on first use (at most 512x512) and kept in dx_tex. */
+/* why: the Pokédex's first frame made every shown row's sprite (a read of the disc and a texture each), 29-34 ms of one
+ * frame on the console (HW log 2026-12-23, "dex: rows"), and the Story editor's rows the same. A frame makes sprites for
+ * 4 ms at most (dx_frame: draw()'s count); a row without its sprite yet shows as before one is made, and gets it a frame
+ * or two later. */
+static unsigned dx_frame;
 static SDL_Texture* dx_sprite(int national)
 {
     if (national <= 0 || national >= 512) return NULL;
     if (dx_tex[national] || !dx_disc) return dx_tex[national];
+    static unsigned frame = ~0u;
+    static u64 used;   /* (ticks spent on sprites in this frame) */
+    if (frame != dx_frame) { frame = dx_frame; used = 0; }
+    if (armTicksToNs(used) > 4000000ull) return NULL;
+    const u64 t0 = armGetSystemTick();
     int w, h; unsigned char* px_;
     if (dexdisc_sprite(dx_disc, national, &w, &h, &px_) && w <= 512 && h <= 512) dx_tex[national] = image(px_, w, h);
     free(px_);
+    used += armGetSystemTick() - t0;
     return dx_tex[national];
 }
 /* A type's pill colour (the PC launcher's palette). */
@@ -3625,9 +3938,11 @@ static void draw(void)
     skin_dialog = 0;
     C = &ld->pal->dark;   /* (one look: the light mode is gone with the Dark mode row) */
     nitems = 0;
+    dx_frame++;   /* (dx_sprite's budget a frame) */
     color(ld->pal->backdrop, 255);
     SDL_RenderClear(ren);
     se_preload();   /* (storypage.h: the Story editor's data read beside the pages) */
+    frame_step("clear and story");   /* (the slow-frame line: the frame's start apart from the page's drawing) */
     if (nui_here()) {   /* the new home screen and Settings (ui/home.h) */
         nui_draw();   /* (its own question and toast) */
     } else {
@@ -3641,8 +3956,11 @@ static void draw(void)
         const float b = gsw_black(&gsw, gsw_clock());
         if (b > 0) fill(0, 0, 1280, 720, 0x000000, (int)(255 * b + 0.5f));
     }
+    pf_draw();   /* (Play's fade to black: playfade.h) */
     if (shot_due) { shot_write(shot_tag); shot_due = 0; }   /* (before the present: lgfx on deko3d shows the image, and the next one is another) */
+    frame_step("page");
     SDL_RenderPresent(ren);
+    frame_done();
 }
 
 /* ---------------------------------------------------------------- doing things */
@@ -3687,6 +4005,8 @@ static void select_game(const char* id)
         const int menu_place = focus[P_PLAY];   /* (the main menu stays where it was: both games have the same places) */
         for (int k = 0; k < NPAGES; k++) focus[k] = 0;
         focus[P_PLAY] = menu_place;
+        for (int k = 0; k < NPAGES; k++) if (k != P_PLAY) page_left[k].kind = 0;   /* (the other game's lists: state.h page_left) */
+        page_back = -1;
         nui_keep_place(menu_place);
         FILE* f = fopen(ORRE_DIR "/orre.txt", "w");
         if (f) { fprintf(f, "game=%s\n", gm->id); fclose(f); }
@@ -3705,9 +4025,16 @@ static void select_game(const char* id) { (void)id; }
 /* Changes page: runs the old page's leave and the new one's enter, focus back on its first item. */
 static void go(int p)
 {
+    piece_begin(page_name(p));
     if (page != p && PAGES[page].leave) PAGES[page].leave();
-    page = p; focus[p] = 0; focused_kind = -1;
+    piece("the page left");
+    if (page != p && page_drawn)   /* (state.h: the item at the page's focus, from its last frame's items: a tap this turn moved it already) */
+        for (int j = 0, at = 0; j < nitems; j++) if (focusable(&items[j]) && at++ == focus[page]) { page_left[page].kind = items[j].kind; page_left[page].arg = items[j].arg; page_left[page].place = focus[page]; break; }
+    page_back = page != p && page_left[p].kind > 0 ? p : -1;
+    page = p; focus[p] = page_back == p ? page_left[p].place : 0; focused_kind = -1;
+    page_drawn = 0;
     if (PAGES[p].enter) PAGES[p].enter();
+    piece_end("the rest");
 }
 
 #include "langdl.h"   /* Play's download of a missing language pack */
@@ -3731,7 +4058,7 @@ static void play(void)
     }
 #endif
     if (!language_ensure()) return;   /* (last: nothing is downloaded for a start that would be refused) */
-    result = 1;
+    pf_begin();   /* (playfade.h: the fade, then result = 1; COLO_PLAY_FADE=0: result = 1 at once) */
 }
 
 static int this_xd(void) { return !strcmp(ld->games[this_game()].id, "xd"); }
@@ -4008,6 +4335,27 @@ static void hero_color_edit(void)
 #include "importds.h"   /* (the DS and 3DS saves' import) */
 #include "pokepage.h"   /* the Pokémon page: the save's party and boxes */
 
+/* bgload.h's thread started, with both games' discs, saves and backups folders (the shown game first) */
+static void bl_start(void)
+{
+    if (bl.on) return;
+    bl.ng = 0;
+    for (int k = 0; k < 2; k++) {
+        LGameCtx* g = k == 0 ? gm : NULL;
+        if (k == 1) for (int i = 0; i < ngctx; i++) if (&gctx[i] != gm) g = &gctx[i];
+        if (!g) continue;
+        BlGame* b = &bl.g[bl.ng++];
+        memset(b, 0, sizeof *b);
+        b->save_state = -100;
+        if (g == gm) snprintf(b->iso, sizeof b->iso, "%s", disc[0] && !disc_problem ? disc : "");
+        else if (!disc_in(g->dir, b->iso, sizeof b->iso)) b->iso[0] = 0;
+        save_dat_path_of(g, b->save, sizeof b->save);
+        b->xd = pk_xd_of(g);
+        snprintf(b->backups, sizeof b->backups, "%s/backups", g->dir);
+    }
+    bl_launch();
+}
+
 /* ---------------------------------------------------------------- the pages
  * One row each in PAGES: what launcher.c asks of a page (draw, go, the A button, a question, the focus, the hint line) is
  * answered here, not by a chain of "if (page == ...)" in each place. A page that needs a little glue of its own (what it
@@ -4042,7 +4390,20 @@ static const char* hints_settings(void)
 
 /* arriving on a page (go(): also when it is the open one) and leaving it for another */
 static void enter_settings(void) { in_nav = 1; man_enter(); files_scan(gm, choice); }   /* (files copied to the SD card since show up) */
-static void enter_saves(void) { list_backups(); slots_list(); if (saves_view == 2) gci_scan(); }
+/* why: each visit listed the backups' folder and the saves again, 41-44 ms of one frame on the console (HW log
+ * 2026-12-22) though nothing had changed: while the launcher runs only the launcher writes them, and each of its own
+ * writes lists them again where it writes (backup, restore, delete, import, a slot chosen). So a visit lists them only
+ * when the shown game's lists aren't made yet (start, game switch), or a Pokémon page write changed a save (its
+ * party's line). */
+static void enter_saves(void)
+{
+    if (strcmp(bk_listed, BACKUPS) || bk_listed_w != bk_writes) list_backups();   /* (a backup made since: pokepage.h's before an edit) */
+    piece("backups");
+    if (strcmp(sl_listed, DIR_) || sl_opens != pk_opens) slots_list();
+    piece("saves");
+    if (saves_view == 2) gci_scan();
+    piece("GameCube saves");
+}
 static void leave_pokemon(void) { tp_modal = 0; pk_leave(); }
 
 /* A or a touch on a kind of item activate() doesn't know (the page's own: its header's functions) */
@@ -4290,6 +4651,17 @@ static void resolve_focus(void)
 {
     if (!asking && (page == P_CUSTOMIZE || page == P_JUKEBOX || page == P_POKEMON)) focus_keep();
     int k = 0, n = 0;
+    page_drawn = 1;
+    if (page_back == page) {   /* the item the page had the focus on when it was left (go, state.h) */
+        page_back = -1;
+        int found = 0;
+        for (int j = 0, at = 0; j < nitems && !found; j++) {
+            if (!focusable(&items[j])) continue;
+            if (items[j].kind == page_left[page].kind && items[j].arg == page_left[page].arg) { focus[page] = at; found = 1; }
+            at++;
+        }
+        if (!found) focus[page] = 0;   /* (gone: the first, as before) */
+    }
     for (int j = 0; j < nitems; j++) if (focusable(&items[j])) n++;
     if (focus[page] >= n) focus[page] = n ? n - 1 : 0;
     if (focus[page] < 0) focus[page] = 0;
@@ -4456,6 +4828,24 @@ static void output_env(void)
 }
 /* Opens the window at the mode's size (1920x1080 docked, 1280x720 handheld), draws at a fixed 1280x720 logical size, bakes
  * the fonts and loads both games' art. 0: no screen (the caller starts the game with the saved choices). */
+/* why (test aid, for A/B runs on the console without a new NRO): KEY=VALUE lines of ORRE_DIR/launcher-env.txt go into the
+ * launcher's environment before its renderer starts, over the defaults above it (gldk's SMS_GX_DK_* switches, dexmodel's
+ * COLO_DX_ALPHA0, mapbg's COLO_TITLE_SUPER). No file: nothing changes. Each line taken is logged. */
+static void launcher_env_file(void)
+{
+    FILE* f = fopen(ORRE_DIR "/launcher-env.txt", "r");
+    if (!f) return;
+    char l[256];
+    while (fgets(l, sizeof l, f)) {
+        l[strcspn(l, "\r\n")] = 0;
+        char* eq = strchr(l, '=');
+        if (l[0] == '#' || !eq || eq == l) continue;
+        *eq = 0;
+        setenv(l, eq + 1, 1);
+        colo_log("launcher: launcher-env.txt: %s=%s\n", l, eq + 1);
+    }
+    fclose(f);
+}
 static int video_up(void)
 {
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
@@ -4467,7 +4857,21 @@ static int video_up(void)
      * lgfx on gldk, takes the window itself, with its own shader cache: ORRE_DIR/cache, beside the games' folders, the
      * games' dk-shaders.bin untouched) */
     win = SDL_CreateWindow(ld->str->brand, 0, 0, docked ? 1920 : 1280, docked ? 1080 : 720, 0);
+    launcher_env_file();   /* (first: the defaults below keep a value it set) */
 #ifdef LGFX_REMAP_H
+    /* why: gldk now comes from the game's patched tree (orre/build.sh), whose patch 178 keeps 8 command lists in rotation by
+     * default: 16 MiB of upload memory each plus 8 MiB of command memory once used, 120 MiB more than 3. The launcher draws
+     * a few hundred draws a frame (mapbg: 180-370, plus the 2D side): two lists a frame at kSubmitDraws 256, which 3 lists
+     * cover (the park that needs more comes at 3+ lists a frame, game battles with 500-870 draws). 3 is the count the launcher
+     * had before, so its memory stays as it was. A value already in the environment is kept. */
+    setenv("SMS_GX_DK_SEGMENTS", "3", 0);
+    /* why: measurement only (patch 184, four GPU timestamps a frame, a "gldk: present times" line every 600 frames): how long
+     * the GPU waits for the display's image and how long the present takes, beside mapbg's "a frame" lines. Draws nothing. */
+    setenv("SMS_GX_DK_PRESENT_TIMES", "1", 0);
+    /* why: gldk's render target compression (99zp) for the title's 1920x1080 target, its depth and the window: console A/B
+     * 2026-12-22 (title idle 40 s, same place): GPU 5.67 -> 4.82 ms a frame (clear 1.04 -> 0.22), present pass 1.76 -> 1.58,
+     * the same picture, no late frames past the first second either way. SMS_GX_DK_COMPRESS=0 in launcher-env.txt: off. */
+    setenv("SMS_GX_DK_COMPRESS", "1", 0);
     lgfx_SetDeviceOptions(LAUNCHER_DK_CACHE, LAUNCHER_DK_HEAP_MIB);
 #endif
     if (win) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -4501,6 +4905,7 @@ static int video_up(void)
  * there (the Manage page's scan of cache/mesa takes minutes) is gone with its stack and code under it. */
 static void launcher_stop_workers(void)
 {
+    bl_stop();     /* (bgload.h: the pages' data reader) */
     mn_stop();     /* (managepage.h: the disk scan / delete) */
     jb_close(0);   /* (the jukebox: its worker, the audio device; the game wants the audio) */
     title_stop();  /* (titlestage.h: the start screen's model reader) */
@@ -4508,16 +4913,22 @@ static void launcher_stop_workers(void)
     dp_stop();     /* (dexpage.h: the later generations' reader) */
     dex_cry_stop();
     hero_preview_stop();   /* (heroload.h) */
+    pf_stop();   /* (playfade.h: Play's backup and hero paint) */
     colo_log("launcher: workers stopped\n");
 }
 
 static void video_down(void)
 {
+    pf_part(NULL);   /* (playfade.h: after a Play, the parts' times) */
     for (int i = 0; i < NFONTS; i++) { if (fonts[i].tex) SDL_DestroyTexture(fonts[i].tex); fonts[i].tex = NULL; free(fonts[i].extra); fonts[i].extra = NULL; }
     ui_sound_free();
+    pf_part("fonts, menu sounds");
     title_free();   /* (the start screen: its reader joined, its models and textures) */
+    pf_part("title");
     mapbg_free();   /* (the menus' 3D place: the same) */
+    pf_part("place");
     title_music_free();   /* (before SDL_Quit; decoded again after a screen change) */
+    pf_part("title music");
     art_free();   /* (bg_tex is one of art's) */
     if (mark_tex) SDL_DestroyTexture(mark_tex);
     bg_tex = mark_tex = NULL;
@@ -4529,13 +4940,17 @@ static void video_down(void)
     tf_free();   /* (the Story editor's portraits) */
     for (int i = 0; i < 2; i++) { if (jb_tiles[i].tex) SDL_DestroyTexture(jb_tiles[i].tex); jb_tiles[i].tex = NULL; jb_tiles[i].tried = 0; }
     for (int i = 0; i < 3; i++) { if (hc_bar[i]) SDL_DestroyTexture(hc_bar[i]); hc_bar[i] = NULL; }
+    pf_part("art, Pokedex, hero, portraits");
     /* (every texture above is gone before the renderer: with lgfx a texture kept past it is freed memory, not an SDL
      * texture SDL would refuse; the models' GL programs and framebuffer next, then the renderer, which stops gldk) */
     dexmodel_shutdown();
+    pf_part("models' programs");
     if (ren) SDL_DestroyRenderer(ren);
+    pf_part("renderer");
     if (win) SDL_DestroyWindow(win);
     ren = NULL; win = NULL;
     SDL_Quit();
+    pf_part("window, SDL");
 }
 
 /* the screen as launcher-shot<tag>.ppm in the game's folder (the test aids below) */
@@ -4652,12 +5067,14 @@ int colo_switch_launcher(void)
         int touching = 0; float tx0 = 0, ty0 = 0, tx = 0, ty = 0, sx0 = 0, sy0 = 0;   /* (sx0, sy0: where it went down, kept for the swipe) */
         Swipe swipe = {0};
         for (int p = 0; p < NPAGES && open_page[0]; p++) if (!strcasecmp(open_page, page_name(p))) { colo_log("launcher: COLO_LAUNCHER_PAGE: %s\n", open_page); go(p); }
+        bl_start();   /* (bgload.h: the pages' data on its own thread) */
         draw(); resolve_focus();
         while (result < 0) {
             if (disc_notice_due) {   /* (a disc that isn't the original: told once for each disc file, as the PC's message) */
                 say("Your disc isn't the original (it looks modified). Later generations' features may crash with it.");
                 disc_notice_told();
             }
+            frame_step("focus");   /* (resolve_focus after the last frame's present) */
             if (!appletMainLoop()) { result = 0; break; }
             /* docked or handheld: the screen made again at the mode's resolution */
             output_env();
@@ -4670,6 +5087,7 @@ int colo_switch_launcher(void)
              * order (a question first, then page changes, then page-specific buttons, then A on the focused item, then a direction
              * step), then touch (touch.h: a tap or a swipe, which the menus' sound then has as a button's), the sound, the right
              * stick, then draw. */
+            frame_step("applet");
             padUpdate(&pad);
             u64 down = padGetButtonsDown(&pad), held = padGetButtons(&pad), now = armGetSystemTick();
             int d = read_dir(&pad), step = D_NONE;
@@ -4695,7 +5113,7 @@ int colo_switch_launcher(void)
             last_z = z;
 
             if (sdir) step = sdir;
-            if (gsw_busy(&gsw)) { down = 0; step = D_NONE; }   /* (the game switch: a moment without buttons) */
+            if (gsw_busy(&gsw) || pf_busy()) { down = 0; step = D_NONE; }   /* (the game switch, Play's fade: a moment without buttons) */
 
             /* Minus has another job on these pages: there a short press does it, a held one switches the music */
             static u64 minus_since;
@@ -4757,6 +5175,7 @@ int colo_switch_launcher(void)
                 else if (focused_kind >= 0) activate(focused_kind, focused_arg, 1);
             } else if (step) direction(step);
 
+            frame_step("buttons");   /* (one button's action: a page's enter, an activate) */
             /* Touch: a drag scrolls a list, turns a model or swipes the main menu (direction(), as the d-pad: its steps and
              * their sound), a short press-and-release is a tap (touch.h); tx0 is set to -1000 once a drag has taken over so
              * the release isn't a tap. Before the sound below, which a tap's and a swipe's step have as the buttons' do. */
@@ -4779,9 +5198,10 @@ int colo_switch_launcher(void)
             } else if (touching) {
                 touching = 0;
                 dex_pinch(0, 0, 0, 0, 0);
-                if (touch_tap(tx0, ty0, tx, ty) && !gsw_busy(&gsw)) tapped = tap(tx, ty);
+                if (touch_tap(tx0, ty0, tx, ty) && !gsw_busy(&gsw) && !pf_busy()) tapped = tap(tx, ty);
             }
 
+            frame_step("touch");
             if (result < 0) {
                 const int moved = page != at_page || focus[page] != at_focus || subtab != at_subtab || nui.menu != at_menu;
                 const int se = tapped >= 0 ? tapped
@@ -4800,7 +5220,9 @@ int colo_switch_launcher(void)
                 const float rx = rs.x / (float)JOYSTICK_MAX, ry = rs.y / (float)JOYSTICK_MAX;
                 stage_stick(page == P_POKEDEX ? &dx_stage : &hero_stage, rx, ry, !!(down & HidNpadButton_StickR));
             }
+            frame_step("sound");
             jb_tick();   /* (the next song, on any page) */
+            frame_step("jukebox");
             const int shot_now = shot && result < 0 && ++shot > shot_after;
             if (shot_now) { shot_tag[0] = 0; shot_due = 1; }   /* (written by draw(), before the frame is shown) */
 #ifdef ORRE_LAUNCHER
@@ -4817,24 +5239,36 @@ int colo_switch_launcher(void)
             }
 #endif
             cpu_boost_tick(gsw_clock(), mapbg_revealed() && (gsw_other_ready || ngctx < 2));
+            if (result < 0 && pf_tick()) result = 1;   /* (Play's fade is over: playfade.h) */
             if (result < 0) { title_music_frame(); draw(); resolve_focus(); }
             if (shot_now) result = 0;
         }
         cpu_boost_end();
+        pf_exit_lean();   /* (playfade.h: gldk's lean exit, this last teardown only) */
         video_down();
+        pf_step("the screen taken down");
+        pf_heap_check();   /* (playfade.h: the leaving's timeline, after a Play) */
     }
 
     se_flush();           /* (the Story editor's versions: story_for_play compiled the one played) */
     launcher_stop_workers();
+    pf_step("workers stopped");
     choices_save();
     shared_env_sync();   /* (both games' launcher.env: Frame Tap, output size, menu language) */
+    pf_step("settings saved");
     if (result == 1) {
         env_save();
-        if (auto_backups) {
-            int n = backup_saves("before-play");
+        pf_step("launcher.env written");
+        int n = 0;
+        if (pf_backups_taken(&n)) {   /* (made behind the fade) */
+            if (n < 0) colo_log("launcher: the save backup before playing failed\n");
+            else if (n) colo_log("launcher: %d memory card files backed up before playing\n", n);
+        } else if (auto_backups) {
+            n = backup_saves("before-play");
             if (n < 0) colo_log("launcher: the save backup before playing failed\n");
             else if (n) colo_log("launcher: %d memory card files backed up before playing\n", n);
         }
+        pf_step("saves backed up");
     }
 #ifdef ORRE_LAUNCHER
     if (result == 1) {   /* the game's NRO next, told not to show a launcher of its own */
@@ -4843,6 +5277,7 @@ int colo_switch_launcher(void)
         if (f) { fputs("1\n", f); fclose(f); }
         Result rc = next_load(g->nro);
         colo_log("launcher: starting %s (%s): %#x\n", g->name, g->nro, rc);
+        pf_step("the game's NRO set as the next");
     }
 #endif
     story_close();

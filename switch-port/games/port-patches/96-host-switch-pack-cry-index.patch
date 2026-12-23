@@ -1,5 +1,4 @@
 diff --git a/host/packcries.c b/host/packcries.c
-index b73b282..83c6172 100644
 --- a/host/packcries.c
 +++ b/host/packcries.c
 @@ -76,11 +76,30 @@ void colo_pack_cries_load(const u8* d, u32 n)
@@ -34,7 +33,6 @@ index b73b282..83c6172 100644
  u16 colo_pack_form_voice(u32 species, u32 form)
  {
 diff --git a/host/xd/cries.c b/host/xd/cries.c
-index d58c427..40d9ed4 100644
 --- a/host/xd/cries.c
 +++ b/host/xd/cries.c
 @@ -262,11 +262,29 @@ u32 colo_pack_cries_aram(void) { return 0; }

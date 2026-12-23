@@ -1,0 +1,31 @@
+# why: overdraw in battle frames is 5-8x and mostly opaque (console log 2026-12-20). A shader with a discard makes the
+# GPU test depth after shading. GX alpha tests that pass every alpha 0-255 with their references (GEQUAL 0, LEQUAL 255,
+# OR with ALWAYS, ...) are drawn as ALWAYS: proven by trying all 256 alphas, so the picture is the same bit for bit.
+# SMS_GX_ALPHA_TRIVIAL=1 turns it on (off by default: new keys compile at first use). Switch-only (__SWITCH__).
+--- a/ext/sms_gx/src/gx_shader.cpp	2026-12-20 03:43:57.617327328 +0100
++++ b/ext/sms_gx/src/gx_shader.cpp	2026-12-20 03:43:57.633651038 +0100
+@@ -77,6 +77,9 @@
+            alphaFunc != 0x7F;
+ }
+ 
++#ifdef __SWITCH__
++bool gxAlphaTestTrivial(uint32_t alphaCompare);  // (patch 126) gx_gputime.cpp: SMS_GX_ALPHA_TRIVIAL=1 and every alpha 0-255 passes
++#endif
+ static void buildKey(ShaderKey& k) {
+     memset(&k, 0, sizeof(k));
+     k.numTexGens = g.xfReg[XFR_NUMTEXGENS] & 15;
+@@ -109,6 +112,14 @@
+     k.iref = k.numInd ? g.bp[BP_RAS1_IREF] & 0xFFFFFF : 0;
+     k.alphaFunc = (g.bp[BP_ALPHACOMPARE] >> 16) & 0xFF;
+     k.earlyZ = earlyZWritesRejected() && shaderHasEarlyFragmentTests();
++#ifdef __SWITCH__
++    // (patch 126, SMS_GX_ALPHA_TRIVIAL=1) an alpha test that passes every alpha 0-255 with its references (GEQUAL 0, LEQUAL 255,
++    // ...) is no test: drawn without the discard, so the GPU can reject hidden pixels before shading them
++    if (gxAlphaTestTrivial(g.bp[BP_ALPHACOMPARE])) {
++        k.alphaFunc = 7 | 7 << 3;  // ALWAYS AND ALWAYS: genFS emits no discard
++        k.earlyZ = 0;              // (no fragment it could reject: the early test changes nothing)
++    }
++#endif
+     k.fogType = (g.bp[BP_FOG3] >> 21) & 7;
+ }
+ 

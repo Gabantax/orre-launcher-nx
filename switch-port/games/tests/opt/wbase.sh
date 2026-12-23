@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test of port patch 99zi: needs a built Colosseum tree (its IR). Compiles hsd/aobj and hsd/jobj without and with the
+# Gate test of port patch 121: needs a built Colosseum tree (its IR). Compiles hsd/aobj and hsd/jobj without and with the
 # aligned colo_wbase in the build container and runs both under qemu (tests/opt/wbase_test.c).
 set -e
 D=$(cd "$(dirname "$0")" && pwd); G=$(cd "$D/../.." && pwd)

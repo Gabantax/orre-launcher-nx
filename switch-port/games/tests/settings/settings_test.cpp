@@ -1,4 +1,4 @@
-// Gate test of the in-game settings menu's renderer rows (ext/sms_gx/src/gx_settings.cpp as port patch 99zzzzzr leaves
+// Gate test of the in-game settings menu's renderer rows (ext/sms_gx/src/gx_settings.cpp as port patch 165 leaves
 // it, built with __SWITCH__), against stubs of the renderer and with a real GX thread and a GL queue that counts its
 // producers:
 //  - while the GX thread runs, every GL command the rows queue comes from the GX thread (the GL queue's one producer;

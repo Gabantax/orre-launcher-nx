@@ -1,0 +1,45 @@
+# why: a Switch has no keyboard: the Settings rows' hints leave out the keys (Fullscreen's F11 or Alt+Enter, the performance overlay's backtick)
+diff --git a/ext/sms_gx/src/gx_settings.cpp b/ext/sms_gx/src/gx_settings.cpp
+--- a/ext/sms_gx/src/gx_settings.cpp
++++ b/ext/sms_gx/src/gx_settings.cpp
+@@ -411,8 +411,12 @@
+                     "How the picture fits the window. FSR 1 and NIS suit a low resolution."),
+         row<FSR_MODE>("fsrMode", PORT_SETTINGS_PAGE_GRAPHICS, 65, "Upscaling Quality",
+                       "Picks the drawing resolution for the picture's size. Performance is fastest."),
++#ifdef __SWITCH__   // (no keyboard on a Switch)
++        row<FULLSCREEN>("fullscreen", PORT_SETTINGS_PAGE_DISPLAY, 10, "Fullscreen", "Fills the whole screen."),
++#else
+         row<FULLSCREEN>("fullscreen", PORT_SETTINGS_PAGE_DISPLAY, 10, "Fullscreen",
+                         "Fills the whole screen. F11 or Alt and Enter do this too."),
++#endif
+         row<FULLSCREEN_TYPE>("fullscreenMode", PORT_SETTINGS_PAGE_DISPLAY, 20, "Fullscreen Type",
+                              "Borderless fills the desktop. Exclusive changes the display's resolution."),
+         row<FULLSCREEN_SIZE>("exclusiveResolution", PORT_SETTINGS_PAGE_DISPLAY, 30, "Fullscreen Resolution",
+@@ -431,8 +435,12 @@
+                            "Your display's gamma, for TV Gamma. sRGB suits most PC monitors."),
+         row<VSYNC>("vsync", PORT_SETTINGS_PAGE_DISPLAY, 90, "V-Sync",
+                    "Waits for the display. No tearing, but it can hold the frame rate down."),
++#ifdef __SWITCH__
++        row<OVERLAY>("overlay", PORT_SETTINGS_PAGE_DISPLAY, 100, "Performance Overlay", "Shows the frame rate and where the time goes."),
++#else
+         row<OVERLAY>("overlay", PORT_SETTINGS_PAGE_DISPLAY, 100, "Performance Overlay",
+                      "Shows the frame rate and where the time goes. The backtick key does this too."),
++#endif
+         row<MOUSE_LOOK>("mouseCamera", PORT_SETTINGS_PAGE_GAMEPLAY, 80, "Mouse Look",
+                         "Turns the camera with the mouse. F10 frees it, a click takes it back."),
+         row<RAW_MOUSE>("rawMouse", PORT_SETTINGS_PAGE_GAMEPLAY, 87, "Raw Mouse Input",
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -232,7 +232,11 @@ static const struct {
+     const char* hint;
+     int kind;
+ } defs[] = {
++#ifdef __SWITCH__   /* (no keyboard on a Switch) */
++    {COLO_SETTINGS_DISPLAY, "fullscreen", "Fullscreen", "Fills the whole screen.", COLO_ROW_SWITCH},
++#else
+     {COLO_SETTINGS_DISPLAY, "fullscreen", "Fullscreen", "Fills the whole screen. F11 or Alt+Enter does this too.", COLO_ROW_SWITCH},
++#endif
+     {COLO_SETTINGS_DISPLAY, "fullscreenMode", "Fullscreen type",
+      "Borderless covers the desktop. Exclusive switches the display to the fullscreen resolution.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "exclusiveResolution", "Fullscreen resolution",

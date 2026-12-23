@@ -25,20 +25,26 @@ for d in "$SRC"/*/; do INC="$INC -I${d%/}"; done
 # included is Colosseum's; storyedit.h SE_XD_GAME_EXTRAS; not found: off)
 XD_EXTRAS=$(sed -n 's/^#define LNC_GAME_STORYEXTRAS \([01]\)$/\1/p' "$H/games/work/xd/launcher/launcher_text.h" 2>/dev/null)
 INC="$INC -DSE_XD_GAME_EXTRAS=${XD_EXTRAS:-0}"
-CFLAGS="$ARCH -O2 -g -std=gnu11 -ffunction-sections -fdata-sections -D__SWITCH__ -I$DKP/libnx/include -I$PORTLIBS/include -I$PORTLIBS/include/SDL2 $INC"
-CXXFLAGS="$ARCH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ $INC"
-GLDK=$H/games/src/ext/sms_gx/src/gldk
+# (no path of the building machine in the NRO: __FILE__ in the single-file libraries' asserts carried it)
+NOPATH="-ffile-prefix-map=$H=. -ffile-prefix-map=$(realpath "$H")=."
+CFLAGS="$ARCH $NOPATH -O2 -g -std=gnu11 -ffunction-sections -fdata-sections -D__SWITCH__ -I$DKP/libnx/include -I$PORTLIBS/include -I$PORTLIBS/include/SDL2 $INC"
+CXXFLAGS="$ARCH $NOPATH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ $INC"
+# why: gldk from Colosseum's prepared tree, not games/src: the game's gldk patches (games/port-patches, e.g. patch 178's
+# command list ring, patch 184's SMS_GX_DK_PRESENT_TIMES) are applied there only, so the launcher drew with an older gldk.
+# The tree is needed anyway (uam_hidden.o below). The launcher asks for 3 lists (launcher.c video_up, SMS_GX_DK_SEGMENTS).
+GLDK=$TREE/ext/sms_gx/src/gldk
 REMAP=
 DKOBJS=
 if [ "${LAUNCHER_GL:-0}" = 1 ]; then
     echo "launcher/orre/build.sh: the OpenGL NRO (LAUNCHER_GL=1)"
 else
     UAMO=$H/games/work/colosseum/tree/build/gldk/uam_hidden.o
+    [ -f "$GLDK/gldk_device.cpp" ] || { echo "launcher/orre/build.sh: $GLDK is missing: build Colosseum first (setup.sh build), or LAUNCHER_GL=1" >&2; exit 1; }
     [ -f "$UAMO" ] || { echo "launcher/orre/build.sh: $UAMO is missing: build Colosseum first (setup.sh build), or LAUNCHER_GL=1" >&2; exit 1; }
     REMAP="-include $SRC/gfx/lgfx_remap.h"
     mkdir -p "$O/gldk"
     for f in gldk_device gldk_draw gldk_objects gldk_rewrite gldk_shader; do
-        "$DKP/devkitA64/bin/aarch64-none-elf-g++" $ARCH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ \
+        "$DKP/devkitA64/bin/aarch64-none-elf-g++" $ARCH $NOPATH -O2 -g -std=gnu++17 -ffunction-sections -fdata-sections -D__SWITCH__ \
             -I$DKP/libnx/include -I$PORTLIBS/include -I"$(dirname "$UAMO")/uam" -c "$GLDK/$f.cpp" -o "$O/gldk/$f.o"
         DKOBJS="$DKOBJS $O/gldk/$f.o"
     done

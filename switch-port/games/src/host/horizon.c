@@ -306,8 +306,8 @@ void colo_horizon_init(void)
      * that read them; Colosseum was played for hours on the console without): each cost an encoding draw and a
      * read that the driver does on the CPU with the GPU drained. settings.txt can turn it back on (=1). */
     setenv("SMS_GX_COPY_WRITEBACK", "0", 0);
-    /* TEV programs are cheaper on Maxwell (port patches 99zzzzzt, 99zzzzzv: the same bits; Colosseum's arena floor
-     * ~25 % less GPU time on HW). Both games; settings.txt can turn each off (=0). 99zzzzzw (SMS_GX_TEX_AFFINE): fseq with
+    /* TEV programs are cheaper on Maxwell (port patches 167, 169: the same bits; Colosseum's arena floor
+     * ~25 % less GPU time on HW). Both games; settings.txt can turn each off (=0). patch 170 (SMS_GX_TEX_AFFINE): fseq with
      * z=1 passes on both seeds, Citron battle A/B 271 frames bit-identical. */
     setenv("SMS_GX_TEV_CONVERT", "1", 0);
     setenv("SMS_GX_IND_FLOAT", "1", 0);
@@ -488,6 +488,7 @@ int colo_a_sscanf(const char* s, const char* fmt, ...) { APPLE_VA(ap, fmt); int 
 /* XD's file decompression in time slices (its decomp patch 95-switch-fsys-decompress-slices): the background task
  * stops at a block once COLO_FSYS_SLICE_MS (3; 0: no limit) went by in this call, and goes on in the next frame. The
  * port's disc reads finish at once, so a whole file was decompressed in one frame (60-100 ms frames in XD's field). */
+/* Colosseum's own way further down (colo_lzss_slice_*). */
 /* XD's MusyX without the DSP's cycle budget (its decomp patch 96-switch-dsp-no-cycle-budget): the port mixes on the
  * CPU. COLO_DSP_BUDGET=1 keeps the console's budget */
 int colo_dsp_budget(void)
@@ -506,6 +507,47 @@ int colo_fsys_slice_over(void)
     const int over = ns > 0 && (s64)armTicksToNs(armGetSystemTick() - fsys_t0) > ns;
     if (over) colo_fsys_cuts++;
     return over;
+}
+
+/* Colosseum's decode job (decomp patch 45-switch-lzss-job-slices): COLO_FSYS_SLICE_MS (3; 0: no limit) of decoding
+ * a retrace, over all the job's turns in it: the game runs the job several times a frame. colo_lzss_slice_wait: this
+ * retrace's slice is used up, the job leaves its turn at once; 50 ms after the cut it goes on whatever the retrace
+ * count says (a caller that waits for the job without a retrace in between must not wait forever). */
+extern u32 VIGetRetraceCount(void);
+static u64 lzss_t0, lzss_cut;
+static s64 lzss_spent, lzss_last;
+static u32 lzss_retrace;
+static s64 lzss_ns(void)
+{
+    static s64 ns = -1;
+    if (ns < 0) { const char* e = getenv("COLO_FSYS_SLICE_MS"); ns = (s64)((e ? atof(e) : 3.0) * 1e6); }
+    return ns;
+}
+void colo_lzss_slice_start(void)
+{
+    const u32 r = VIGetRetraceCount();
+    if (r != lzss_retrace) { lzss_retrace = r; lzss_spent = 0; } else lzss_spent += lzss_last;
+    lzss_last = 0;
+    lzss_t0 = armGetSystemTick();
+}
+int colo_lzss_slice_over(void)
+{
+    const s64 ns = lzss_ns();
+    if (ns <= 0) return 0;
+    const u64 now = armGetSystemTick();
+    lzss_last = (s64)armTicksToNs(now - lzss_t0);
+    if (lzss_spent + lzss_last <= ns) return 0;
+    colo_fsys_cuts++;
+    lzss_cut = now;
+    return 1;
+}
+int colo_lzss_slice_wait(void)
+{
+    const s64 ns = lzss_ns();
+    if (ns <= 0 || VIGetRetraceCount() != lzss_retrace || lzss_spent + lzss_last <= ns) return 0;
+    if ((s64)armTicksToNs(armGetSystemTick() - lzss_cut) < 50000000ll) return 1;
+    lzss_spent = 0; lzss_last = 0;
+    return 0;
 }
 
 /* XD's modelShadowRender (decomp-patches-xd 98): wait for last frame's shadow and its model before drawing the shadow
@@ -611,7 +653,7 @@ Result __wrap_threadClose(Thread* t)
 }
 
 /* The GPU driver's objects, noted as libnx's users (Mesa) make them: given back at Close Game without Mesa's own
- * teardown, which crashes (patch 99o). */
+ * teardown, which crashes (patch 113). */
 static u32 nv_fds[64];
 static int nv_nfds, nv_lost;
 static NvMap* nv_maps;
@@ -960,9 +1002,11 @@ static void ck_play_exit(void)
     if (play_raised && play_orig && clk_ok == 1) clkrstSetClockRate(&clk_gpu, play_orig);
     if (mem_raised && mem_orig && clk_mem_ok) clkrstSetClockRate(&clk_mem, mem_orig);
 }
+static int shbg_on;   /* (port_boost_bg, below) */
 static void ck_play_apply(void)
 {
     if (ck_play != CK_GPU || clk_ok != 1 || play_sets >= 100) return;
+    if (__atomic_load_n(&shbg_on, __ATOMIC_RELAXED)) return;   /* (the background shader load keeps the GPU at its stock clock) */
     /* (the docked clock only in the dock and on a power supply that carries it, as the system itself decides:
      * 460.8 MHz was too little for 1080p, Phenac 37 fps against 41 at 768; started from the album the console
      * keeps the handheld 307.2 MHz in the dock too) */
@@ -988,6 +1032,8 @@ static void ck_play_apply(void)
 }
 
 static int ck_load = -1, ck_compile, ck_bench, prep_on, compiling;
+static int ck_bg = CK_OFF;   /* port_boost_bg */
+static void bg_cpu(int on);
 static double recent[16];
 static u32 nrecent;
 static struct { double ms; u32 n; } bench[CK_N];
@@ -995,7 +1041,7 @@ static u32 bench_block, bench_done;
 static int bench_mode;   /* the one being measured (counted as it, even where it could not be set) */
 static const int bench_order[] = {CK_OFF, CK_BOOST, CK_CPU, CK_GPU, CK_CPUGPU};
 
-void port_boost(int on)
+static void port_boost_locked(int on)
 {
     if (ck_load < 0) {
         ck_load = ck_parse(getenv("COLO_CLOCK_LOAD"), CK_BOOST);
@@ -1026,9 +1072,51 @@ void port_boost(int on)
     }
     ck_set(CK_OFF);
     if (clk_open()) ck_play_apply();
+    if (shbg_on) bg_cpu(1);   /* (a background load still running keeps its CPU clock) */
 }
 
-void port_prep_program(double ms)
+/* While sms_gx loads the known shaders behind the running game (deko3d, port patch
+ * 194-sms-gx-switch-dk-shaders-background), not behind a screen: the CPU at 1785 MHz, the GPU at its stock clock.
+ * Not the boost mode: that takes the GPU to 76.8 MHz, under frames the game draws meanwhile. COLO_CLOCK_BG: off|cpu
+ * (default cpu; cpu needs the clock service, without it the clocks stay). Loading from the cache, ms a program:
+ * cpu 9.7 against boost 10.2 (Mesa, the numbers above). Game thread. */
+/* (the user, 2026-12-22: until the shaders are loaded the CPU up, the GPU at its stock clock, 307.2 MHz handheld: the
+ * load goes faster and the start screens need no more GPU; ck_play_apply leaves the GPU alone meanwhile and raises it to
+ * the playing clock at the end) */
+static void bg_cpu(int on)
+{
+    if (ck_bg != CK_CPU || clk_ok != 1) return;
+    if (on) {
+        clkrstSetClockRate(&clk_cpu, 1785000000);
+        clkrstSetClockRate(&clk_gpu, stock_gpu());
+        colo_log("horizon: CPU 1785 MHz, GPU %.1f MHz while the shaders load in the background\n", stock_gpu() / 1e6);
+    } else {
+        clkrstSetClockRate(&clk_cpu, stock_cpu());
+        colo_log("horizon: CPU %u MHz set\n", stock_cpu() / 1000000);
+        ck_play_apply();
+    }
+}
+
+static void port_boost_bg_locked(int on)
+{
+    if (ck_load < 0) port_boost_locked(0);   /* (reads the settings; changes nothing while no screen is up) */
+    if (on) {
+        if (shbg_on) return;
+        const char* e = getenv("COLO_CLOCK_BG");
+        ck_bg = e && !strcmp(e, "off") ? CK_OFF : CK_CPU;
+        if (ck_bg == CK_CPU && !clk_open()) ck_bg = CK_OFF;
+        __atomic_store_n(&shbg_on, 1, __ATOMIC_RELAXED);
+        if (!prep_on) bg_cpu(1);
+        return;
+    }
+    if (!shbg_on) return;
+    __atomic_store_n(&shbg_on, 0, __ATOMIC_RELAXED);
+    if (prep_on) return;   /* (a screen is up: its end sets the clocks) */
+    bg_cpu(0);
+    colo_log("horizon: clocks back after the background shader load\n");
+}
+
+static void port_prep_program_locked(double ms)
 {
     if (!prep_on) return;
     if (ck_bench && !bench_done) {
@@ -1058,7 +1146,14 @@ void port_prep_program(double ms)
     else if (compiling && n == 16 && avg < 8) { compiling = 0; colo_log("horizon: shaders come from the cache again (%.1f ms each)\n", avg); ck_set(ck_load); }
 }
 
-/* host/os.c's stuck check, each look (patch 99zzzzi-host-switch-stuck-check-paused): no count behind a loading screen (shaders:
+/* The clock state above (ck_now, prep_on, shbg_on) is set from the shader screen, the background shader load and
+ * preload.cpp's loading screen, which need not share a thread: one lock for all three. */
+static RMutex ck_lock;
+void port_boost(int on) { rmutexLock(&ck_lock); port_boost_locked(on); rmutexUnlock(&ck_lock); }
+void port_boost_bg(int on) { rmutexLock(&ck_lock); port_boost_bg_locked(on); rmutexUnlock(&ck_lock); }
+void port_prep_program(double ms) { rmutexLock(&ck_lock); port_prep_program_locked(ms); rmutexUnlock(&ck_lock); }
+
+/* host/os.c's stuck check, each look (patch 138-host-switch-stuck-check-paused): no count behind a loading screen (shaders:
  * os.c's wait_quiet, all of gx_shader.cpp's shaderSetup; prep_on: port_boost(1), preload.cpp's packs and cries too), out of
  * focus, or across a sleep (stuckpause.h) */
 #include "stuckpause.h"
@@ -1164,7 +1259,7 @@ int colo_horizon_vsync_tick(void)
     return 1;
 }
 
-/* A sped-up clock (battle speed, fast-forward: host/os.c, patch 99zzzzzzzd) follows the display: the next field, then
+/* A sped-up clock (battle speed, fast-forward: host/os.c, patch 179) follows the display: the next field, then
  * COLO_BOOST_TICK_MS (default 2) after it. 0 where there is no field (the screen is off, or no event): the timer then. */
 int colo_horizon_field_wait(void)
 {
@@ -1338,8 +1433,10 @@ void userAppExit(void)
     home_exit();
 }
 /* the process ends: to HOME */
+void colo_card_drain(void);   /* host/card.c (port patch 200): the card writes asked for are on the SD */
 static void home_exit(void)
 {
+    colo_card_drain();   /* (_exit skips atexit: a save asked for just before must still land) */
     ck_play_exit();   /* (the clocks back: _exit skips atexit) */
     bg_exit();   /* (the log's last lines: _exit skips atexit) */
     /* a title override (R held on a game): the process is an application, and a bare svcExitProcess there is shown as
@@ -1361,7 +1458,7 @@ static void home_exit(void)
  * the main thread returning, this NRO's data pages unlocked, the heap plain (no page lent to a service or the GPU,
  * none mapped elsewhere). The next NRO needs besides: no thread of ours still running, none waiting on a condition
  * variable in the heap (it would take the next one's wake-up: same heap, same addresses), our mappings gone, the GPU
- * driver's and the audio's and network's sessions closed. No atexit handler or destructor runs (they crash: 99o).
+ * driver's and the audio's and network's sessions closed. No atexit handler or destructor runs (they crash: patch 113).
  * Everything is checked before the launcher is loaded; anything left: to HOME as before. A watchdog ends the process
  * if a step hangs. Each step is written to <game folder>/close-game.log before it runs.
  * COLO_CLOSE_TO_LAUNCHER=0 in settings.txt turns it off. */
@@ -1510,6 +1607,7 @@ static void close_give_up(const char* why)
 static void* close_main(void* arg)
 {
     (void)arg;
+    colo_card_drain();   /* (before its thread ends: a save asked for just before must still land) */
     close_step("ending the threads");
     if (!end_threads()) close_give_up("threads left");
     bg_started = 0;   /* (the log thread has ended: nothing to join) */

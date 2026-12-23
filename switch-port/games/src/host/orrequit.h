@@ -2,7 +2,7 @@
  * at the top left, the four choices as the launcher's rows (a choice that can't be had dim, its reason at the right end),
  * what the chosen one does under them, and "Are you sure?" as the launcher asks a question (ui_dialog_draw: the page
  * darker, the question in the middle, Cancel and the choice side by side, the chosen one white with the gold line).
- * quitmenu.c includes this in place of its own draw (port patch 99zzzzn-switch-orre-look-quit) and its state is read
+ * quitmenu.c includes this in place of its own draw (port patch 143-switch-orre-look-quit) and its state is read
  * here: stage, sel, note, pending_opt, confirm_yes, OPT_LABELS, option_enabled, option_hint, confirm_body. */
 #include "orrepanel.h"
 

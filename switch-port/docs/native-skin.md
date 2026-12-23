@@ -48,7 +48,7 @@ The loop itself only sets cull mode, matrices, vertex format and calls the displ
   - **one weight** (Colosseum `weight >= 1.0F`, XD `weight >= 1.0f - FLT_EPSILON`): `HSD_JObjSetupMatrix(J)`;
     `M = right ? J.mtx · J.envelopemtx : J.mtx` (careful: without `right` **without** envelopemtx).
   - **several**: `M = 0`; per link `HSD_JObjSetupMatrix(J)`, `tmp = J.mtx · J.envelopemtx`,
-    `HSD_MtxScaledAdd(tmp, M, M, w)` = `M = tmp·w + M` (NEON in 99zg, `host/mtxneon.h:12`, fmul then fadd).
+    `HSD_MtxScaledAdd(tmp, M, M, w)` = `M = tmp·w + M` (NEON in patch 119, `host/mtxneon.h:12`, fmul then fadd).
   - `if (right) M = M · right`; `T = vmtx · M`; `GXLoadPosMtxImm(T, 3k)`.
   - if `SETUP_NORMAL` (XD additionally only without `0x4000000`): `N = InverseTranspose(T)`, `GXLoadNrmMtxImm(N, 3k)`
     only with LIGHTING; with `SETUP_NORMAL_PROJECTION` also `GXLoadTexMtxImm(N, HSD_Index2TexMtx(k))`.
@@ -76,14 +76,14 @@ all big-endian, pointers 32 bit (befix). Struct layout is the same (Colosseum `i
 ### 1.2 How GX calls reach sms_gx
 
 - The recompiled game calls `colo_GX*` (tools/link.py renames them). `host/gx_wrap.cpp:27-28` reads the matrix BE from
-  game memory (`ldf`, NEON 99zk) and calls sms_gx `GXLoadPosMtxImm` and so on.
+  game memory (`ldf`, NEON patch 123) and calls sms_gx `GXLoadPosMtxImm` and so on.
 - These names are redirected with `--wrap` (`gx_gxthread.cpp`, macros `GXT_ASYNC/GXT_SYNC` `:420-450`): if the
   GX thread is on (`forward()`, `gx_gxthread.h:41-46`), the call is copied as a command and queued (`gxt::post`).
   Pipe bytes (`GXPC_Write8/16/32`, `:470-500`) go in order into the same queue through `gxt::pipeBytes` (`:241`).
 - **XD records FIFOs** (`host/xd/gxfifo.c`, header comment lines 1-16): while the CPU FIFO is not the GP FIFO,
   `gxt::g_fifoRec` is set. API calls then run **on the game thread** and only encode bytes into the FIFO ring
   in game memory (`pipePut` with `s_redirect`, `gx_fifo.cpp:1898`, ring wrap there). Only `GXPC_FifoRun` copies the
-  stretch into the GX queue (99zy, `__wrap_GXPC_FifoRun`) and the GX thread plays it with `GXPC_FifoRunPlayback`.
+  stretch into the GX queue (patch 129, `__wrap_GXPC_FifoRun`) and the GX thread plays it with `GXPC_FifoRunPlayback`.
   `GXCallDisplayList` makes a copy of the list along the way (`GXPC_DlSnapRecord`, handle with nibble `0xE` in the
   address field of the `0x40` command; `GXPC_DlSnapRefresh` finds the handles with `dlFindCall`, `gx_dlfind.h`).
 - **Trap:** `alwaysQueued()` (`gx_gxthread.h:51-54`) always puts every `GXPC_*` name straight into the queue, even
@@ -109,7 +109,7 @@ state: `buildKey` (`gx_shader.cpp:86`), `struct ShaderKey` (`:41-49`, 468 bytes,
 `TexMtxBlock` 3 (`gx_shader.cpp:704-709`, `gx_render.cpp:3922-3935`). Vertex shader: `genVS` (`gx_shader.cpp:228`),
 `pm < 64` reads XF, `pm >= 64` reads `mx[(pm-64)*6 ..]` (3 pos rows, 3 normal rows).
 
-gldk (deko3d, patch 99b): uniform buffers only (`gldk_objects.cpp:143-165` rejects other targets), block max 64 KiB
+gldk (deko3d, patch 100): uniform buffers only (`gldk_objects.cpp:143-165` rejects other targets), block max 64 KiB
 (`gldk_draw.cpp:151`), 14 bindings (`gldk_impl.h:30`), 16 vertex attributes of which 15 are used
 (`gldk_impl.h:28`, `gx_shader.cpp:686-689`), no instancing, no SSBO. Consequence: **palette as a UBO in binding 4, no
 new vertex attribute.**
@@ -147,7 +147,7 @@ new vertex attribute.**
 
 Declared on the game side with game types (Colosseum `pobj.c`, XD `pobj.cpp`; the XD baselib `.cpp` files are compiled
 as C (`build.ninja` uflags `-x c -std=gnu99`), so `extern "C"` sits behind `#ifdef __cplusplus`; model:
-`colo_dobj_culled` in XD-999), on the host side **with `gptr`** (model: 99zg `__wrap_HSD_MtxScaledAdd(gptr, ...)`). The host reads through `G()`/`rd32`/`rdf32` or `colo_ldf4` and only
+`colo_dobj_culled` in XD-999), on the host side **with `gptr`** (model: patch 119 `__wrap_HSD_MtxScaledAdd(gptr, ...)`). The host reads through `G()`/`rd32`/`rdf32` or `colo_ldf4` and only
 during the call; only `dobj` is stored, as the key. `vmtx` and `right` often live on the game's stack
 (like `tmp` in `colo_GXLoadPosMtxImm`): read them only during the call, never keep them.
 
@@ -442,7 +442,7 @@ The boundary is `gx_skin.h`: package 1 knows HSD and game memory, package 2 know
 
 **Package 2: sms_gx**
 - `games/src/ext/sms_gx/src/gx_skin.h` (contract, day 1), `gx_skin.cpp` (emit, registry, BUILD/PALETTE/DRAW/FREE).
-- `games/port-patches/99zzzzzk-sms-gx-switch-native-skin.patch`: `ext/sms_gx/CMakeLists.txt`, `src/gx_fifo.cpp`
+- `games/port-patches/156-sms-gx-switch-native-skin.patch`: `ext/sms_gx/CMakeLists.txt`, `src/gx_fifo.cpp`
   (opcode, `need`, DL cache export, ring accessor), `src/gx_render.cpp` (skin palette in the flush, CPU readers),
   `src/gx_shader.cpp` (key bit, SkinBlock, VS), `src/gx_internal.h` (`VF_SKIN`, declarations),
   `src/gx_gxthread.cpp` (flag for display list recording). Check with `COLO_STRICT_PATCHES=1 ./setup.sh build`.
@@ -603,7 +603,7 @@ the check).
 **Second rework 2026-12-21 (profile mode 2, Phenac battle, old state: nativeskin 2.66 ms per frame, of which `same`
 1.35, mostly `slots_same` at ~22 µs per call, `colo_skin_dobj` 0.40, concat 0.30, palette 0.29, unfit 0.12,
 put_set 0.11). Target under 1 ms.**
-- Frame hook as port patch `games/port-patches/99zzzzzl-host-switch-native-skin-frame.patch` (sdk.c
+- Frame hook as port patch `games/port-patches/157-host-switch-native-skin-frame.patch` (sdk.c
   `colo_frame_wait_mode`, Switch only).
 - `same()` checks every PObj cheaply (pointers, list words, positions, first joint of the first slot) and only
   **one PObj completely per full check** (`slots_same`, cursor `rs`). Safe, because a PObj's envelope chains are only

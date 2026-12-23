@@ -1,0 +1,143 @@
+# why (Switch): XD's starter picker still showed grey faces for a moment (user on the console, 2026-12-22): only
+# Colosseum read its faces straight from poke_face.fsys (patch 189). XD now does too: the entry is the face's texture
+# id (menuFaceGetTexID, the id _menuFaceLoadCallBack reads with GSfsysReadIDEX: GSfsys finds the entry by that exact
+# id), read, unpacked (LZSS, or stored as the packs' faces are) and copied as the loader's callback copies the disc's
+# bytes, into the picker's heap slots (take_slot_xd, split out of copy_face_xd), then GStextureLoad'ed. Only faces kept
+# near the cursor are read (after load_faces' stamps), page shown first, up to 4 ms a frame; a face whose entry can't
+# be read goes to the game's loader, and COLO_STARTERS_DIRECT=0 is the loader alone, as in Colosseum. XD unpacks with
+# host/xd/pokespot.c's LZSS reader, now also colo_lzss_read (hdmodels.c's isn't in XD). The PC unchanged (__SWITCH__).
+diff --git a/host/starters.c b/host/starters.c
+--- a/host/starters.c
++++ b/host/starters.c
+@@ -597,10 +597,9 @@ static void alloc_faces_xd(void)
+     if (logging()) colo_log("starters: room for %u faces in the game's heap (largest free %u)\n", face_slots, GSmemGetLargestFree());
+ }
+ 
+-static gptr copy_face_xd(u16 key, u16 species)
++/* a slot for a species' copy: a free one, else one whose face is not kept (its face given up), or 0 */
++static gptr take_slot_xd(u16 species)
+ {
+-    gptr tex = face_texture(key);
+-    if (!tex) return 1;   /* none to draw */
+     if (!face_block) alloc_faces_xd();
+     if (!face_block) return 0;
+     u32 slot = face_slots;
+@@ -609,7 +608,15 @@ static gptr copy_face_xd(u16 key, u16 species)
+     if (slot == face_slots) return 0;   /* every one is near the cursor: later */
+     if (slot_species[slot]) faces[slot_species[slot]] = 0;
+     slot_species[slot] = species;
+-    gptr t = face_block + slot * FACE_BYTES;
++    return face_block + slot * FACE_BYTES;
++}
++
++static gptr copy_face_xd(u16 key, u16 species)
++{
++    gptr tex = face_texture(key);
++    if (!tex) return 1;   /* none to draw */
++    gptr t = take_slot_xd(species);
++    if (!t) return 0;
+     memcpy(G(t), G(tex), FACE_BYTES);
+     u32 levels = rd8(t + TEX_LEVELS);
+     for (u32 i = 0; i < levels && i < 8; i++) wr32(t + TEX_MIPS + i * 4, rd32(t + TEX_MIPS + i * 4) - tex);
+@@ -676,7 +683,7 @@ static gptr copy_face(u16 key)
+     } \
+     for (s32 d = ROWS + 1; d < rows; d++) { order[n++] = pick.top - d; order[n++] = pick.top + ROWS - 1 + d; }
+ 
+-#if defined(__SWITCH__) && !COLO_XD
++#if defined(__SWITCH__)
+ /* (Switch) Faces read straight from poke_face.fsys. The game's loader reads one face at a time, each in a frame or
+  * two through the disc's queue, so the picker's ~400 faces took many seconds and a page the cursor jumped to stayed
+  * grey for a while (player report). Here, from the question on, each frame reads and unpacks faces itself for up to
+@@ -739,10 +746,20 @@ static int direct_on(void)
+     return 1;
+ }
+ 
+-/* a face's copy made from its entry: the texture, or 0 (the loader's then) */
+-static gptr direct_face(u16 key)
++/* a face's copy made from its entry: the texture, or 0 (the loader's then; XD: 0 also when no slot is free yet) */
++#if COLO_XD
++/* (XD: the entry is the face's texture id, menuFaceGetTexID, as _menuFaceLoadCallBack reads it with GSfsysReadIDEX;
++ * the copy goes into a heap slot as copy_face_xd's, the disc's bytes as the loader's callback copies them) */
++static int direct_no_slot;
++static gptr direct_face(u16 key, u16 species)
+ {
++    FaceRec probe = { menuFaceGetTexID(key), 0, 0, 0, 0 };
++#else
++static gptr direct_face(u16 key, u16 species)
++{
++    (void)species;
+     FaceRec probe = { (u32)_menuFaceBiosGetPtr__FUs(key), 0, 0, 0, 0 };
++#endif
+     const FaceRec* f = probe.id ? bsearch(&probe, recs, nrecs, sizeof *recs, rec_cmp) : NULL;
+     if (!f) return 0;
+     u8* stored = malloc(f->stored);
+@@ -751,7 +768,12 @@ static gptr direct_face(u16 key)
+     u32 raw_n = f->stored;
+     if (f->flags & 0x80000000u) { raw = colo_lzss_read(stored, f->stored, &raw_n); free(stored); }
+     if (!raw || raw_n < TEX_TLUT + 4 || raw_n > FACE_BYTES) { free(raw); return 0; }
++#if COLO_XD
++    gptr t = take_slot_xd(species);
++    if (!t) direct_no_slot = 1;
++#else
+     gptr t = face_slot();
++#endif
+     if (t) {
+         memcpy(G(t), raw, raw_n);
+         memset(G(t + raw_n), 0, FACE_BYTES - raw_n);
+@@ -778,9 +800,19 @@ static void direct_faces(void)
+             if (faces[s] || direct_failed[s]) continue;
+             u16 key = face_key(s);
+             if (!key || !OWN_FACE(s)) { faces[s] = 1; continue; }
++#if COLO_XD
++            if (!menuFaceGetTexID(key)) { faces[s] = 1; continue; }
++            if (keep_stamp[s] != stamp) return;   /* past the faces kept (load_faces): no slot for it */
++#endif
+             if (made && direct_now() - t0 >= DIRECT_MS) return;
+-            gptr tex = direct_face(key);
++#if COLO_XD
++            direct_no_slot = 0;
++#endif
++            gptr tex = direct_face(key, s);
+             if (tex) faces[s] = tex;
++#if COLO_XD
++            else if (direct_no_slot) return;   /* (every slot near the cursor: a later frame) */
++#endif
+             else { direct_failed[s] = 1; if (logging()) colo_log("starters: species %u's face (key %u) goes to the game's loader\n", s, key); }
+             made++;
+         }
+@@ -813,9 +845,7 @@ static void load_faces(void)
+         }
+     }
+ #endif
+-#if !COLO_XD
+-    DIRECT_FACES();
+-#endif
++    DIRECT_FACES();   /* (XD: after the stamps, so it reads only faces kept) */
+     u32 wanted = 0;
+     for (u32 k = 0; k < IN_FLIGHT; k++) {
+         u16 s = in_flight[k];
+@@ -843,9 +873,7 @@ static void load_faces(void)
+             u16 s = pool[i], key = face_key(s);
+             if (faces[s]) continue;
+             if (!key || !OWN_FACE(s)) { faces[s] = 1; continue; }
+-#if !COLO_XD
+             if (!LOADER_TAKES(s)) continue;   /* (read straight from the archive) */
+-#endif
+ #if COLO_XD
+             if (!menuFaceGetTexID(key)) { faces[s] = 1; continue; }
+             if (keep_stamp[s] != stamp) { wanted = IN_FLIGHT; break; }   /* past the faces kept */
+diff --git a/host/xd/pokespot.c b/host/xd/pokespot.c
+--- a/host/xd/pokespot.c
++++ b/host/xd/pokespot.c
+@@ -430,6 +430,11 @@ static u8* lzss_read(const u8* p, u32 stored, u32* out_n)
+     *out_n = want;
+     return out;
+ }
++#ifdef __SWITCH__
++/* (Switch) the same for host/starters.c's faces read straight from poke_face.fsys (Colosseum's is host/hdmodels.c's,
++ * which XD doesn't build) */
++u8* colo_lzss_read(const u8* p, u32 stored, u32* out_n) { return lzss_read(p, stored, out_n); }
++#endif
+ 
+ /* An archive's entry by its resource id (or its only one), unpacked; the caller's to free, or NULL */
+ static u8* archive_entry(const u8* f, u32 n, u32 id, u32* out_n)

@@ -11,7 +11,7 @@ diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
  #include <stdlib.h>
  #include <string.h>
  #include <algorithm>
-@@ -820,6 +821,52 @@ static GLuint overrideTexture(const uint8_t* ptr, int map, uint32_t w, uint64_t
+@@ -810,6 +811,52 @@ static GLuint overrideTexture(const uint8_t* ptr, int map, uint32_t w, uint64_t
      return o.tex;
  }
  
@@ -64,7 +64,7 @@ diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
  unsigned bindTextureMap(int map, float* outW, float* outH) {
      drainDeletedCopies();
      uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)];
-@@ -952,8 +999,17 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+@@ -934,8 +981,17 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
          float mipDiff = 0.0f;
          std::vector<float> coverage;  // for the replacement's levels (hiresNoteOriginal)
  #ifdef __SWITCH__
@@ -83,7 +83,7 @@ diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
              bc1 = cmprOpaque(ptr, w, h, levels);
              if (bc1) s_bc1Count++;
              else s_bc1Kept++;
-@@ -965,6 +1021,7 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+@@ -947,6 +1003,7 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
              s_decodeBuf.resize(size_t(lw) * lh * 4);
              decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
  #ifdef __SWITCH__

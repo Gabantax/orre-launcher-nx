@@ -68,7 +68,15 @@ void waitFence(Segment& s, int bnCounter) {
     const uint64_t bn0 = colo_bn_tick();
     if (dkFenceWait(&s.fence, -1) != DkResult_Success) gpuDied("a fence wait");
     colo_bn_since(bnCounter, bn0);
-    g_stats.waitSeconds += nowSec() - t0;
+    const double waited = nowSec() - t0;
+    g_stats.waitSeconds += waited;
+    // why: the launcher's title had a 1 s frame that stood before its first draw (present times: 984 ms from a present
+    // to the next frame's first draw) with nothing to load: this names a long wait on the GPU when one is the cause
+    static int s_slowWaits;
+    if (waited > 0.05 && s_slowWaits < 32) {
+        s_slowWaits++;
+        logmsg("gldk: waited %.0f ms for the GPU (%s)", waited * 1000.0, bnCounter == BN_RING ? "a command list came round" : "a sync");
+    }
     D.completed = std::max(D.completed, s.serial);
     s.submitted = false;
 }
@@ -105,7 +113,14 @@ Mem newMem(uint64_t size, uint32_t flags) {
     DkMemBlockMaker mm;
     dkMemBlockMakerDefaults(&mm, D.dev, alignUp(uint32_t(size), DK_MEMBLOCK_ALIGNMENT));
     mm.flags = flags;
+    const double t0 = nowSec();
     m.b = dkMemBlockCreate(&mm);
+    // why: as at waitFence, a memory block taking long (the kernel maps it) would also stall a frame: logged by name
+    static int s_slowBlocks;
+    if (nowSec() - t0 > 0.05 && s_slowBlocks < 32) {
+        s_slowBlocks++;
+        logmsg("gldk: a memory block of %u KiB took %.0f ms", mm.size >> 10, (nowSec() - t0) * 1000.0);
+    }
     if (!m.b) {
         logmsg("gldk: no memory block of %u KiB", mm.size >> 10);
         return m;
@@ -165,12 +180,20 @@ DkGpuAddr stageTake(uint32_t n, uint32_t align, uint8_t*& cpu) { return D.seg[D.
 
 void deferDelete(std::function<void()> fn) { D.garbage.push_back({D.serialNext, std::move(fn)}); }
 
+// why: a frame of ~0.5 s behind the Orre Launcher's Pokédex (console 2026-12-23, "place: render 526") with no slow fence wait
+// logged: a large run of deferred frees (dkMemBlockDestroy) is named here when one is the cause. Log only.
 void collectGarbage() {
     if (D.garbage.empty()) return;
+    const double t0 = nowSec();
     std::vector<Garbage> keep, run;
     for (Garbage& g : D.garbage) (g.serial <= D.completed ? run : keep).push_back(std::move(g));
     D.garbage = std::move(keep);
     for (Garbage& g : run) g.fn();
+    static int s_slowRuns;
+    if (nowSec() - t0 > 0.02 && s_slowRuns < 32) {
+        s_slowRuns++;
+        logmsg("gldk: %u deferred frees took %.0f ms", unsigned(run.size()), (nowSec() - t0) * 1000.0);
+    }
 }
 
 uint64_t currentSerial() { return D.serialNext; }
@@ -235,8 +258,15 @@ void submit() {
     }
     dkCmdBufSignalFence(s.cmd, &s.fence, true);
     const DkCmdList l = dkCmdBufFinishList(s.cmd);
+    const double q0 = nowSec();
     dkQueueSubmitCommands(D.queue, l);
     dkQueueFlush(D.queue);
+    // why: as at collectGarbage: a submit that blocks (the queue's ring full while the GPU is behind) named. Log only.
+    static int s_slowSubmits;
+    if (nowSec() - q0 > 0.02 && s_slowSubmits < 32) {
+        s_slowSubmits++;
+        logmsg("gldk: a submit took %.0f ms", (nowSec() - q0) * 1000.0);
+    }
     s.serial = D.serialNext++;
     s.submitted = true;
     g_stats.submits++;
@@ -390,6 +420,8 @@ bool makeImage(Texture& t, DkImageFormat fmt, uint32_t w, uint32_t h, uint32_t l
     const uint32_t align = dkImageLayoutGetAlignment(&layout);
     uint32_t off;
     if (!heapAlloc(size, align, off)) {
+        static int s_fullWaits;  // why: this wait drains the GPU in the middle of a frame (see waitFence's slow-wait line)
+        if (s_fullWaits++ < 32) logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image: waiting for the GPU to free some", D.heapUsed >> 20, D.heapMiB, w, h);
         waitIdle();  // frees what the GPU was still using
         if (!heapAlloc(size, align, off)) {
             logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, D.heapMiB, w, h);
@@ -435,7 +467,7 @@ uint32_t imageDescriptor(Texture& t) {
     DkImageView v = t.view;
     v.mipLevelOffset = uint8_t(base);
     v.mipLevelCount = uint8_t(count);
-    for (int c = 0; c < 4; c++) v.swizzle[c] = t.swz[c];  // (99zv) only for sampling: render targets bind t.view
+    for (int c = 0; c < 4; c++) v.swizzle[c] = t.swz[c];  // (patch 127) only for sampling: render targets bind t.view
 
     dkImageDescriptorInitialize(&D.imgDesc[i], &v, false, false);
     D.descDirty = true;

@@ -81,6 +81,9 @@ static void cry_own_audio(void* user, Uint8* stream, int len)
     (void)user;
     memset(stream, 0, (size_t)len);
     cry_mix((int16_t*)stream, len / 4, CM_RATE);
+#ifdef PF_S
+    pf_audio((int16_t*)stream, len / 4, CM_RATE);   /* (launcher.c's playfade.h: Play's fade) */
+#endif
 }
 /* the own device closed: before the Jukebox or the title music opens one */
 static void cry_release(void)

@@ -1,4 +1,4 @@
-// COLO_NATIVE_FX (port patch 99zzzzzo, stage 3 of 99zzzz): the same particle draws, old way and new way, in software.
+// COLO_NATIVE_FX (port patch 162, stage 3 of patch 133): the same particle draws, old way and new way, in software.
 //   old: every draw blended into the frame at the internal resolution (scale 1.5: 1281x792), 8 bits a channel after each
 //   new: the draws into a layer of the EFB's own size (854x528), which starts at colour 0 / alpha 255 with the frame's
 //        depth point-sampled down; each draw C' = C*f + src*s, T' = T*f (subtracting draws: C' = C + src), 8 bits each;
@@ -208,7 +208,7 @@ int main() {
     const std::vector<Particle> ps = flames(32);
     // 2. the layer at the frame's own size: the algebra. One kind of draw: 8-bit rounding only. Additive draws that
     //    saturate the frame, then blended ones over them: the frame clamps between draws, the layer only at the end
-    //    (99zzzz's "saturation between draws of the two kinds"): reported, not exact.
+    //    (patch 133's "saturation between draws of the two kinds"): reported, not exact.
     {
         auto only = [&](Mode m) { std::vector<Particle> o; for (const Particle& p : ps) if (p.mode == m) o.push_back(p); return o; };
         const struct { const char* name; std::vector<Particle> d; int maxd; double mean; } cases[] = {

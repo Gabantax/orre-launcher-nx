@@ -521,7 +521,7 @@ void setSamplerParam(SamplerParams& p, GLenum pname, uint32_t iv, float fv, bool
 void texParam(GLenum target, GLenum pname, uint32_t iv, float fv, bool isFloat) {
     Texture* t = boundTex2D(target);
     if (!t) return;
-    if (pname >= GL_TEXTURE_SWIZZLE_R && pname <= GL_TEXTURE_SWIZZLE_A && !isFloat) {  // (99zv)
+    if (pname >= GL_TEXTURE_SWIZZLE_R && pname <= GL_TEXTURE_SWIZZLE_A && !isFloat) {  // (patch 127)
         DkImageSwizzle s = DkImageSwizzle_Red;
         switch (iv) {
             case GL_RED: s = DkImageSwizzle_Red; break;
@@ -990,7 +990,7 @@ DkImageFormat dkFormat(GLenum f, bool& compressed, bool& depth, uint32_t& bpp) {
     switch (f) {
         case GL_RGBA8: case GL_RGBA: return DkImageFormat_RGBA8_Unorm;
         case GL_RGBA32F: bpp = 16; return DkImageFormat_RGBA32_Float;
-        case GL_R8: bpp = 1; return DkImageFormat_R8_Unorm;  // (99zv) single-channel EFB copies (SMS_GX_COPY_R8)
+        case GL_R8: bpp = 1; return DkImageFormat_R8_Unorm;  // (patch 127) single-channel EFB copies (SMS_GX_COPY_R8)
         case GL_DEPTH_COMPONENT24: case GL_DEPTH_COMPONENT: case GL_DEPTH24_STENCIL8: case GL_DEPTH_COMPONENT32:
         case GL_DEPTH_COMPONENT16: case GL_DEPTH_COMPONENT32F:
             depth = true;

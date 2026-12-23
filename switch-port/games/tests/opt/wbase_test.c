@@ -1,4 +1,4 @@
-/* Port patch 99zi (colo_wbase declared 4 GiB-aligned) on real game code: HSD's JObjForeachAnim (with its D/M/T/P/RObj
+/* Port patch 121 (colo_wbase declared 4 GiB-aligned) on real game code: HSD's JObjForeachAnim (with its D/M/T/P/RObj
  * walkers) and HSD_JObjWalkTree0, built from the port's IR without and with the alignment (tests/opt/wbase.sh), walk the
  * same random trees in a window at a 4 GiB boundary. Each build prints a hash of the callbacks it made; they must match. */
 #include <stdint.h>

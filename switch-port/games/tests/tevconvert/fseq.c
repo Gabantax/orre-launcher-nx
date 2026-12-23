@@ -16,7 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// FSEQ_Z1=1: every coordinate's z is 1.0 (patch 99zzzzzw: with it, a program that divides by z and one that does not
+// FSEQ_Z1=1: every coordinate's z is 1.0 (patch 170: with it, a program that divides by z and one that does not
 // must agree; a point's varyings are not interpolated, so z is exactly 1.0 there)
 static const char* VS_Z1 =
     "#version 330 core\n"

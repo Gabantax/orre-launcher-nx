@@ -18,10 +18,10 @@ Console, Switch Lite handheld, GPU 460.8 MHz, deko3d backend, build b7e0040c.
 
 ## Patches
 
-- `99zzzzzq-sms-gx-switch-tev-ranges` (gx_shader.cpp genFS): value ranges per register and argument; `& 255` and
+- `164-sms-gx-switch-tev-ranges` (gx_shader.cpp genFS): value ranges per register and argument; `& 255` and
   clamps that cannot change a value are not written. Bit-identical. uam, XD 2218 programs:
   353408 -> 279803 instructions (-21 %; 1 stage -18 %, 3 stages -21 %, 4 stages -22 %). `SMS_GX_TEV_RANGES=0`: old.
-- `99zzzzzr-sms-gx-switch-copy-program-per-mode` (gx_render.cpp copyEfb): one copy program per mode (u_mode as a
+- `165-sms-gx-switch-copy-program-per-mode` (gx_render.cpp copyEfb): one copy program per mode (u_mode as a
   constant): 324 -> 35-43 instructions, no branches. All modes built in rendererInit. Bit-identical.
   `SMS_GX_COPY_PER_MODE=0`: old.
 - Both change shader sources of both games: the first start after the update recompiles everything (deko3d/uam on the

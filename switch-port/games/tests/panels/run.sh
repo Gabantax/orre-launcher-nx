@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gate test, on the PC: the in-game screens in the Orre Launcher's look (games/src/host/orrelook.h, orrepanel.[ch],
-# orresettings.h, orrequit.h, orresaves.h; port patches 99zzzzm/n/o/p). Three checks:
+# orresettings.h, orrequit.h, orresaves.h; port patches 142/n/o/p). Three checks:
 #  1. the look's numbers are still the launcher's (launcher/src/host/ui/skin.h, launcher.c font sizes)
 #  2. Settings, Quit and the save list, built as the Switch builds them (harness.c, stubs.c), for Colosseum and XD:
 #     where the look puts things, the sounds, the draw time; PANELS_OUT=<dir> writes each screen as a PNG
@@ -50,7 +50,7 @@ for f in host/settingsmenu.c host/quitmenu.c host/saveslots.c host/exppanel.c ho
          ext/sms_gx/src/gx_shader.cpp ext/sms_gx/src/gx_warp_menu.cpp ext/sms_gx/src/gx_ext_overlay.cpp host/settings.c \
          ext/sms_gx/src/gx_settings.cpp ext/sms_gx/src/gx_cheat_menu.cpp host/cheathooks.c host/xd/cheathooks.c; do
     mkdir -p "$T/pc/$(dirname "$f")"; cp "$TREE/$f" "$T/pc/$f"
-    for p in $(ls -r "$G"/port-patches/99zzzz[k-z]*.patch 2>/dev/null); do
+    for p in $(ls -r "$G"/port-patches/133[k-z]*.patch 2>/dev/null); do
         grep -q "^+++ b/$f" "$p" || continue
         python3 "$D/pick.py" "$p" "$f" > "$T/one.patch"
         patch -s -R "$T/pc/$f" < "$T/one.patch" || { echo "FAIL: $(basename "$p") does not undo on $f"; fail=1; }
@@ -70,7 +70,7 @@ for f in ext/sms_gx/src/gx_cheat_menu.cpp ext/sms_gx/src/gx_warp_menu.cpp; do
         || { echo "FAIL: the Switch's $f is not in the Orre look with its buttons and sounds"; fail=1; }
 done
 #    (earlier the same day:) the performance panel has no gold line; no keyboard keys named in what the Switch shows
-grep '^+' "$G"/port-patches/99zzzzq-sms-gx-switch-orre-perf-panel.patch | grep -q 'ORRE_GOLD' && { echo "FAIL: the performance panel has a gold line again"; fail=1; }
+grep '^+' "$G"/port-patches/146-sms-gx-switch-orre-perf-panel.patch | grep -q 'ORRE_GOLD' && { echo "FAIL: the performance panel has a gold line again"; fail=1; }
 for f in host/settings.c ext/sms_gx/src/gx_settings.cpp ext/sms_gx/src/gx_cheat_menu.cpp ext/sms_gx/src/gx_warp_menu.cpp; do
     grep -v '^[[:space:]]*#[[:space:]]*include' "$TREE/$f" | ${CXX:-c++} -E -P -nostdinc -x c++ -D__SWITCH__ - 2>/dev/null | grep -qE 'F11|F9|F8|Alt\+Enter|Alt and Enter|backtick|Esc\b|Enter\b' \
         && { echo "FAIL: the Switch's $f names a keyboard key"; fail=1; } || echo "switch: $f names no keyboard key"

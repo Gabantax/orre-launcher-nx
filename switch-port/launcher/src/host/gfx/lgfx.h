@@ -82,6 +82,9 @@ int lgfx_GL_UnbindTexture(LgfxTexture* t);
 void* lgfx_GL_GetProcAddress(const char* name);   /* the current renderer's GL (NULL before one exists) */
 SDL_bool lgfx_GL_ExtensionSupported(const char* name);
 unsigned lgfx_GL_TextureName(LgfxTexture* t);     /* its GL name, without binding it */
+/* 1 while a queued draw reads t: GL drawing into t must flush first (lgfx_RenderFlush); drawing into a texture nothing
+ * queued reads needs no flush (model/dexmodel.c render) */
+int lgfx_TextureQueued(const LgfxTexture* t);
 
 /* What the last frames cost (for a log line): flushes, draw calls, vertices, since the last call */
 typedef struct LgfxStats { unsigned flushes, draws, vertices, frames; } LgfxStats;

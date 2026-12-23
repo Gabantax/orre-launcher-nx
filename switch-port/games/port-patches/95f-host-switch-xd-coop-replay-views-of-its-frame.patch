@@ -117,7 +117,7 @@ diff --git a/host/xd/coop.c b/host/xd/coop.c
 diff --git a/host/xd/presence.c b/host/xd/presence.c
 --- a/host/xd/presence.c
 +++ b/host/xd/presence.c
-@@ -146,6 +146,7 @@
+@@ -146,6 +146,7 @@ void __wrap_GSgfxRender(void)
  {
  #ifdef __SWITCH__   /* (XD waits for its retraces elsewhere than VIWaitForRetrace: patch 37's hook there may not come) */
      { static int reg; if (!reg) { reg = 1; extern void colo_profile_game_thread(void); colo_profile_game_thread(); } }

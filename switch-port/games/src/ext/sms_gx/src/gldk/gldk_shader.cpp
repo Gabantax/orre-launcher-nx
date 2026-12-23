@@ -413,3 +413,10 @@ bool linkDone(Program& p) {
 }
 
 }  // namespace gldk
+
+// (port patch 194-sms-gx-switch-dk-shaders-background) how many compiled stages dk-shaders.bin holds, -1 when the
+// deko3d backend is not the one drawing: gx_shader.cpp loads the known programs behind the game only with a cache to
+// load them from. GL thread, like everything in gldk (gx_shader.cpp asks through glt::sync).
+extern "C" long sms_gx_dk_cached_stages() {
+    return gldk::active() ? long(gldk::g_cache.size()) : -1;
+}

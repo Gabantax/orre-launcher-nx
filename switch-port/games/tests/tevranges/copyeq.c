@@ -1,4 +1,4 @@
-// copyeq: patch 99zzzzzr's per-mode EFB copy programs against the shared one. COPY.frag is kCopyFs as the tree has it;
+// copyeq: patch 165's per-mode EFB copy programs against the shared one. COPY.frag is kCopyFs as the tree has it;
 // for every mode 0-63 the shared program (u_mode set as a uniform) and kCopyFs with "uniform int u_mode;" made
 // "const int u_mode = N;" (what copyProgFor does) copy the same random colour and depth textures, full-size
 // (texelFetch) and filtered, alpha forced and not, into an RGBA32F target; every output float must match.

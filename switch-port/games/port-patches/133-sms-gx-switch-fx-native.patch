@@ -1,0 +1,543 @@
+# why: the battles' full-screen effects cost the GPU the most of a battle frame at the internal resolution (console, XD,
+# 2026-12-20, scale 1.5: two 1281x720 frame copies 1.3 ms each and a 4-stage pass of 1.8 M fragments, 4.3 ms; Overheat's
+# blended flames ~0.8 screens of fragments a draw, 2.1 + 1.5 ms). SMS_GX_FX_NATIVE=1 makes the frame copies at the EFB's
+# own size; =2 also draws the passes that read them back into a layer of the EFB's own size, filtered back up before
+# anything else touches the EFB; =3 also draws large blended draws (summed projected triangle area >= SMS_GX_FX_AREA
+# screens, 0.25; 3D draws only) into a layer of their own with the frame's depth, composited exactly for the blend modes that don't read
+# the frame (frame*T + C, or frame - C), so only those effects get softer. Default 0: off, nothing changes. A "fx
+# native:" line every 600 frames says what it did. For testing on the console whether battles keep 60 fps. Switch-only.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -1747,12 +1747,301 @@
+         if (g_glc.tex[u] == tex) g_glc.tex[u] = ~0u;
+ }
+ 
++#ifdef __SWITCH__
++// (patch 133, SMS_GX_FX_NATIVE) Full-screen effects at the GameCube's own resolution while the rest stays at the internal
++// one. The battles' full-screen effects copy the whole frame into a texture and draw it back over the frame through
++// a few TEV stages (XD: a 640x480 copy, then a 4-stage pass of ~1.8 M fragments at 1.5x, 4.3 ms on the GPU, 2026-12-20).
++// 1: those copies (a colour copy of the whole frame's width and >= 85 % of its height) are made at the EFB's own size
++// (854x528 in widescreen) instead of the scaled one: what a 1x EFB holds, a quarter to half the pixels written and read.
++// 2: also the draws that read such a copy back (triangles, no depth test, no split view, no MSAA) are drawn into a
++// layer of the EFB's own size: the frame is filtered down into it at the first one, they draw there with their own
++// blending, and the part they drew is filtered back up before anything else touches the EFB (a draw that is not one of
++// them, any copy or read of the EFB, a clear). The frame under such a pass is then as soft as the effect.
++// 3: also blended effect draws that cover much of the screen (their triangles' summed area, projected, at least
++// SMS_GX_FX_AREA screens, 0.25 by default: XD's Overheat flames are 0.7-0.8 a draw) are drawn at the EFB's own size into
++// a layer of their own (3D draws only: through a perspective camera, so menus, text and the HUD stay sharp), which
++// holds only what they add to the frame: it starts empty (colour 0, alpha 1) with the
++// frame's depth (point-sampled down) for their depth test, and each draw blends into it with its own source factor
++// while the alpha keeps the share of the frame left through (C' = C*f + src*s, T' = T*f, f its destination factor). The
++// layer is put over the frame as frame*T + C (subtracting draws: frame - C), filtered up, before anything else touches
++// the EFB. Exact (but for 8-bit rounding and saturation between draws of the two kinds) for destination factors one,
++// zero, source alpha and its inverse, source factors that don't read the frame, and GX's subtraction; draws that read
++// the frame's colour or alpha, write depth or the EFB's alpha, are left at the internal resolution. The frame stays at
++// the internal resolution; only those effects are as soft as at 1x.
++// 0 (the default): none of it. Every 600 frames with one of them a "fx native:" line says what it did.
++static int fxNative() {
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_FX_NATIVE");
++        on = e && e[0] >= '0' && e[0] <= '3' ? e[0] - '0' : 0;
++        logmsg("full-screen effects: %s (SMS_GX_FX_NATIVE=%d)",
++               on == 0 ? "at the internal resolution" : on == 1 ? "their frame copies at the EFB's own size"
++               : on == 2 ? "their copies and passes at the EFB's own size"
++                         : "their copies, passes and large blended draws at the EFB's own size", on);
++    }
++    return on;
++}
++static std::unordered_set<GLuint> s_fxCopies;  // copy textures made at the EFB's own size by fxNative
++static GLuint s_fxFbo, s_fxTex;
++static int s_fxW, s_fxH;
++static bool s_fxActive, s_fxDraw;  // a layer is open; the current batch draws into it
++static int s_fxU[4];               // the layer's drawn part: its scissors' union, x0 y0 x1 y1 in EFB pixels
++static struct {
++    unsigned copies, passes, layers, refused;
++    const char* why;
++    unsigned draws3, layers3, depths3, refused3;  // stage 3: draws, layers, depth fills; large ones left as they were
++    const char* why3;
++} s_fxStats;
++
++// stage 3's layer: what its draws add (colour) and how much of the frame they leave (alpha), with the frame's depth
++enum { FX3_LIN = 1, FX3_SUB = 2 };
++static GLuint s_fx3Fbo, s_fx3Tex, s_fx3Depth, s_fx3DepthProg, s_fx3CompProg;
++static int s_fx3W, s_fx3H;
++static int s_fx3Open;       // 0, or the kind of the open layer
++static bool s_fx3Draw, s_fx3HasDepth;
++static GLenum s_fx3Rgb[2];  // the current draw's colour factors in the layer
++static const char* kFx3DepthFs = R"(#version 330 core
++uniform sampler2D u_depth;
++in vec2 v_uv;
++void main() { gl_FragDepth = texture(u_depth, v_uv).r; }
++)";
++static const char* kFx3CompFs = R"(#version 330 core
++uniform sampler2D u_tex;
++in vec2 v_uv;
++out vec4 o_color;
++void main() { o_color = texture(u_tex, v_uv); }
++)";
++static void fx3Plain() {  // the state a fill or the composite draws with
++    glDisable(GL_SCISSOR_TEST);
++    glDisable(GL_CULL_FACE);
++    glDisable(GL_COLOR_LOGIC_OP);
++    glDisable(GL_CLIP_DISTANCE0);
++    glDisable(GL_CLIP_DISTANCE0 + 1);
++    glBindSampler(0, 0);
++}
++static void fx3End() {
++    if (!s_fx3Open) return;
++    const int kind = s_fx3Open;
++    s_fx3Open = 0;
++    s_fx3Draw = false;
++    if (s_fxU[2] > s_fxU[0] && s_fxU[3] > s_fxU[1]) {
++        fx3Plain();
++        glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
++        glViewport(0, 0, scaled(s_efbW), scaled(EFB_H));
++        glEnable(GL_SCISSOR_TEST);
++        glScissor(scaled(s_fxU[0]), scaled(s_fxU[1]), scaled(s_fxU[2]) - scaled(s_fxU[0]), scaled(s_fxU[3]) - scaled(s_fxU[1]));
++        glDisable(GL_DEPTH_TEST);
++        glDepthMask(GL_FALSE);
++        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
++        glEnable(GL_BLEND);
++        if (kind == FX3_SUB) {  // frame - C
++            glBlendEquationSeparate(GL_FUNC_REVERSE_SUBTRACT, GL_FUNC_ADD);
++            glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ZERO, GL_ONE);
++        } else {  // frame * T + C
++            glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
++            glBlendFuncSeparate(GL_ONE, GL_SRC_ALPHA, GL_ZERO, GL_ONE);
++        }
++        glUseProgram(s_fx3CompProg);
++        glActiveTexture(GL_TEXTURE0);
++        glBindTexture(GL_TEXTURE_2D, s_fx3Tex);
++        glBindVertexArray(s_copyVao);
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++        glBindVertexArray(s_vao);
++        glDisable(GL_BLEND);
++        glDisable(GL_SCISSOR_TEST);
++        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
++    glcInvalidate();
++}
++// the frame's depth, point-sampled down into the layer's (once a layer, at its first draw with a depth test)
++static void fx3FillDepth() {
++    fx3Plain();
++    glBindFramebuffer(GL_FRAMEBUFFER, s_fx3Fbo);
++    glViewport(0, 0, s_efbW, EFB_H);
++    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
++    glDisable(GL_BLEND);
++    glEnable(GL_DEPTH_TEST);
++    glDepthFunc(GL_ALWAYS);
++    glDepthMask(GL_TRUE);
++    glUseProgram(s_fx3DepthProg);
++    glActiveTexture(GL_TEXTURE0);
++    glBindTexture(GL_TEXTURE_2D, s_efbDepth);
++    glBindVertexArray(s_copyVao);
++    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    glBindVertexArray(s_vao);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glcInvalidate();
++    s_fx3HasDepth = true;
++    s_fxStats.depths3++;
++}
++// its two programs, made at the first large draw; false (and stage 3 off) when the driver refuses one
++static bool fx3Ready() {
++    static int ok = -1;
++    if (ok >= 0) return ok;
++    auto make = [](const char* fs, const char* sampler) {
++        const GLuint p = compileProgram(kPostVs, fs);
++        GLint linked = 0;
++        glGetProgramiv(p, GL_LINK_STATUS, &linked);
++        glUseProgram(p);
++        glUniform1i(glGetUniformLocation(p, sampler), 0);
++        glUniform1i(glGetUniformLocation(p, "u_flip"), 0);
++        return linked ? p : 0u;
++    };
++    s_fx3CompProg = make(kFx3CompFs, "u_tex");
++    s_fx3DepthProg = make(kFx3DepthFs, "u_depth");
++    glcInvalidate();
++    ok = s_fx3CompProg && s_fx3DepthProg;
++    if (!ok) logmsg("fx native: the effects' layer programs failed: stage 3 off");
++    return ok;
++}
++static void fx3Begin(int kind, bool depth) {
++    if (s_fx3Open == kind) {
++        if (depth && !s_fx3HasDepth) fx3FillDepth();
++        return;
++    }
++    fx3End();
++    if (!s_fx3Fbo || s_fx3W != s_efbW || s_fx3H != EFB_H) {
++        if (!s_fx3Fbo) glGenFramebuffers(1, &s_fx3Fbo);
++        if (!s_fx3Tex) glGenTextures(1, &s_fx3Tex);
++        if (!s_fx3Depth) glGenTextures(1, &s_fx3Depth);
++        glBindTexture(GL_TEXTURE_2D, s_fx3Tex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s_efbW, EFB_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++        glBindTexture(GL_TEXTURE_2D, s_fx3Depth);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, s_efbW, EFB_H, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++        glBindFramebuffer(GL_FRAMEBUFFER, s_fx3Fbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fx3Tex, 0);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, s_fx3Depth, 0);
++        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) logmsg("fx native: the effects' layer is incomplete");
++        s_fx3W = s_efbW;
++        s_fx3H = EFB_H;
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, s_fx3Fbo);
++    glDisable(GL_SCISSOR_TEST);
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glClearColor(0, 0, 0, 1);  // nothing added, all of the frame left through
++    glDepthMask(GL_TRUE);
++    glClearDepth(1.0);
++    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++    glcInvalidate();
++    s_fxU[0] = s_fxU[1] = INT32_MAX;
++    s_fxU[2] = s_fxU[3] = INT32_MIN;
++    s_fx3Open = kind;
++    s_fx3HasDepth = false;
++    s_fxStats.layers3++;
++    if (depth) fx3FillDepth();
++}
++
++// Whether the batch reads one of fxNative's copies back as a picture (plain texture coordinates, like samplesEfbCopy)
++static bool samplesFxCopy() {
++    if (s_fxCopies.empty()) return false;
++    const uint32_t nst = ((g.bp[BP_GENMODE] >> 10) & 15) + 1;
++    for (uint32_t st = 0; st < nst; st++) {
++        const uint32_t ord = (g.bp[BP_TREF + (st >> 1)] >> ((st & 1) * 12)) & 0x3FF;
++        if (!((ord >> 6) & 1)) continue;
++        if (((g.xfReg[XFR_TEXGEN + ((ord >> 3) & 7)] >> 7) & 31) < 5) continue;
++        int cw, ch;
++        const uint8_t* ptr = g.texImage[ord & 7];
++        const GLuint t = ptr ? efbCopyLookup(ptr, &cw, &ch) : 0;
++        if (t && s_fxCopies.count(t)) return true;
++    }
++    return false;
++}
++static bool fxPass() {
++    if (fxNative() < 2 || !samplesFxCopy()) return false;
++    const char* why = s_msaa ? "MSAA" : s_split.on ? "split view" : s_bclass != PRIM_TRIS ? "lines or points"
++                    : (g.bp[BP_ZMODE] & 1) ? "depth test" : nullptr;
++    if (why) {
++        if (!s_fxStats.refused++) s_fxStats.why = why;
++        return false;
++    }
++    return true;
++}
++// the layer's drawn part filtered back up into the EFB
++static void fxEnd() {
++    fx3End();
++    if (!s_fxActive) return;
++    s_fxActive = false;
++    s_fxDraw = false;
++    if (s_fxU[2] > s_fxU[0] && s_fxU[3] > s_fxU[1]) {
++        glDisable(GL_SCISSOR_TEST);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, s_fxFbo);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_efbFbo);
++        glBlitFramebuffer(s_fxU[0], s_fxU[1], s_fxU[2], s_fxU[3], scaled(s_fxU[0]), scaled(s_fxU[1]), scaled(s_fxU[2]),
++                          scaled(s_fxU[3]), GL_COLOR_BUFFER_BIT, GL_LINEAR);
++        g_glc.scissor = 0;
++    }
++    glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
++    g_glc.fbo = s_efbFbo;
++}
++// a layer opened: the frame filtered down into it
++static void fxBegin() {
++    fx3End();
++    if (s_fxActive) return;
++    if (!s_fxFbo || s_fxW != s_efbW || s_fxH != EFB_H) {
++        if (!s_fxFbo) glGenFramebuffers(1, &s_fxFbo);
++        if (!s_fxTex) glGenTextures(1, &s_fxTex);
++        glBindTexture(GL_TEXTURE_2D, s_fxTex);
++        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, s_efbW, EFB_H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++        for (int u = 0; u < 8; u++) g_glc.tex[u] = ~0u;  // (bound on whichever unit is active)
++        glBindFramebuffer(GL_FRAMEBUFFER, s_fxFbo);
++        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s_fxTex, 0);
++        s_fxW = s_efbW;
++        s_fxH = EFB_H;
++    }
++    glDisable(GL_SCISSOR_TEST);
++    g_glc.scissor = 0;
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, s_efbFbo);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, s_fxFbo);
++    glBlitFramebuffer(0, 0, scaled(s_efbW), scaled(EFB_H), 0, 0, s_efbW, EFB_H, GL_COLOR_BUFFER_BIT, GL_LINEAR);
++    g_glc.fbo = ~0u;  // applyGlState binds the layer
++    s_fxU[0] = s_fxU[1] = INT32_MAX;
++    s_fxU[2] = s_fxU[3] = INT32_MIN;
++    s_fxActive = true;
++    s_fxStats.layers++;
++}
++// at each display copy
++static void fxFrameDone() {
++    static unsigned frames;
++    if (++frames < 600) return;
++    frames = 0;
++    if (s_fxStats.copies || s_fxStats.passes || s_fxStats.refused)
++        logmsg("fx native: in 600 frames %u frame copies at the EFB's own size, %u passes in %u layers of it, "
++               "%u passes that read one drawn as usual (first: %s)", s_fxStats.copies, s_fxStats.passes,
++               s_fxStats.layers, s_fxStats.refused, s_fxStats.why ? s_fxStats.why : "-");
++    if (s_fxStats.draws3 || s_fxStats.refused3)
++        logmsg("fx native: in 600 frames %u blended draws in %u effect layers (%u depth fills), %u large ones drawn as "
++               "usual (first: %s)", s_fxStats.draws3, s_fxStats.layers3, s_fxStats.depths3, s_fxStats.refused3,
++               s_fxStats.why3 ? s_fxStats.why3 : "-");
++    memset(&s_fxStats, 0, sizeof s_fxStats);
++}
++#endif
++
+ static void applyGlState() {
+     GlCache& c = g_glc;
+     int W = scaled(s_efbW), H = scaled(EFB_H);
+-    if (c.fbo != s_efbFbo) {
+-        c.fbo = s_efbFbo;
+-        glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
++    GLuint target = s_efbFbo;
++#ifdef __SWITCH__
++    if (s_fxDraw || s_fx3Draw) {  // (patch 133) into a layer of the EFB's own size
++        W = s_efbW;
++        H = EFB_H;
++        target = s_fxDraw ? s_fxFbo : s_fx3Fbo;
++    }
++    auto at = [](int v) { return s_fxDraw || s_fx3Draw ? v : scaled(v); };
++#else
++    auto at = [](int v) { return scaled(v); };
++#endif
++    if (c.fbo != target) {
++        c.fbo = target;
++        glBindFramebuffer(GL_FRAMEBUFFER, target);
+     }
+     if (c.vp[0] != 0 || c.vp[1] != 0 || c.vp[2] != W || c.vp[3] != H) {
+         c.vp[0] = c.vp[1] = 0;
+@@ -1775,7 +2064,15 @@
+         top = t;
+         sh = b - t;
+     }
+-    GLint sc[4] = {scaled(left), scaled(top), scaled(left + sw) - scaled(left), scaled(top + sh) - scaled(top)};
++    GLint sc[4] = {at(left), at(top), at(left + sw) - at(left), at(top + sh) - at(top)};
++#ifdef __SWITCH__
++    if (s_fxDraw || s_fx3Draw) {  // (patch 133) the part of the layer to filter back up, inside the EFB
++        s_fxU[0] = std::min(s_fxU[0], std::max(0, sc[0]));
++        s_fxU[1] = std::min(s_fxU[1], std::max(0, sc[1]));
++        s_fxU[2] = std::max(s_fxU[2], std::min(W, sc[0] + sc[2]));
++        s_fxU[3] = std::max(s_fxU[3], std::min(H, sc[1] + sc[3]));
++    }
++#endif
+     if (memcmp(sc, c.sc, sizeof sc) != 0) {
+         memcpy(c.sc, sc, sizeof sc);
+         glScissor(sc[0], sc[1], sc[2], sc[3]);
+@@ -3011,6 +3308,105 @@
+ void tegraBatchDone();
+ #endif
+ 
++#ifdef __SWITCH__
++// (patch 133, stage 3) The batch's triangles' summed area on screen in EFB pixels (overlaps counted, like the fragments
++// they shade), from its positions, position matrices (a merged part's copy, mergeMatrixWrite), projection and
++// viewport; each corner held to the frame, triangles with a corner behind the eye left out. Stops counting at `cap`.
++static double fx3Area(double cap) {
++    const VtxFmtLayout& l = vtxFmtLayout(s_bfmt);
++    const float p0 = xff(XFR_PROJ), p1 = xff(XFR_PROJ + 1), p2 = xff(XFR_PROJ + 2), p3 = xff(XFR_PROJ + 3);
++    const bool ortho = g.xfReg[XFR_PROJ + 6] & 1;
++    const float sx = xff(XFR_VIEWPORT), sy = xff(XFR_VIEWPORT + 1);
++    const float cx = xff(XFR_VIEWPORT + 3) - 342.0f, cy = xff(XFR_VIEWPORT + 4) - 342.0f;
++    const uint32_t defIdx = g.xfReg[XFR_MATIDX_A] & 63;
++    const float W = float(EFB_W), H = float(EFB_H);
++    auto project = [&](const uint8_t* vx, int slot, float* X, float* Y) {
++        float pos[3];
++        memcpy(pos, vx, 12);
++        const void* m = slot >= 0 ? static_cast<const void*>(&s_mtxSlots[slot * kMtxSlotFloats])
++                                  : static_cast<const void*>(&g.xfMem[((s_bfmt & VF_MTX) ? (vx[l.mtx] & 63) : defIdx) * 4]);
++        float mm[12];
++        memcpy(mm, m, 48);
++        const float x = mm[0] * pos[0] + mm[1] * pos[1] + mm[2] * pos[2] + mm[3];
++        const float y = mm[4] * pos[0] + mm[5] * pos[1] + mm[6] * pos[2] + mm[7];
++        const float z = mm[8] * pos[0] + mm[9] * pos[1] + mm[10] * pos[2] + mm[11];
++        if (ortho) {
++            *X = cx + sx * (p0 * x + p1);
++            *Y = cy + sy * (p2 * y + p3);
++        } else {
++            if (z > -1e-6f) return false;
++            *X = cx + sx * (p0 * x + p1 * z) / -z;
++            *Y = cy + sy * (p2 * y + p3 * z) / -z;
++        }
++        *X = std::min(std::max(*X, 0.0f), W);
++        *Y = std::min(std::max(*Y, 0.0f), H);
++        return true;
++    };
++    double area = 0;
++    auto tris = [&](const uint32_t* idx, uint32_t count, const uint8_t* verts, uint32_t nverts, int slot) {
++        for (uint32_t i = 0; i + 2 < count && area < cap; i += 3) {
++            float X[3], Y[3];
++            bool ok = true;
++            for (int k = 0; k < 3 && ok; k++)
++                ok = idx[i + k] < nverts && project(verts + size_t(idx[i + k]) * s_bstride, slot, &X[k], &Y[k]);
++            if (ok) area += 0.5 * fabs(double((X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0])));
++        }
++    };
++    if (s_segs.empty()) tris(s_bidx.data, uint32_t(s_bidx.size), s_bdata.data, s_bcount, -1);
++    for (const BatchSeg& sg : s_segs) {
++        if (sg.arena) tris(sg.idx, sg.count, sg.verts, sg.nverts, sg.slot);
++        else tris(s_bidx.data + sg.first, sg.count, s_bdata.data, s_bcount, sg.slot);
++    }
++    return area;
++}
++
++// Whether stage 3 draws the batch into its layer: 0 no, else the layer's kind; `rgb` the layer's colour factors
++static int fx3Kind(GLenum rgb[2]) {
++    if (fxNative() < 3 || s_msaa || s_split.on || s_bclass != PRIM_TRIS) return 0;
++    if (!s_fx3Open && !(g.bp[BP_CMODE0] & 1)) return 0;
++    const uint32_t cm = g.bp[BP_CMODE0], cm1 = g.bp[BP_CMODE1], z = g.bp[BP_ZMODE];
++    if (!(cm & 1) || !((cm >> 3) & 1)) return 0;  // not blended, or no colour written
++    if (s_bidx.size + s_barenaIdx > 12000) return 0;  // (no effect quad set this big: not worth projecting)
++    const bool hasAlpha = (g.bp[BP_PE_CONTROL] & 7) == 1;
++    const char* why = nullptr;
++    int kind = 0;
++    if (g.xfReg[XFR_PROJ + 6] & 1) why = "2D (an orthographic camera: menus, text, the HUD stay sharp)";
++    else if (hasAlpha && (((cm >> 4) & 1) || ((cm1 >> 8) & 1))) why = "writes the EFB's alpha";
++    else if ((z & 1) && ((z >> 4) & 1)) why = "writes depth";
++    else if ((cm >> 11) & 1) kind = FX3_SUB, rgb[0] = rgb[1] = GL_ONE;
++    else {
++        // GX's factors as GL's (applyGlState), destination alpha without an alpha channel being one
++        static const GLenum srcF[8] = {GL_ZERO, GL_ONE, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
++                                       GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
++        static const GLenum dstF[8] = {GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
++                                       GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA};
++        auto noDst = [&](GLenum f) {
++            if (hasAlpha) return f;
++            return f == GL_DST_ALPHA ? GLenum(GL_ONE) : f == GL_ONE_MINUS_DST_ALPHA ? GLenum(GL_ZERO) : f;
++        };
++        const GLenum sf = noDst(srcF[(cm >> 8) & 7]), df = noDst(dstF[(cm >> 5) & 7]);
++        const bool sOk = sf == GL_ZERO || sf == GL_ONE || sf == GL_SRC_ALPHA || sf == GL_ONE_MINUS_SRC_ALPHA;
++        const bool dOk = df == GL_ZERO || df == GL_ONE || df == GL_SRC_ALPHA || df == GL_ONE_MINUS_SRC_ALPHA;
++        if (!sOk || !dOk) why = "blends with the frame's colour or alpha";
++        else kind = FX3_LIN, rgb[0] = sf, rgb[1] = df;
++    }
++    // small draws join an open layer of their kind; a layer opens for a large one
++    static double minArea = -1;
++    if (minArea < 0) {
++        const char* e = getenv("SMS_GX_FX_AREA");
++        minArea = (e && atof(e) > 0 ? atof(e) : 0.25) * double(EFB_W) * double(EFB_H);
++    }
++    if (kind && s_fx3Open == kind) return kind;
++    if (fx3Area(minArea) < minArea) return 0;
++    if (kind && !fx3Ready()) return 0;
++    if (!kind) {
++        if (!s_fxStats.refused3++) s_fxStats.why3 = why;
++        return 0;
++    }
++    return kind;
++}
++#endif
++
+ static void drawBatch() {
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+@@ -3019,6 +3415,24 @@
+         resetBatch();
+         return;
+     }
++#ifdef __SWITCH__
++    {   // (patch 133) a pass that reads a frame copy of the EFB's own size draws into its layer; any other closes it
++        const bool fx = fxNative() >= 2 && fxPass();
++        GLenum rgb3[2] = {GL_ONE, GL_ONE};
++        const int kind3 = fx ? 0 : fx3Kind(rgb3);
++        if (fx) fxBegin();
++        else if (kind3) {
++            if (s_fxActive) fxEnd();
++            fx3Begin(kind3, (g.bp[BP_ZMODE] & 1) != 0);
++        } else fxEnd();
++        s_fxDraw = fx;
++        s_fx3Draw = kind3 != 0;
++        if (fx) s_fxStats.passes++;
++        if (kind3) s_fxStats.draws3++;
++        s_fx3Rgb[0] = rgb3[0];
++        s_fx3Rgb[1] = rgb3[1];
++    }
++#endif
+     glcUseProgram(sp->prog);
+     {   // SMS_GX_TEST_PROGLOG=1: each program's first draw (an emulator that fails on one names it last)
+         static int on = -1;
+@@ -3030,6 +3444,19 @@
+         }
+     }
+     applyGlState();
++#ifdef __SWITCH__
++    if (s_fx3Draw) {  // (patch 133, stage 3) C' = C*f + src*s, T' = T*f (subtracting draws: C' = C + src)
++        GlCache& c = g_glc;
++        glcCap(GL_BLEND, c.blend, true);
++        glcCap(GL_COLOR_LOGIC_OP, c.logic, false);
++        const GLenum eq = GL_FUNC_ADD, df = s_fx3Open == FX3_SUB ? GLenum(GL_ONE) : s_fx3Rgb[1];
++        if (c.beq[0] != eq || c.beq[1] != eq) { c.beq[0] = c.beq[1] = eq; glBlendEquationSeparate(eq, eq); }
++        const GLenum bf[4] = {s_fx3Rgb[0], df, GL_ZERO, s_fx3Open == FX3_SUB ? GLenum(GL_ONE) : df};
++        if (memcmp(bf, c.bf, sizeof bf) != 0) { memcpy(c.bf, bf, sizeof bf); glBlendFuncSeparate(bf[0], bf[1], bf[2], bf[3]); }
++        const GLboolean mask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
++        if (memcmp(mask, c.cmask, sizeof mask) != 0) { memcpy(c.cmask, mask, sizeof mask); glColorMask(1, 1, 1, 1); }
++    }
++#endif
+ 
+     // textures: every map referenced by an enabled TEV stage or an indirect stage
+     float texW[8] = {0}, texH[8] = {0};
+@@ -3598,6 +4025,9 @@
+ 
+ static GLuint efbReadFbo(int x0 = 0, int y0 = 0, int x1 = INT32_MAX, int y1 = INT32_MAX,
+                          GLbitfield bits = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT) {
++#ifdef __SWITCH__
++    fxEnd();  // (patch 133) the effects' layer back in the EFB before it is read
++#endif
+     if (!s_msaa) return s_efbFbo;
+     const int W = scaled(s_efbW), H = scaled(EFB_H);
+     glDisable(GL_SCISSOR_TEST);
+@@ -3631,6 +4061,9 @@
+ 
+ // x0 and x1: the scaled EFB's columns, as copyEfb works them out.
+ static void clearRect(int x0, int x1, int y, int h) {
++#ifdef __SWITCH__
++    fxEnd();  // (patch 133)
++#endif
+     uint32_t ar = g.bp[BP_CLEAR_AR], gb = g.bp[BP_CLEAR_GB], z = g.bp[BP_CLEAR_Z];
+     glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
+     glEnable(GL_SCISSOR_TEST);
+@@ -4033,6 +4466,17 @@
+             ow = tw;
+             oh = th;
+         }
++#ifdef __SWITCH__
++        // (patch 133, SMS_GX_FX_NATIVE) a colour copy of the whole frame: at the EFB's own size
++        bool fxCopy = false;
++        if (fxNative() >= 1 && !zcopy && !stretched && !s_split.on && x == 0 && w == s_efbW && h * 100 >= EFB_H * 85 &&
++            ow == fullOw / (half ? 2 : 1) && oh == fullOh / (half ? 2 : 1)) {
++            fxCopy = true;
++            ow = half ? s_efbW / 2 : s_efbW;
++            oh = half ? h / 2 : h;
++            s_fxStats.copies++;
++        }
++#endif
+         if (ow < 1) ow = 1;
+         if (oh < 1) oh = 1;
+         int cw = 0, chh = 0;
+@@ -4073,6 +4517,10 @@
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+         }
+         uint32_t mode = fmt | (intensity ? 16u : 0u) | (zcopy ? 32u : 0u);
++#ifdef __SWITCH__
++        if (fxCopy) s_fxCopies.insert(tex);
++        else s_fxCopies.erase(tex);
++#endif
+         efbCopyRegister(dest, tex, ow, oh, mode);
+ #ifdef __SWITCH__
+         gputimeCopyInfo(ow, oh, int(mode), clear);  // (patch 125)
+@@ -4132,6 +4580,9 @@
+     if (clear) s_drawGen++;
+     if (disp) {
+         resolveWriteBacks(false);
++#ifdef __SWITCH__
++        fxFrameDone();  // (patch 133)
++#endif
+         hiresEndFrame();
+         shaderWarmFrame();
+         s_frameNo++;

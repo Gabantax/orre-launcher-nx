@@ -1,0 +1,47 @@
+# why: Exp All's panel in the Orre Launcher's colours (black grounds, white and grey, its gold for the bar and what went up) and its stat card's button the Switch's, white with a dark letter after the bindings
+diff --git a/host/exppanel.c b/host/exppanel.c
+--- a/host/exppanel.c
++++ b/host/exppanel.c
+@@ -384,6 +384,18 @@ static Canvas canvas(int w, int h, int clear)
+ }
+ 
+ static Rgba fade(Rgba c, float a) { c.a = (u8)(c.a * clamp01(a)); return c; }
++#ifdef __SWITCH__
++/* the Orre Launcher's colours (games/src/host/orrelook.h): black grounds, white and grey writing, its one gold for the bar,
++ * the chosen row and what went up; the genders keep theirs */
++static const Rgba C_BOX = {0, 0, 0, 200}, C_BOX_HI = {14, 14, 16, 228}, C_EDGE = {255, 255, 255, 40};
++static const Rgba C_HI_EDGE = {214, 178, 106, 255}, C_WHITE = {255, 255, 255, 255}, C_TRACK = {58, 58, 64, 230};
++static const Rgba C_BAR = {214, 178, 106, 255}, C_BAR_HI = {233, 205, 142, 255}, C_GAIN = {255, 255, 255, 255};
++static const Rgba C_MALE = {66, 140, 255, 255}, C_FEMALE = {255, 92, 120, 255}, C_LEVEL_UP = {233, 205, 142, 255};
++static const Rgba C_STAT_BOX = {0, 0, 0, 225}, C_STAT_HDR = {22, 22, 25, 236}, C_STAT_EDGE = {255, 255, 255, 46};
++static const Rgba C_LINE = {74, 74, 80, 255}, C_ZEBRA = {255, 255, 255, 8}, C_LABEL = {228, 228, 232, 255};
++static const Rgba C_MUTED = {138, 138, 144, 255}, C_ZERO = {108, 108, 114, 210}, C_HINT = {180, 180, 184, 255};
++static const Rgba C_DELTA = {233, 205, 142, 255}, C_DELTA_BG = {214, 178, 106, 50}, C_BADGE_A = {242, 242, 244, 255};
++#else
+ static const Rgba C_BOX = {26, 34, 44, 214}, C_BOX_HI = {36, 48, 64, 234}, C_EDGE = {255, 255, 255, 46};
+ static const Rgba C_HI_EDGE = {255, 218, 86, 235}, C_WHITE = {255, 255, 255, 255}, C_TRACK = {12, 16, 22, 230};
+ static const Rgba C_BAR = {86, 210, 245, 255}, C_BAR_HI = {170, 236, 255, 255}, C_GAIN = {255, 214, 64, 255};
+@@ -392,6 +404,7 @@ static const Rgba C_STAT_BOX = {20, 28, 38, 236}, C_STAT_HDR = {30, 42, 58, 236}
+ static const Rgba C_LINE = {255, 255, 255, 34}, C_ZEBRA = {255, 255, 255, 11}, C_LABEL = {216, 226, 240, 255};
+ static const Rgba C_MUTED = {148, 162, 182, 255}, C_ZERO = {112, 124, 142, 210}, C_HINT = {176, 190, 210, 255};
+ static const Rgba C_DELTA = {104, 242, 168, 255}, C_DELTA_BG = {40, 178, 114, 58}, C_BADGE_A = {40, 168, 96, 255};
++#endif
+ 
+ static void dot(Canvas* c, float x, float y, float r, Rgba col) { round_rect(c, x - r, y - r, x + r, y + r, r, col, NULL); }
+ 
+@@ -542,7 +555,15 @@ static void draw_stat_card(Canvas* c, float u, float sx0, float sy0, const StatC
+     const float aw = text_width(action, 15 * u);
+     const float cx = sx1 - 18 * u - aw - 16 * u, cy = sy1 - 19 * u;
+     dot(c, cx, cy, 9 * u, fade(C_BADGE_A, a));
++#ifdef __SWITCH__
++    {   /* (the Orre look's button: white, its letter dark, the Switch button A is on after the bindings) */
++        extern const char* orre_button(const char* game_button);
++        const char* key = orre_button("A");
++        text_raw(c, cx, cy + 5 * u, (key[1] ? 10 : 13) * u, fade((Rgba){22, 22, 26, 255}, a), 1, key);
++    }
++#else
+     text(c, cx, cy + 5 * u, 13 * u, fade(C_WHITE, a), 1, "A");
++#endif
+     text(c, sx1 - 18 * u, sy1 - 13 * u, 15 * u, fade(C_HINT, a), 2, action);
+ }
+ 

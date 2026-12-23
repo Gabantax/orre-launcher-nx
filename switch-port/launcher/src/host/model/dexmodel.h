@@ -14,6 +14,7 @@ void dexmodel_free(DexModel* m);
  * dexmodel_upload then makes them, a frame's share at a time: at least one, more until budget_ms is spent. 1 when all
  * are made; until then the model is not drawn (dexmodel_ready 0). */
 extern int dexmodel_defer_meshes;
+extern int dexmodel_lerp;   /* 1 (default): motion between its frames, 60 fps; 0: its own fps (dexmodel.c lerp_on) */
 int dexmodel_upload(DexModel* m, double budget_ms);
 /* Draws it into `target` (an SDL_TEXTUREACCESS_TARGET texture, w by h pixels), turned by yaw and pitch (radians, as
  * model-viewer.js's view), at `zoom` times its framed distance, posed at `seconds` into its motion. 0 if it couldn't. */
@@ -22,6 +23,11 @@ int dexmodel_draw(SDL_Renderer* ren, DexModel* m, SDL_Texture* target, int w, in
 typedef struct { DexModel* m; float place[16]; double seconds; } DexActor;
 /* Several models into `target` under one camera and depth buffer (column-major GL view and projection). 0 if it couldn't. */
 int dexmodel_draw_scene(SDL_Renderer* ren, SDL_Texture* target, int w, int h, const float view[16], const float proj[16], const DexActor* actor, int n);
+/* The meshes of m not drawn yet, drawn once into target (seen by view and proj, none culled) until budget_ms is spent, at least
+ * one: their first draw's work (gldk makes a texture's image at its first draw; the first vertices sent) a frame's share at a
+ * time, before m is shown. Draw the real picture after it. 1 once all are drawn; dexmodel_cold: how many are not yet. */
+int dexmodel_warm(SDL_Renderer* ren, SDL_Texture* target, int w, int h, const float view[16], const float proj[16], DexModel* m, double budget_ms);
+int dexmodel_cold(const DexModel* m);
 /* shadows in the next scene: actor[first..] each drop one onto the ground at floor[i - first], (dx, dz) away per unit of height */
 void dexmodel_shadows(int first, const float* floor, float dx, float dz);
 #define DEXMODEL_YAW (-0.45f)   /* the view a model first shows (model-viewer.js VIEW) */
@@ -30,6 +36,14 @@ void dexmodel_shadows(int first, const float* floor, float dx, float dz);
  * part far out, an odd pose: Groudon ended up smaller than a Caterpie): at zoom 1, seen as it first is, its larger side
  * takes `share` of 0.78 of the view's height, and turned it still fits. Once a model, before it is drawn. */
 void dexmodel_fit(DexModel* m, float aspect, float share);
+int dexmodel_fit_step(DexModel* m, float aspect, float share, double budget_ms);   /* the same a frame's share at a time: 1 when framed */
+/* dexmodel_fit's result made from a model's payload alone (no model, no GL: any thread), and given to the model made
+ * from that payload: it is framed at once. why: the framing was 20-35 ms of the UI thread over 2-4 frames after each
+ * Pokédex model came in (console 2026-12-23); the page's worker now does it with the read. 0 when the payload can't be
+ * read (the model is then framed as before). */
+typedef struct { float center[3], radius, back[16], aspect, share; int ok; } DexFit;
+int dexmodel_fit_payload(const unsigned char* payload, size_t size, float aspect, float share, DexFit* out);
+void dexmodel_fit_set(DexModel* m, const DexFit* f);
 /* the box of the model's first pose (lo > hi when it has no vertices) */
 void dexmodel_reach(const DexModel* m, float lo[3], float hi[3]);   /* bounds over the animation */
 void dexmodel_hide(DexModel* m, int mesh);                          /* that mesh is not drawn */
@@ -45,8 +59,12 @@ extern int dexmodel_sharp;
 /* What drawing cost since the last call (then counted again from 0), every dexmodel_draw and dexmodel_draw_scene: the main
  * thread's ms in SDL's own queued drawing (flushed first), moving vertices (skin), the GL calls of the meshes (draw) and
  * of the shadows, over `renders` calls of `draws` draws and `verts` moved vertices; gpu_ms: the GPU's time for gpu_n of
- * them (a timer query, read a few frames later; gpu_n 0 when the GL has no EXT_disjoint_timer_query). */
-typedef struct { double flush_ms, skin_ms, draw_ms, shadow_ms, gpu_ms; int renders, draws, gpu_n; long long verts; } DexStats;
+ * them (a timer query, read a few frames later: GL_TIMESTAMP pairs on lgfx, EXT_disjoint_timer_query else; gpu_n 0 without). */
+/* uploads / upload_bytes: the moved meshes' vertex buffers sent again and their bytes; fresh: of those (and the lgfx build's
+ * ring buffers made) the ones that took a new GPU memory block (glBufferData); culled: meshes left out, wholly off the view */
+/* gpu_part_ms: of gpu_ms (lgfx build): the clear, the depth pre-pass, the solid pass, the see-through pass, the shadows.
+ * zdraws: the depth pre-pass's draws (COLO_DX_ZPREPASS) */
+typedef struct { double flush_ms, skin_ms, draw_ms, shadow_ms, gpu_ms, gpu_part_ms[5]; int renders, draws, zdraws, gpu_n, uploads, fresh, culled; long long verts, upload_bytes; } DexStats;
 void dexmodel_stats(DexStats* out);
 /* what the last dexmodel_load took: its textures (uploaded, mipmapped), programs (compiled: those not shared), meshes */
 typedef struct { double tex_ms, prog_ms, mesh_ms; int textures, programs, compiled; } DexLoadStats;

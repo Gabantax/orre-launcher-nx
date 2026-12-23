@@ -1,0 +1,23 @@
+# why: on deko3d a material this console had never made was compiled in the background and its draws were left out
+# until it was done (SMS_GX_ASYNC_SHADERS, patch 32's default): objects missing for a few frames, once per material
+# and console, so it could not be reproduced (console, XD entering a place, 2026-12-23: "4 batches left for
+# compiles"). uam makes a program in about 0.1 s, so on deko3d it is made on the spot: one longer frame instead of a
+# wrong picture. SMS_GX_DK_NEW_SYNC=0: in the background as before. OpenGL/Mesa (0.2-0.35 s a program) as before.
+# Switch only (inside the __SWITCH__ branch).
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -2807,7 +2807,12 @@ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin
+     const bool dkNow = s_dkBg && s_bgPending.count(key) && !s_bgFailed.count(key);
+     const auto dkT0 = std::chrono::steady_clock::now();
+     bool dkOk = false;
+-    if (async && !depthOnly && !s_bgFailed.count(key) && !dkNow) {
++    // (208-sms-gx-switch-dk-new-material-on-the-spot) deko3d: a material this console has never made is compiled now
++    // (about 0.1 s, once: it is in dk-shaders.bin and .prepared from then on), not in the background with its draws
++    // left out until it is done: that showed as objects missing for a few frames (console, XD entering a place,
++    // 2026-12-23: 4 batches left out). SMS_GX_DK_NEW_SYNC=0: in the background as before. OpenGL/Mesa as before.
++    static const bool dkNewSync = [] { const char* e = getenv("SMS_GX_DK_NEW_SYNC"); return !(e && e[0] == '0'); }();
++    if (async && !depthOnly && !s_bgFailed.count(key) && !dkNow && !(s_dkMode && dkNewSync)) {
+ #else
+     if (async && !depthOnly && !s_bgFailed.count(key)) {
+ #endif

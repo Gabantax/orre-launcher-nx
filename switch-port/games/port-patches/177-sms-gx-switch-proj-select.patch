@@ -1,0 +1,45 @@
+# why (Switch): proj() picks q = 1.0 for a q of 0 with `?:`, and uam makes that a real branch (a compare, the branch
+# and its sync around the reciprocal) for every projected coordinate of a TEV program. q + float(q == 0.0) is the same
+# q for every value (0 and -0 give 1.0, any other q itself, NaN stays NaN), so the division and every bit after it
+# are unchanged, without the branch (both games' seeds on host GL: every output float equal; gate games/tests/projselect).
+# Found on Colosseum's arena floor in a battle (one opaque batch, 2094 indices, up to 5 textures, 2 of them read by
+# normals through STQ texgens; up to 5.1 ms on the GPU at 460.8 MHz, 2026-12-21 console logs). uam, cost with
+# conversions weighted 4 (as patch 167): Colosseum's 1776 seed programs 350307 -> 339026 (-3.2 %) as it runs now, 292564 -> 290329 with
+# patch 167/v/w on as XD has them; XD's 2218 349789 -> 347224; the floor's 5-texture program 319 -> 312 (251 -> 247);
+# none longer. SMS_GX_PROJ_SELECT=0: proj() as before. New sources: the first start compiles every program again.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -553,6 +553,19 @@
+     }
+     return true;  // a colour texgen: vec3(col.rg, 1.0)
+ }
++// why (patch 177, SMS_GX_PROJ_SELECT=0 off): proj() picks q = 1.0 for a q of 0 with `?:`, and uam makes that a real
++// branch (a compare, the branch and its sync around the reciprocal) for every projected coordinate (STQ texgens:
++// Colosseum's arena floor reads two by normals; with patch 170 on these are the divides left). q + float(q == 0.0) is
++// the same q for every value (0 and -0 give 1.0, any other q itself, NaN stays NaN), so the division and every bit
++// after it are unchanged, without the branch.
++static bool projSelectOn() {
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_PROJ_SELECT");
++        on = !(e && e[0] == '0');
++    }
++    return on != 0;
++}
+ #endif
+ static std::string genFS(const ShaderKey& k) {
+     std::string s = kFsHeader;
+@@ -560,6 +573,12 @@
+     const bool cv = tevConvertOn();  // (patch 167)
+     if (cv) s += "ivec4 texu(vec4 c) { vec4 x = min(c * 255.0, 255.0) + 12582912.0; return floatBitsToInt(x) - 0x4B400000; }\n";
+     const char* const TEXI = cv ? "texu" : "texi";
++    if (projSelectOn()) {  // (patch 177) proj() without its branch
++        static const char kProj[] = "vec2 proj(vec3 t) { return t.xy / (t.z == 0.0 ? 1.0 : t.z); }\n";
++        const size_t at = s.find(kProj);
++        if (at != std::string::npos)
++            s.replace(at, sizeof kProj - 1, "vec2 proj(vec3 t) { return t.xy / (t.z + float(t.z == 0.0)); }\n");
++    }
+ #else
+     const char* const TEXI = "texi";
+ #endif

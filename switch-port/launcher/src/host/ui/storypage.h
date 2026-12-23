@@ -1045,7 +1045,9 @@ static void draw_story(void)
     float sx, sy, sw, sh;
     page_head(&sx, &sy, &sw, &sh, T_story_title, NULL);
     const float x = sx + 28, top = sy + 18, bottom = sy + sh - 16;
+    frame_step("story: sheet");   /* (why: the slow-frame line names the page's parts, 2026-12-23 HW: its in and out) */
     const int ready = se_take(0);
+    frame_step("story: data");
     if (ready != 1) {
         text_wrap(F_BODY, x, top + 56, sw - 64, C->muted, 255, ready == 2 ? TR("Reading the Story editor's data…") : se_why, 1);
         return;
@@ -1058,6 +1060,7 @@ static void draw_story(void)
         if (ms >= 5) colo_log("launcher: the Story editor: the disc's Pokédex and names read for its sprites in %llu ms\n", (unsigned long long)ms);
     }
     se_shown = 1;
+    frame_step("story: pokédex");
     if (se_dirty && armTicksToNs(armGetSystemTick() - se_dirty_at) > 1500000000ull && !se_modal) se_flush();
     se_version_bar(x + 200, top);
     se_status(x, top + 56, sw - 60);

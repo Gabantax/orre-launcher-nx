@@ -1,4 +1,4 @@
-// Gate test of port patch 99zzzzzk's parser side: parse() as the patched gx_fifo.cpp has it (run.sh takes it out into
+// Gate test of port patch 156's parser side: parse() as the patched gx_fifo.cpp has it (run.sh takes it out into
 // parse_extract.inc), with everything it calls stubbed to record what ran. Checks, for native skin's 0x50 commands:
 // - fed through a pipe in two pieces split at every byte, and byte by byte (pipeRun's way: parse when `need` is
 //   there), every command runs once, whole, in order, as when the stream comes in one piece;

@@ -198,6 +198,9 @@ static void tm_audio(void* user, Uint8* stream, int len)
         tm.pos++;
     }
     cry_mix(out, len / 4, song->rate);   /* (crymix.h: a Pokédex cry over it, the song turned down) */
+#ifdef PF_S
+    pf_audio(out, len / 4, song->rate);   /* (launcher.c's playfade.h: Play's fade; not in the PC test) */
+#endif
     __atomic_store_n(&tm.silent, !want && tm.gain <= 0, __ATOMIC_RELEASE);
 }
 
@@ -250,12 +253,16 @@ static void title_music_tick(int wanted, const char* iso, int sound)
         if (!wanted && __atomic_load_n(&tm.silent, __ATOMIC_ACQUIRE)) tm_close_locked();   /* faded out: the device let go */
     } else if (title_music_opening(wanted)) {
         const int rate = __atomic_load_n(&s->have, __ATOMIC_ACQUIRE) == 2 ? s->full.rate : s->head.rate;
+        const Uint64 opening = SDL_GetTicks64();   /* (the log says how long the main thread waited for the device) */
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
             SDL_AudioSpec want = {0}, got;
             want.freq = rate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = 512; want.callback = tm_audio; want.userdata = s;
             tm.want = 1; tm.silent = 0; tm.gain = 0;
             tm.dev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
-            if (tm.dev) { SDL_PauseAudioDevice(tm.dev, 0); colo_log("launcher: title music: playing (%d Hz, %d frames a buffer)\n", got.freq, got.samples); }
+            if (tm.dev) {
+                SDL_PauseAudioDevice(tm.dev, 0);
+                colo_log("launcher: title music: playing (%d Hz, %d frames a buffer; the device opened in %d ms)\n", got.freq, got.samples, (int)(SDL_GetTicks64() - opening));
+            }
             else {   /* (another device still open, or none to be had: tried again next frame, said once) */
                 static int said_;
                 if (!said_++) colo_log("launcher: no title music: %s\n", SDL_GetError());

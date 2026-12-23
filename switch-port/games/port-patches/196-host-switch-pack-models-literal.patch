@@ -1,0 +1,30 @@
+# why (Switch): host/pokemonpacks.c model_archive put each pack Pokemon's model into its archive through colo_lzss_write
+# (the game's LZSS, greedy with hash chains), at the start for all ~950 models of a generations file with the 3DS models
+# and, with port patch 198, as the game opens one. On the Switch the entry is LZSS of literals only
+# (literal_put, port patch 88: the game reads it as any LZSS, on the console since 88 and 98): a copy, ~1/8 bigger than
+# the model. The model the game reads is the same (tests/packsd/run.sh compares every one, unpacked). Not on the PC.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -321,10 +321,21 @@
+     return 0;
+ }
+ /* An archive of one model: the layout of retail's own (pkx_blacky.fsys and the rest) */
++#ifdef __SWITCH__
++/* (Switch) its entry as LZSS of literals only (literal_put, below; the game reads it as any LZSS, patches 88 and 98 on the
++ * console): colo_lzss_write took ~20 ms a model on the console, at each start for all of them and now as the game opens
++ * one (port patch 198: made when it's opened). The archive is ~1/8 bigger than the model. */
++static u32 literal_put(u8* o, const u8* x, u32 n);
++#endif
+ static u8* model_archive(u16 handle, u32 id, const u8* pkx, u32 pkx_n, u32 k, u32* out_n)
+ {
+     u32 stored_n = 0;
++#ifdef __SWITCH__
++    u8* stored = malloc(16 + (size_t)pkx_n + (pkx_n + 7) / 8);
++    if (stored) stored_n = literal_put(stored, pkx, pkx_n);
++#else
+     u8* stored = colo_lzss_write(pkx, pkx_n, &stored_n);
++#endif
+     if (!stored) return NULL;
+     u32 toc = 0xE0, end = align(toc + stored_n, 0x20), n = end + 0x20;
+     u8* f = calloc(1, n);

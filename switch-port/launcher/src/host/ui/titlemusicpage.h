@@ -66,6 +66,7 @@ static void ui_sound_frame(int jukebox);   /* (uisound.h) */
 
 static void title_music_frame(void)
 {
+    frame_step("loop");   /* (launcher.c: input, the pages' work) */
     pthread_mutex_lock(&jb_mu);   /* (the Jukebox's thread opens its device only while jb_making, set under this) */
     int stop = 0;
     if (jb_drop && jb_want >= 0) jb_drop = 0;   /* (another picked since: wanted) */
@@ -82,4 +83,5 @@ static void title_music_frame(void)
     ui_sound_frame(jb_want >= 0 || jb_making >= 0);
     pthread_mutex_unlock(&jb_mu);
     if (stop) jb_stop();   /* (made after the page was left; the music comes back next frame) */
+    frame_step("music");
 }

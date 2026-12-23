@@ -67,6 +67,7 @@ static void gci_do_import(void)
     snprintf(path, sizeof path, "%s/%s", GCI_DIR, gci_files[gci_pick].name);
     snprintf(card, sizeof card, "%s", SAVES);
     if (!gci_read(path, this_xd(), &s, why)) { say("%s", why); return; }   /* (read again: the file as it is now) */
+    card_changes++;   /* (launcher.c: the Pokémon page reads the save again) */
     if (!gci_import(&s, card, backup_dir, why)) say("%s", why);
     else {
         char info[520], line[80];

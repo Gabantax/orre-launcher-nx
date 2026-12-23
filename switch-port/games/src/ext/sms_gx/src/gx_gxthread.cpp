@@ -971,6 +971,14 @@ GXT_ASYNC(GXPC_SetArrayBigEndian, (int attr, int bigEndian), (attr, bigEndian))
 GXT_ASYNC(GXPC_AddBigEndianRange, (const void* p, uint32_t size), (p, size))
 GXT_ASYNC(GXPC_RemoveBigEndianRange, (const void* p), (p))
 GXT_ASYNC(GXPC_SetEdgeAnchor2D, (int on), (on))
+// why: the host calls these on the game's thread at the start and at each floor (host/gx_glue.cpp), and nothing queued
+// them: the first one runs the shader setup (program cache, generic programs), whose GL work then went into the GL
+// thread's queue beside the GX thread's own, and that queue has one writer. With the shader screen gone the game
+// already draws by then: the GL thread ran a torn command right after the first picture (console 2026-12-23,
+// crash-20261223-034052: pc aaaaaaaace99ef7d in glt threadMain; the log's "GL called from another thread (caller
+// shaderSetup)" was this). Run on the GX thread, the game's thread waiting as it did before.
+GXT_SYNC(GXPC_PrepareShaders, (int stage), (stage))
+GXT_SYNC(GXPC_PrepareStage, (int stage), (stage))
 GXT_ASYNC(GXPC_SetStretch2D, (int on), (on))
 GXT_ASYNC(GXPC_SetWide2D, (int on), (on))
 GXT_ASYNC(GXPC_SetHud, (int on), (on))

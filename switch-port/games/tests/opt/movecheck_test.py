@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The fast return in host/types.c's forget_unknown (port patch 99zf) against the function without it: the function's text
+"""The fast return in host/types.c's forget_unknown (port patch 118) against the function without it: the function's text
 is taken from the patched file (argv[1]) and run on a stand-in game, random slots, both switches. Same bytes, same calls of
 pokemonWazaCreate. Prints a C file."""
 import sys

@@ -52,7 +52,7 @@ static void shared_env_sync(void)
         for (int i = 0; i < ld->nrows; i++)
             if (ss_console(ld->rows[i].id)) {
                 snprintf(path, sizeof path, "%s/launcher.env", gctx[g].dir);
-                if (ss_env_patch(path, &ld->rows[i], choice[i])) colo_log("launcher: %s set in %s\n", ld->rows[i].id, path);
+                if (ss_env_patch(path, &ld->rows[i], choice[i]) == 1) colo_log("launcher: %s set in %s\n", ld->rows[i].id, path);   /* (2: already so) */
             }
 }
 static int own_entry(const char* id) { return ig_find(&ss_own[ss_cur()], id); }

@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzp-host-switch-mega-effect-prefetch (run.sh builds it twice: with the patch and with it
+/* Gate test of port patch 163-host-switch-mega-effect-prefetch (run.sh builds it twice: with the patch and with it
  * taken back out). Stand-ins for the game's memory: a low region handed out the way host/os.c's colo_low_alloc does,
  * big-endian reads and writes, colo_log to stdout. One case a run (g6m_fx's state is static): the prefetch is started as
  * host/dvd.c starts it (MEGA_PATCHED: the build with the patch), then g6m_fx is asked twice. Prints what it returned, every log line, how

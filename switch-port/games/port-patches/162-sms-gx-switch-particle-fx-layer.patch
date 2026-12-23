@@ -1,0 +1,52 @@
+# why (Switch): attacks' particles cost the GPU most of an effect frame at the internal resolution (console, stadium battle,
+# Flamethrower, 2026-12-21, scale 1.5, GPU 460.8 MHz: 64 blended batches of one program, 6.78 M fragments, 6.75 ms of a
+# 19.65 ms GPU frame). Stage 3 of patch 133 (SMS_GX_FX_NATIVE=3) draws such draws into a layer of the EFB's own size, but only
+# together with stages 1 and 2, which make the whole frame softer in a heat haze, and for every large blended 3D draw of
+# the scene. COLO_NATIVE_FX=1 (host/nativefx.cpp, decomp patch 9980-switch-particle-fx-scope): the game's particle pass
+# (psDispMain) is marked in the GX thread's queue, and inside it alone stage 3 takes the particles' large blended draws;
+# stages 1 and 2 stay as SMS_GX_FX_NATIVE has them. Only those particles get as soft as at 1x (1.5x fewer pixels each way).
+# Unset or 0: gxFxScope is never called, nothing changes. A "fx native: ... particle passes" line every 600 frames.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -2045,6 +2045,19 @@
+     s_fxActive = true;
+     s_fxStats.layers++;
+ }
++// (patch 162, COLO_NATIVE_FX=1: host/nativefx.cpp, decomp patch 9980) the game's particle pass (psDispMain) says where it
++// starts and ends, queued in order with its draws. Inside it stage 3 takes the particles' large blended 3D draws (and the
++// smaller ones of their kind after them) whatever SMS_GX_FX_NATIVE says; outside it nothing changes, and stages 1 and 2
++// (the whole frame softer in a heat haze) stay as SMS_GX_FX_NATIVE has them. Never called with COLO_NATIVE_FX unset.
++static bool s_fxScope;
++static struct { unsigned passes, batches; } s_fxScopeStats;
++void gxFxScope(int on) {
++    if ((on != 0) == s_fxScope) return;
++    flushBatch();  // the draws before the boundary as they were (into the layer, or not)
++    s_fxScope = on != 0;
++    if (s_fxScope) s_fxScopeStats.passes++;
++    else fxEnd();  // the pass's layer back in the EFB before the scene goes on
++}
+ // at each display copy
+ static void fxFrameDone() {
+     static unsigned frames;
+@@ -2058,6 +2071,10 @@
+         logmsg("fx native: in 600 frames %u blended draws in %u effect layers (%u depth fills), %u large ones drawn as "
+                "usual (first: %s)", s_fxStats.draws3, s_fxStats.layers3, s_fxStats.depths3, s_fxStats.refused3,
+                s_fxStats.why3 ? s_fxStats.why3 : "-");
++    if (s_fxScopeStats.passes)  // (patch 162) the line above counts the particles' layers
++        logmsg("fx native: in 600 frames %u particle passes (COLO_NATIVE_FX=1), %u of their batches looked at",
++               s_fxScopeStats.passes, s_fxScopeStats.batches);
++    memset(&s_fxScopeStats, 0, sizeof s_fxScopeStats);
+     memset(&s_fxStats, 0, sizeof s_fxStats);
+ }
+ #endif
+@@ -3490,7 +3507,8 @@
+ 
+ // Whether stage 3 draws the batch into its layer: 0 no, else the layer's kind; `rgb` the layer's colour factors
+ static int fx3Kind(GLenum rgb[2]) {
+-    if (fxNative() < 3 || s_msaa || s_split.on || s_bclass != PRIM_TRIS) return 0;
++    if ((fxNative() < 3 && !s_fxScope) || s_msaa || s_split.on || s_bclass != PRIM_TRIS) return 0;  // (patch 162: or a particle pass)
++    if (s_fxScope) s_fxScopeStats.batches++;
+     if (!s_fx3Open && !(g.bp[BP_CMODE0] & 1)) return 0;
+     const uint32_t cm = g.bp[BP_CMODE0], cm1 = g.bp[BP_CMODE1], z = g.bp[BP_ZMODE];
+     if (!(cm & 1) || !((cm >> 3) & 1)) return 0;  // not blended, or no colour written

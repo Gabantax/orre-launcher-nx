@@ -43,22 +43,36 @@ static float dp_yaw = -0.45f, dp_pitch = 0.12f, dp_zoom = 1, dp_zoom_shown = 1, 
 /* ---------------------------------------------------------------- the worker */
 static struct {
     pthread_t th;
-    int on, done, kind, quit, ok, key;    /* kind: 1 the files, 2 a model, 3 a sprite */
+    int on, done, kind, quit, ok, key;    /* kind: 1 the files, 2 a model, 3 a sprite, 4 a model from the disc */
+    int national, motion;                 /* (kind 4: which, and 0 standing, 1 walking, 2 running) */
+    double ms;                            /* (kinds 2 and 4: the read and the bake, on the worker) */
     char path[2][300], why[200];
     DexPacks pk[2];
     DexBlob blob;
     unsigned char* data; size_t size; int w, h;
+    float aspect, share; DexFit fit;      /* (kinds 2 and 4: the model framed for this view too, dexmodel_fit_payload) */
 } dp_job;
 
 static void* dp_worker(void* arg)
 {
     (void)arg;
+#ifdef __SWITCH__
+    /* why: the worker started on the launcher's own core at its priority: a model's read and bake (28-643 ms, console
+     * 2026-12-23) ran in turns with the drawing. On core 1 below it, as model/mapbg.c's reader. */
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x30);
+#endif
     dp_job.ok = 0;
+    const Uint64 t0 = SDL_GetPerformanceCounter();
     if (dp_job.kind == 1) {
         for (int i = 0; i < 2; i++) if (dp_job.path[i][0]) {
             if (dexpacks_open(&dp_job.pk[i], dp_job.path[i], &dp_job.quit, dp_job.why, sizeof dp_job.why)) dp_job.ok = 1;
             else colo_log("launcher: the Pokédex: %s: %s\n", dp_job.path[i], dp_job.why);
         }
+    } else if (dp_job.kind == 4) {   /* (disc_read locks the file: the page reads sprites from it meanwhile) */
+        dp_job.data = dp_job.motion ? dexdisc_model_walk(dx_disc, dp_job.national, dx_walks, dp_job.motion == 2, &dp_job.size, dp_job.why, sizeof dp_job.why)
+                                    : dexdisc_model(dx_disc, dp_job.national, &dp_job.size, dp_job.why, sizeof dp_job.why);
+        dp_job.ok = dp_job.data != NULL;
     } else {
         DexPacks file;
         memset(&file, 0, sizeof file);
@@ -74,6 +88,9 @@ static void* dp_worker(void* arg)
         }
         free(d);
     }
+    dp_job.fit.ok = 0;
+    if ((dp_job.kind == 2 || dp_job.kind == 4) && dp_job.ok && dp_job.aspect > 0) dexmodel_fit_payload(dp_job.data, dp_job.size, dp_job.aspect, dp_job.share, &dp_job.fit);
+    dp_job.ms = (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
     __atomic_store_n(&dp_job.done, 1, __ATOMIC_RELEASE);
     return NULL;
 }
@@ -87,9 +104,49 @@ static int dp_start(int kind)
     pthread_attr_destroy(&a);
     return dp_job.on;
 }
+/* Models read ahead: the worker's results for looks other than the shown one (the entries beside it, read while
+ * nothing else is asked for, and one the player moved on from before it was done), kept as the worker made them (the
+ * payload and its framing: main memory only, nothing on the GPU), so a step to one shows it in the same frame.
+ * why: a model came 38-240 ms after its entry was chosen, 23-185 ms of it the worker's read and bake (console
+ * 2026-12-23, build d6ab61c6). */
+#define DP_PRE 4
+#define DP_PRE_MOST (16u << 20)   /* (a payload larger than this is not kept) */
+static struct { int key; unsigned char* data; size_t size; DexFit fit; unsigned used; } dp_pre[DP_PRE];
+static unsigned dp_pre_clock;
+static int dp_pre_bad[8], dp_pre_nbad;   /* looks whose model could not be read ahead: not asked for again */
+static float dp_aspect;   /* the stage's shape (dp_draw_stage), for the worker's framing; 0 until the page was drawn */
+static void dp_pre_clear(void)
+{
+    for (int i = 0; i < DP_PRE; i++) { free(dp_pre[i].data); dp_pre[i].data = NULL; }
+    dp_pre_nbad = 0;
+}
+static int dp_pre_is_bad(int key)
+{
+    for (int i = 0; i < dp_pre_nbad && i < 8; i++) if (dp_pre_bad[i] == key) return 1;
+    return 0;
+}
+static int dp_pre_find(int key)
+{
+    for (int i = 0; i < DP_PRE; i++) if (dp_pre[i].data && dp_pre[i].key == key) return i;
+    return -1;
+}
+/* keeps a result (it is the cache's now), in place of the one used longest ago */
+static void dp_pre_keep(int key, unsigned char* data, size_t size, const DexFit* fit)
+{
+    if (size > DP_PRE_MOST || dp_pre_find(key) >= 0) { free(data); return; }
+    int at = 0;
+    for (int i = 0; i < DP_PRE; i++) {
+        if (!dp_pre[i].data) { at = i; break; }
+        if (dp_pre[i].used < dp_pre[at].used) at = i;
+    }
+    free(dp_pre[at].data);
+    dp_pre[at].key = key; dp_pre[at].data = data; dp_pre[at].size = size; dp_pre[at].fit = *fit; dp_pre[at].used = ++dp_pre_clock;
+}
+
 /* Stops and joins the worker, and drops what it made: launcher_stop_workers (the NRO's end) and every reset. */
 static void dp_stop(void)
 {
+    dp_pre_clear();
     if (!dp_job.on) return;
     __atomic_store_n(&dp_job.quit, 1, __ATOMIC_RELEASE);
     pthread_join(dp_job.th, NULL);
@@ -101,9 +158,16 @@ static void dp_stop(void)
 static int dc_key;            /* the cry kept (crypage.h), 0: none */
 static void dex_cry_stop(void);
 static int dp_fitted;   /* the model is framed (dexmodel_fit) */
+static Uint64 dp_model_asked;   /* when the shown model was asked for (0: its time logged) */
+/* (the shown model's way to the screen, ms after it was asked for: taken from the worker, uploaded, framed, its programs
+ * done; the frames that uploaded and the longest; logged with "shown": which part holds a model back) */
+static struct { double taken, up, fit, ready, up_most; int up_frames; } dp_ph;
+static double dp_since_asked(void) { return dp_model_asked ? (double)(SDL_GetPerformanceCounter() - dp_model_asked) * 1000.0 / (double)SDL_GetPerformanceFrequency() : 0; }
+static DexFit dp_fit_from; static int dp_fit_given;   /* the shown model's framing came from the worker, made for that view */
 static void dp_model_drop(void)
 {
-    dp_fitted = 0;
+    dp_fitted = 0; dp_fit_given = 0;
+    memset(&dp_ph, 0, sizeof dp_ph);
     if (dp_model) dexmodel_free(dp_model);
     dp_model = NULL; dp_model_key = -1; dp_model_failed = 0;
 }
@@ -276,8 +340,10 @@ static int dp_by_national(const void* a, const void* b)
     return dp_look[((const DpEnt*)a)->look].m.national - dp_look[((const DpEnt*)b)->look].m.national;
 }
 /* the whole list again: the disc's, then what the files add */
+static unsigned dp_gen;   /* (each dp_build: dp_view_make's and the filters' counts made again) */
 static void dp_build(void)
 {
+    dp_gen++;
     for (int i = 0; i < dp_n; i++) if (dp[i].tex) SDL_DestroyTexture(dp[i].tex);
     memset(dp, 0, sizeof dp);
     memset(dp_of, 0, sizeof dp_of);
@@ -333,6 +399,9 @@ static void dp_build(void)
 }
 
 /* the fullest generations file on the card ("" none), and the one the settings choose ("" none) */
+static int dp_files_looked;   /* (dp_files: the generations folder looked through; dp_files_forget: again) */
+/* the SD card's generations changed under the running launcher: only the PC test does that (dexpage_test.c reset) */
+static void dp_files_forget(void) { dp_files_looked = 0; }
 static void dp_files(char* full, char* chosen, size_t n)
 {
     full[0] = chosen[0] = 0;
@@ -341,20 +410,54 @@ static void dp_files(char* full, char* chosen, size_t n)
      * generations_file would write to the card) */
     if ((atoi(row_value("battleRules")) > 3 || row_on("generation4Pokemon") || row_on("generation5Pokemon") || row_on("generation6Pokemon")
          || row_on("generation7Pokemon") || row_on("fairyType")) && generations_file(f, sizeof f) == 1) snprintf(chosen, n, "%s", f);
-    DIR* d = opendir(ORRE_DIR "/generations");
-    off_t most = 0;
-    for (struct dirent* e; d && (e = readdir(d));) {
-        const size_t l = strlen(e->d_name);
-        if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7))) continue;
-        snprintf(f, sizeof f, ORRE_DIR "/generations/%s", e->d_name);
-        struct stat st;
-        if (stat(f, &st) || st.st_size < most || (st.st_size == most && full[0] && strcmp(f, full) > 0)) continue;
-        most = st.st_size;
-        snprintf(full, n, "%s", f);
+    /* why: this folder holds every combination's file (sd-extras.js, ~94), and a stat of each on the SD card took 125-351 ms
+     * of a frame at each visit of the Pokédex (HW log 2026-12-22). Only the PC (sd-extras.js) puts files there (the launcher
+     * writes the Move Relearner's alone, which this scan leaves out), so the largest is looked for once a run. */
+    static char largest[300];
+    if (!dp_files_looked && bl_take_gens(largest, sizeof largest)) dp_files_looked = 1;   /* (bgload.h: looked for on its thread) */
+    if (!dp_files_looked) {
+        dp_files_looked = 1;
+        largest[0] = 0;
+        DIR* d = opendir(ORRE_DIR "/generations");
+        off_t most = 0;
+        for (struct dirent* e; d && (e = readdir(d));) {
+            const size_t l = strlen(e->d_name);
+            if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7))) continue;
+            snprintf(f, sizeof f, ORRE_DIR "/generations/%s", e->d_name);
+            struct stat st;
+            if (stat(f, &st) || st.st_size < most || (st.st_size == most && largest[0] && strcmp(f, largest) > 0)) continue;
+            most = st.st_size;
+            snprintf(largest, sizeof largest, "%s", f);
+        }
+        if (d) closedir(d);
     }
-    if (d) closedir(d);
+    snprintf(full, n, "%s", largest);
     /* no later generation switched on: its files aren't read for the list */
     if (!row_on("generation4Pokemon") && !row_on("generation6Pokemon") && !row_on("generation7Pokemon")) snprintf(full, n, "%s", chosen);
+}
+/* The shown look's model from what the worker made (the payload is the model's now, or freed): its buffers follow a
+ * frame's share at a time (dp_draw_stage), its framing is the worker's when it was made for this view. */
+static void dp_model_take(int key, unsigned char* data, size_t size, int ok, const DexFit* fit, const char* why_not, double worker_ms)
+{
+    char why[200];
+    snprintf(why, sizeof why, "%s", why_not ? why_not : "");
+    dp_model_drop();
+    dexmodel_defer_meshes = 1;   /* (its mesh buffers a frame's share at a time: dp_draw_stage) */
+    const Uint64 l0 = SDL_GetPerformanceCounter();
+    if (ok) dp_model = dexmodel_load(ren, data, size, why, sizeof why);
+    else free(data);
+    dexmodel_defer_meshes = 0;   /* (the model's now, or freed) */
+    if (dp_model) {   /* (where a model's time goes: the worker's read and bake, then this frame's part) */
+        DexLoadStats ls; dexmodel_load_stats(&ls);
+        colo_log("launcher: the Pokédex: model %d read and made in %.0f ms (worker%s), taken in %.1f ms (pictures %d in %.1f ms, programs %d, %d compiled in %.1f ms, meshes %.1f ms)\n",
+                 key, worker_ms, worker_ms < 0 ? ": read ahead" : "", (double)(SDL_GetPerformanceCounter() - l0) * 1000.0 / (double)SDL_GetPerformanceFrequency(),
+                 ls.textures, ls.tex_ms, ls.programs, ls.compiled, ls.prog_ms, ls.mesh_ms);
+        if (fit && fit->ok) { dexmodel_fit_set(dp_model, fit); dp_fit_from = *fit; dp_fit_given = 1; }
+    }
+    dp_ph.taken = dp_since_asked();
+    dp_model_key = key; dp_model_failed = !dp_model;
+    if (!dp_model) { snprintf(dp_model_why, sizeof dp_model_why, "%s", why); colo_log("launcher: the Pokédex: no model: %s\n", why); }
+    stage_start(&dx_stage, 0);
 }
 /* Each frame: the list made when it isn't, the files read when the settings choose others, the worker's results taken. */
 static void dp_update(void)
@@ -366,15 +469,17 @@ static void dp_update(void)
             for (int i = 0; i < 2; i++) { dexpacks_close(&dp_pk[i]); dp_pk[i] = dp_job.pk[i]; memset(&dp_job.pk[i], 0, sizeof dp_job.pk[i]); }
             if (!dp_job.ok && dp_job.path[0][0]) snprintf(dp_why, sizeof dp_why, TRF("The later generations' file can't be read: %s"), TR(dp_job.why));
             dp_state = 2;
+            dp_pre_clear();   /* (the looks are numbered anew) */
             dp_build();
             colo_log("launcher: the Pokédex: %d Pokémon from the later generations\n", dp_later);
-        } else if (dp_job.kind == 2 && dp_want == dp_job.key) {
-            dp_model_drop();
-            if (dp_job.ok) dp_model = dexmodel_load(ren, dp_job.data, dp_job.size, dp_job.why, sizeof dp_job.why);   /* (the model's now, or freed) */
+        } else if ((dp_job.kind == 2 || dp_job.kind == 4) && dp_want == dp_job.key) {
+            dp_model_take(dp_job.key, dp_job.data, dp_job.size, dp_job.ok, &dp_job.fit, dp_job.why, dp_job.ms);
             dp_job.data = NULL;
-            dp_model_key = dp_job.key; dp_model_failed = !dp_model;
-            if (!dp_model) { snprintf(dp_model_why, sizeof dp_model_why, "%s", dp_job.why); colo_log("launcher: the Pokédex: no model: %s\n", dp_job.why); }
-            stage_start(&dx_stage, 0);
+        } else if ((dp_job.kind == 2 || dp_job.kind == 4) && dp_job.ok) {   /* (not the shown one: read ahead, or moved on from) */
+            dp_pre_keep(dp_job.key, dp_job.data, dp_job.size, &dp_job.fit);
+            dp_job.data = NULL;
+        } else if (dp_job.kind == 2 || dp_job.kind == 4) {
+            dp_pre_bad[dp_pre_nbad++ % 8] = dp_job.key;
         } else if (dp_job.kind == 3 && dp_job.key < dp_n) {
             DpEnt* e = &dp[dp_job.key];
             if (dp_job.ok && !e->tex) e->tex = image(dp_job.data, dp_job.w, dp_job.h);
@@ -433,9 +538,18 @@ static void dp_view_make(void)
 {
     if (dp_filter >= dp_filters()) dp_filter = 0;
     const int found = dp_sel < 0 ? -1 - dp_sel : -1;   /* (dp_build: the entry chosen before, at its new place) */
-    dp_vn = 0;
-    for (int i = 0; i < dp_n; i++) if (dp_matches(&dp[i], dp_filter)) dp_view[dp_vn++] = i;
-    if (dq.order) qsort(dp_view, (size_t)dp_vn, sizeof *dp_view, dp_view_cmp);
+    /* why: the list was filtered and sorted again each frame, part of the Pokédex's 10 ms a frame on the console (HW log
+     * 2026-12-22, frames of 35-39 ms there). It depends only on the entries (dp_build), the filter and the search (dq):
+     * made again when one of them changed. */
+    static DexQuery v_q;
+    static int v_filter = -1, v_n = -1;
+    static unsigned v_gen = ~0u;
+    if (v_gen != dp_gen || v_filter != dp_filter || v_n != dp_n || memcmp(&v_q, &dq, sizeof dq)) {
+        v_gen = dp_gen; v_filter = dp_filter; v_n = dp_n; memcpy(&v_q, &dq, sizeof dq);
+        dp_vn = 0;
+        for (int i = 0; i < dp_n; i++) if (dp_matches(&dp[i], dp_filter)) dp_view[dp_vn++] = i;
+        if (dq.order) qsort(dp_view, (size_t)dp_vn, sizeof *dp_view, dp_view_cmp);
+    }
     for (int v = 0; v < dp_vn; v++) if (dp_view[v] == found) dp_sel = v;
     if (dq_refind) {   /* the search changed: the Pokémon shown, at its new place, else the first */
         dp_sel = 0;
@@ -726,30 +840,61 @@ static void dp_floor(float cx, float cy, float rx)
 
 /* the model of the chosen look: the disc's made here once asked for (its reads take ~2 s: the frame that asked shows
  * "Making" first), a later one by the worker */
+static float dp_size(const char* height);
+/* Starts the worker on a look's model (0: it has none, or the worker can't start now). */
+static int dp_model_job(const DpEnt* e, const DpLook* l, int key)
+{
+    if (dp_job.on || dp_state != 2) return 0;
+    dp_job.aspect = dp_aspect; dp_job.share = dp_size(l->m.height);
+    if (l->pack >= 0) {
+        memcpy(dp_job.path[0], dp_path[l->pack], sizeof dp_job.path[0]);
+        dp_job.blob = l->model; dp_job.key = key;
+        return dp_start(2);
+    }
+    if (e->later || l->form || !dx_disc) return 0;   /* (no model for it) */
+    /* why: the disc's model was read and baked on the UI thread: 17-202 ms of a frame at each Pokémon and 1242 ms at
+     * the first (console 2026-12-23, "dex: stage"); on the page's worker as the later generations' are */
+    const int motion = key % 3;
+    dp_job.national = l->m.national; dp_job.motion = motion && dx_has_walk(l->m.national) ? motion : 0; dp_job.key = key;
+    return dp_start(4);
+}
+/* While the shown model is there and the worker idle: the entries beside the chosen one read ahead (dp_pre), the next
+ * ones first. One job at a time; a sprite the list waits for goes first (dp_sprite starts it when the worker is free). */
+static void dp_read_ahead(void)
+{
+    if (dp_job.on || dp_state != 2 || dp_model_key != dp_want || dp_aspect <= 0) return;
+    static const int STEP[4] = {1, -1, 2, -2};
+    for (int k = 0; k < 4; k++) {
+        const int row = dp_sel + STEP[k];
+        if (row < 0 || row >= dp_vn) continue;
+        const DpEnt* e = &dp[dp_view[row]];
+        const DpLook* l = &dp_look[e->look];
+        const int key = dp_key(l);
+        if (key == dp_model_key || dp_pre_find(key) >= 0 || dp_pre_is_bad(key)) continue;
+        if (dp_model_job(e, l, key)) return;
+    }
+}
 static void dp_model_update(const DpEnt* e, const DpLook* l)
 {
     const int key = dp_key(l);
-    if (dp_model_key == key || dp_want != key || !dp_asked++) return;
-    if (l->pack >= 0) {
-        if (dp_job.on || dp_state != 2) return;
-        dp_model_drop();
-        memcpy(dp_job.path[0], dp_path[l->pack], sizeof dp_job.path[0]);
-        dp_job.blob = l->model; dp_job.key = key;
-        if (!dp_start(2)) { dp_model_key = key; dp_model_failed = 1; snprintf(dp_model_why, sizeof dp_model_why, TRF("out of memory")); }
+    if (dp_model_key == key) { dp_read_ahead(); return; }
+    if (dp_want != key) return;
+    static int asked_key = -1;
+    const int pre = dp_pre_find(key);
+    if (pre >= 0) {   /* (read ahead: shown from this frame on) */
+        if (asked_key != key) { asked_key = key; dp_model_asked = SDL_GetPerformanceCounter(); }
+        unsigned char* data = dp_pre[pre].data;
+        dp_pre[pre].data = NULL;
+        dp_model_take(key, data, dp_pre[pre].size, 1, &dp_pre[pre].fit, "", -1);
         return;
     }
+    if (!dp_asked++) return;
+    if (asked_key != key) { asked_key = key; dp_model_asked = SDL_GetPerformanceCounter(); }
+    if (l->pack < 0 && (e->later || l->form)) { dp_model_drop(); return; }   /* (no model for it) */
+    if (dp_job.on || dp_state != 2) return;   /* (one at a time: asked again next frame) */
     dp_model_drop();
-    if (e->later || l->form) return;   /* (no model for it) */
-    size_t size = 0;
-    const int motion = key % 3;
     dp_model_why[0] = 0;
-    unsigned char* payload = !dx_disc ? NULL : motion && dx_has_walk(l->m.national)
-        ? dexdisc_model_walk(dx_disc, l->m.national, dx_walks, motion == 2, &size, dp_model_why, sizeof dp_model_why)
-        : dexdisc_model(dx_disc, l->m.national, &size, dp_model_why, sizeof dp_model_why);
-    dp_model = payload ? dexmodel_load(ren, payload, size, dp_model_why, sizeof dp_model_why) : NULL;
-    dp_model_key = key; dp_model_failed = !dp_model;
-    stage_start(&dx_stage, 0);
-    if (!dp_model) colo_log("launcher: the Pokédex: no model for %d: %s\n", l->m.national, dp_model_why);
+    if (!dp_model_job(e, l, key)) { dp_model_key = key; dp_model_failed = 1; snprintf(dp_model_why, sizeof dp_model_why, "%s", l->pack < 0 && !dx_disc ? dx_why : TRF("out of memory")); }
 }
 
 /* How large a Pokémon stands on the stage, by its height ("2'04\"") as listed: 0.45 for the smallest to 1 for the
@@ -802,14 +947,34 @@ static void dp_draw_stage(const DpEnt* e, DpLook* l, float x, float y, float w, 
 
     const float mx = x + 8, my = y + (skin ? 84 : 78), mw = w - 16, mh = h - (skin ? 148 : 134);
     if (!skin) dp_floor(x + w / 2, my + mh - 34, mw * 0.4f);
+    dp_aspect = mw / mh;
     dp_model_update(e, l);
     dx_stage.at = (SDL_FRect){mx, my, mw, mh};
     const int key = dp_key(l), mine = dp_model && dp_model_key == key;
     /* turning and zoom ease to where the stick, a finger or a button put them */
     dp_yaw += (dx_stage.yaw - dp_yaw) * 0.3f; dp_pitch += (dx_stage.pitch - dp_pitch) * 0.3f; dp_zoom_shown += (dp_zoom - dp_zoom_shown) * 0.25f;
     int drawn = 0;
-    if (mine && !dp_fitted) { dexmodel_fit(dp_model, mw / mh, dp_size(l->m.height)); dp_fitted = 1; }
-    if (mine) {
+    frame_step("dex: ask");
+    /* (sent and framed a frame's share at a time, side by side (neither needs the other), one 8 ms budget for both: the
+     * page's own ~6 ms beside it stays inside a 60 Hz frame; drawn once both are done, the sprite until then. The fit
+     * waited for nothing but took the whole budget, so the upload began only after it: console run17, "dex: fit 8/9") */
+    const Uint64 b0 = SDL_GetPerformanceCounter();
+    if (mine && !dp_ph.up) {
+        const int done = dexmodel_upload(dp_model, 5);
+        const double t = (double)(SDL_GetPerformanceCounter() - b0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+        dp_ph.up_frames++; if (t > dp_ph.up_most) dp_ph.up_most = t;
+        if (done) dp_ph.up = fmax(dp_since_asked(), 0.001);
+    }
+    frame_step("dex: upload");
+    const double left = 8 - (double)(SDL_GetPerformanceCounter() - b0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+    if (mine && !dp_fitted && dp_fit_given && (fabsf(dp_fit_from.aspect - mw / mh) > 1e-4f || fabsf(dp_fit_from.share - dp_size(l->m.height)) > 1e-4f)) {
+        dp_fit_given = 0;   /* (framed by the worker for another view: once more, here) */
+        dexmodel_fit(dp_model, mw / mh, dp_size(l->m.height));
+    }
+    if (mine && !dp_fitted && (dp_fitted = dexmodel_fit_step(dp_model, mw / mh, dp_size(l->m.height), fmax(left, 0.5)))) dp_ph.fit = fmax(dp_since_asked(), 0.001);
+    frame_step("dex: fit");
+    if (mine && dp_ph.up && !dp_ph.ready && dexmodel_ready(dp_model)) dp_ph.ready = dp_since_asked();
+    if (mine && dp_fitted && dp_ph.up) {
         const int tw = (int)(mw * px), th = (int)(mh * px);
         if (!dx_stage.tex || dx_stage.tw != tw || dx_stage.th != th) {
             stage_free(&dx_stage);
@@ -819,7 +984,13 @@ static void dp_draw_stage(const DpEnt* e, DpLook* l, float x, float y, float w, 
         if (dx_stage.tex && dexmodel_draw(ren, dp_model, dx_stage.tex, tw, th, dp_yaw, dp_pitch, 1 / dp_zoom_shown, stage_time(&dx_stage))) {
             SDL_RenderCopyF(ren, dx_stage.tex, NULL, &(SDL_FRect){mx, my, mw, mh});
             drawn = 1;
+            if (dp_model_asked) {
+                colo_log("launcher: the Pokédex: model %d shown %.0f ms after it was asked for (taken %.0f, uploaded %.0f in %d frames, most %.1f ms a frame, framed %.0f, programs done %.0f)\n",
+                         key, dp_since_asked(), dp_ph.taken, dp_ph.up, dp_ph.up_frames, dp_ph.up_most, dp_ph.fit, dp_ph.ready);
+                dp_model_asked = 0;
+            }
         }
+        frame_step("dex: draw");
     }
     if (!drawn) {
         const int none = l->pack < 0 && (e->later || l->form);
@@ -1055,7 +1226,9 @@ static void draw_pokedex(void)
         fill(34, 124, 1212, 1, C->row_line, 255);
         text(F_H2, 40, 86, DP_TEXT, 255, LEFT, T_pokedex_title);
     }
+    frame_step("page");   /* (why: its first draw took 165 ms of a frame on the console: the parts named in the slow-frame line) */
     dx_load();
+    frame_step("dex: the disc");
     if (dx_n <= 0) {
         char why[300];
         snprintf(why, sizeof why, TRF("The Pokédex is read from your game disc, and it can't be: %s"), dx_why[0] ? TR(dx_why) : TR("the disc has no Pokémon data."));
@@ -1064,7 +1237,9 @@ static void draw_pokedex(void)
         return;
     }
     dp_update();
+    frame_step("dex: later generations");
     dp_view_make();
+    frame_step("dex: the list");
     dex_cry_tick();
     /* (loading and errors only: quiet, at the title line's right end; the new look: in the stage's foot, over it) */
     if (!skin && dp_state == 1) text(F_TINY, 1240, 96, DP_DIM, 255, RIGHT, "Reading the later generations...");
@@ -1077,9 +1252,16 @@ static void draw_pokedex(void)
     /* "Later generations" comes when the files are read: the list's rows are one place further in the focus then */
     if (dp_nf_was && nf != dp_nf_was && focused_kind == I_DEX) focus[page] += nf - dp_nf_was;
     dp_nf_was = nf;
+    static int counts[5];   /* (the filters' counts: made again as dp_view_make's list is, its same reasons) */
+    static DexQuery c_q;
+    static int c_n = -1;
+    static unsigned c_gen = ~0u;
+    if (c_gen != dp_gen || c_n != dp_n || memcmp(&c_q, &dq, sizeof dq)) {
+        c_gen = dp_gen; c_n = dp_n; memcpy(&c_q, &dq, sizeof dq);
+        for (int i = 0; i < 5; i++) { counts[i] = 0; if (i < nf) for (int k = 0; k < dp_n; k++) counts[i] += dp_matches(&dp[k], i); }
+    }
     for (int i = 0; i < nf; i++) {
-        int count = 0;
-        for (int k = 0; k < dp_n; k++) count += dp_matches(&dp[k], i);
+        const int count = counts[i];
         const float w = i == 4 ? lw : (lw - 6) / 2, fx = lx + (i & 1) * (w + 6), fy = top + (i / 2) * 34;
         char l[64]; snprintf(l, sizeof l, "%s  %d", TR(FILTER[i]), count);
         if (skin) { tab(I_DEXTAB, i, fx, top + (i / 2) * 42, w, 36, 10, F_SMALL, 8, l, i == dp_filter); continue; }
@@ -1130,13 +1312,16 @@ static void draw_pokedex(void)
     }
     if (!n) { if (dq_open) dq_draw(skin ? 904 : 880, top, skin ? 352 : 368, bottom - top); return; }
 
+    frame_step("dex: rows");
     const DpEnt* e = dp_current();
     if (dp_form >= dp_look_count(e)) dp_form = 0;
     dp_sel_national = dp_look[e->look].m.national;
     DpLook* l = dp_current_look();
     dp_draw_stage(e, l, skin ? 400 : 344, top, skin ? 484 : 520, bottom - top);
+    frame_step("dex: stage");
     if (dq_open) dq_draw(skin ? 904 : 880, top, skin ? 352 : 368, bottom - top);   /* (the search in the data's place) */
     else dp_draw_info(e, l, skin ? 904 : 880, top, skin ? 352 : 368, bottom - top);
+    frame_step("dex: info");
     if (skin && (dp_state == 1 || dp_why[0]))
         text_mid(F_TINY, 642, top + (bottom - top) - 78, DP_DIM, 255, CENTER, dp_state == 1 ? "Reading the later generations..." : fit(F_TINY, dp_why, 450));
 }

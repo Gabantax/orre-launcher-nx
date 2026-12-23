@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate tests, on the PC, of sms_gx's native skin (port patch 99zzzzzk, docs/native-skin.md 2.4). ASan + UBSan, < 2 s.
+# Gate tests, on the PC, of sms_gx's native skin (port patch 156, docs/native-skin.md 2.4). ASan + UBSan, < 2 s.
 # $1: the patched tree's ext/sms_gx/src (default: games/work/colosseum/tree/ext/sms_gx/src, after a build)
 #  stream_test: parse() taken out of the patched gx_fifo.cpp: the 0x50 commands at every split, `need`, bad headers,
 #               none run inside a display list
@@ -8,7 +8,7 @@ set -e
 D=$(cd "$(dirname "$0")" && pwd)
 G=$D/../../..
 X=${1:-$G/work/colosseum/tree/ext/sms_gx/src}
-grep -q 'skinHeaderOk' "$X/gx_internal.h" || { echo "FAIL: $X has no port patch 99zzzzzk (build first, or give a patched tree)"; exit 1; }
+grep -q 'skinHeaderOk' "$X/gx_internal.h" || { echo "FAIL: $X has no port patch 156 (build first, or give a patched tree)"; exit 1; }
 T=$(mktemp -d); trap 'rm -f "$T"/*; rmdir "$T"' EXIT
 python3 -I - "$X/gx_fifo.cpp" > "$T/parse_extract.inc" <<'PY'
 import sys

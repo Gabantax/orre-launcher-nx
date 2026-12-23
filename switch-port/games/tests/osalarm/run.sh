@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test of port patch 99zzzzzzs-host-switch-alarm-next-fire (tests/osalarm/harness.c says what it runs).
+# Gate test of port patch 171-host-switch-alarm-next-fire (tests/osalarm/harness.c says what it runs).
 # $1: the patched tree's host/ (default: games/work/colosseum/tree/host, after a build). Builds host/os.c's alarms as
 # patched and with the patch taken back out (patch -R: the code as it was), both for the Switch, drives both the same
 # way and compares every step's line; then the patched build with alarm_next spoiled once, which must differ.
@@ -7,7 +7,7 @@
 set -e
 D=$(cd "$(dirname "$0")" && pwd)
 H=${1:-$D/../../work/colosseum/tree/host}
-P=$D/../../port-patches/99zzzzzzs-host-switch-alarm-next-fire.patch
+P=$D/../../port-patches/171-host-switch-alarm-next-fire.patch
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/new" "$T/old/host" "$T/bin"
 for f in os.c colo.h game.h horizon.h; do

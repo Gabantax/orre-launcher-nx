@@ -1,9 +1,9 @@
 #!/bin/sh
 # Gate tests of the load-spike patches (2026-12-21, console profile of build 56027084: title -> save list):
-#   99zzzzzzu-host-switch-language-ahead      lang.c   the language members' overlays the same, made ahead or in place
-#   99zzzzzzv-host-switch-pack-sprites-into-tail packs.c poke_face/poke_body's added entries byte for byte the same
-#   99zzzzzzw-host-switch-fairy-picture-runs  fairy.c  the Fairy type's pictures the same (Colosseum and XD, real font)
-#   99zzzzzzx-host-switch-orre-gradient-same  panel.c  the panels' shades and gradients the same
+#   173-host-switch-language-ahead      lang.c   the language members' overlays the same, made ahead or in place
+#   174-host-switch-pack-sprites-into-tail packs.c poke_face/poke_body's added entries byte for byte the same
+#   175-host-switch-fairy-picture-runs  fairy.c  the Fairy type's pictures the same (Colosseum and XD, real font)
+#   176-host-switch-orre-gradient-same  panel.c  the panels' shades and gradients the same
 # Each harness is built from the files as patched ($1: a patched tree's host/, default games/work/colosseum/tree/host after
 # a build) and from a copy with the patch taken back out (patch -R: the code as it was), for the Switch (-D__SWITCH__),
 # under ASan/UBSan; run.sh compares what both made. Needs cc and the PC port's checkout (work/pokemon-colosseum).
@@ -24,8 +24,8 @@ for f in orrepanel.h orrelook.h i18n.h; do cp "$SW/games/src/host/$f" "$T/new/ho
 cp -r "$CO/ext/stb" "$T/new/ext/"; cp "$CO/ext/inter/Inter-SemiBold.ttf" "$T/new/host/"
 grep -q lang_ahead_take "$T/new/host/hdmodels.c" || { echo "loadspikes: $H/hdmodels.c hasn't the patches"; exit 1; }
 cp -r "$T/new" "$T/old"
-for p in 99zzzzzzx-host-switch-orre-gradient-same 99zzzzzzw-host-switch-fairy-picture-runs \
-         99zzzzzzv-host-switch-pack-sprites-into-tail 99zzzzzzu-host-switch-language-ahead; do
+for p in 176-host-switch-orre-gradient-same 175-host-switch-fairy-picture-runs \
+         174-host-switch-pack-sprites-into-tail 173-host-switch-language-ahead; do
     patch -s -R -p1 -d "$T/old" -i "$P/$p.patch"
 done
 # LOADSPIKES_MUTATE='<file>|<sed script>': a change to the patched copy only, to see the test catch it

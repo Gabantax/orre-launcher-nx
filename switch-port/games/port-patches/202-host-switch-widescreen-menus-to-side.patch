@@ -1,0 +1,75 @@
+# why: at 16:9 the Switch showed Colosseum's bag and shop in the 4:3 middle (user, 2026-12-23, console test: they
+# belong at the right edge). host/widescreen.c's at_edges gives a kind: 2 for the bag's and shop's windows (0x59-0x62:
+# all of it to the right edge as a block, so the list, the description and the Use/Give/Toss panel keep their places
+# to each other). The renderer's edge placement (GXPC_SetEdgeAnchor2D) takes the kind; 1 is the port's own (each
+# sprite to its side's edge), unchanged. The battle's menus stay in the middle (tried half way left, taken back).
+# Switch only (__SWITCH__): PC unchanged. COLO_WIDESCREEN_HUD=center turns it off with the other edge placement.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3021,7 +3021,8 @@
+ // 2D drawn through the game's own sprite camera (a perspective one it did not widen) that lies
+ // wholly on one side of the screen's centre goes to the screen edge on its side instead of
+ // staying in the 4:3 middle.
+-static bool s_edgeAnchor2D = false;
++// (Switch) 2: all of it to the right edge, as a block (the bag and the shop).
++static int s_edgeAnchor2D = 0;
+ 
+ // GXPC_NoteWidenedProjection (Pokemon XD, whose host widens its cameras itself in C_MTXPerspective): the projections
+ // that widening made, by their x and y scales. Once any is noted, a full-screen perspective draw counts as widened by
+@@ -3088,6 +3090,10 @@
+         if (s_split.on) wideAspect *= s_split.sx / s_split.sy;  // a split view's camera is narrower or wider
+         const bool narrow = s_widenedNoted ? !widenedByGame(p00, p11) : aspect < wideAspect;
+         if (narrow) m.clip = 1.0f / s_stretch;  // not widened by the game
++        if (narrow && s_edgeAnchor2D == 2 && !s_split.on) {
++            m.b = float(s_ox);
++            return m;
++        }
+         if (narrow && s_edgeAnchor2D && !s_split.on) {
+             float x0, x1;
+             const float W = float(EFB_W);
+@@ -5495,7 +5501,7 @@
+ 
+ void GXPC_SetEdgeAnchor2D(int on) {
+     flushBatch();
+-    s_edgeAnchor2D = on != 0;
++    s_edgeAnchor2D = on;
+ }
+ 
+ void GXPC_SetHud(int on) {
+diff --git a/host/gx_glue.cpp b/host/gx_glue.cpp
+--- a/host/gx_glue.cpp
++++ b/host/gx_glue.cpp
+@@ -101,5 +101,5 @@ void colo_shader_warmup_frame(void)
+ }
+ /* the battle status panels and the title's portraits at the screen edges (host/widescreen.c),
+  * as the frame's recorded drawing reaches them */
+-void colo_edge_anchor(u32 on) { GXPC_SetEdgeAnchor2D(on != 0); }
++void colo_edge_anchor(u32 on) { GXPC_SetEdgeAnchor2D((int)on); }   /* (1 the edges, 2 the Switch's: host/widescreen.c) */
+ }
+diff --git a/host/widescreen.c b/host/widescreen.c
+--- a/host/widescreen.c
++++ b/host/widescreen.c
+@@ -122,6 +122,11 @@
+  * 0x109, its other form) */
+ static int at_edges(u32 id)
+ {
++#ifdef __SWITCH__
++    /* (Switch, user 2026-12-23) the bag and the shop (0x59-0x62: the list, its pockets, the description and the
++     * Use/Give/Toss and quantity panels) as a block at the right edge: 2 (GXPC_SetEdgeAnchor2D's kinds) */
++    if (id >= 0x59 && id <= 0x62) return 2;
++#endif
+     return (id >= 0x45 && id <= 0x4A) || (id >= 0xF1 && id <= 0xF4) || id == 0xFF || id == 0x13 || id == 0x41 || id == 0x109;
+ }
+ 
+@@ -145,8 +152,8 @@
+     extern int colo_move_panel_skip(gptr window, gptr sprite);
+     if (colo_move_panel_skip(window, sprite)) return;   /* (the move window's labels: host/movecategory.c) */
+     static int depth;   /* a window's sprite callbacks draw sprites of their own */
+-    const int edges = depth == 0 && window && hud_edges() && at_edges(rd32(window + 4));
+-    if (edges) edge_anchor(1);
++    const int edges = depth == 0 && window && hud_edges() ? at_edges(rd32(window + 4)) : 0;
++    if (edges) edge_anchor((u32)edges);
+     depth++;
+     __real_winSpriteDraw(window, sprite);
+     depth--;

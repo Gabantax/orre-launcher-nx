@@ -176,7 +176,7 @@ struct Texture {
     int baseLevel = 0, maxLevel = 1000;
     bool made = false, failed = false, depth = false, compressed = false, rb = false, window = false, genMips = false;
     bool rt = false;  // (99zp) attached to a framebuffer before its image was made
-    // (99zv) GL_TEXTURE_SWIZZLE_*: what sampling returns per channel (a single-channel EFB copy reads R in all four)
+    // (patch 127) GL_TEXTURE_SWIZZLE_*: what sampling returns per channel (a single-channel EFB copy reads R in all four)
     DkImageSwizzle swz[4] = {DkImageSwizzle_Red, DkImageSwizzle_Green, DkImageSwizzle_Blue, DkImageSwizzle_Alpha};
     DkImage img;
     DkImageView view;

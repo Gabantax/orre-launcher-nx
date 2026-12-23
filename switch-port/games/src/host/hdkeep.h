@@ -1,4 +1,4 @@
-/* What each HD text picture holds (host/hdtext.c, port patch 99zh): the game lays its text out again every frame, mostly
+/* What each HD text picture holds (host/hdtext.c, port patch 120): the game lays its text out again every frame, mostly
  * the same glyphs at the same places, and each was composed and compared again. A glyph is recorded as long as nothing
  * has been written over it, so one found in the record is in the picture as it would be written now.
  * A write of a w x h cell at x, y (1x texels) puts zeros over x-2 .. x+w+2, y-1 .. y+h+1 and the glyph in the cell.

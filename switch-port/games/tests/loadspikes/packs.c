@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzzv-host-switch-pack-sprites-into-tail (tests/loadspikes/run.sh builds it twice:
+/* Gate test of port patch 174-host-switch-pack-sprites-into-tail (tests/loadspikes/run.sh builds it twice:
  * pokemonpacks.c as patched and as it was). Made-up pack Pokemon (faces and bodies of sizes 0..9 and up to 70 KB, some
  * missing), forms' faces and box pictures, and made-up poke_face.fsys / poke_body.fsys tables of contents on a fake disc;
  * extend_archive adds the entries, and what it hands colo_disc_rebuild (head, then tail) goes to argv[1]/<face|body>.bin

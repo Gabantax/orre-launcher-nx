@@ -1,0 +1,50 @@
+# why (Switch): an indirect stage's offset (XD's full-screen heat shimmer, 1.25 ms a frame at 1.5x on the console)
+# converted the matrix uniform to int six times per fragment and multiplied in 32-bit integers (three XMADs each). The
+# entries are k / 1024, so the dot products of 1024 * m with the 8-bit texel are whole numbers below 2^20, exact in
+# float; the shifts after them stay integer. Bit for bit the same (games/tests/tevconvert, matrices as gx_render.cpp
+# uploads them). uam, the shimmer program: 117 instructions / cost 196 -> 112 / 155 with patch 167. SMS_GX_IND_FLOAT=1
+# turns it on; off by default, so Colosseum is unchanged; XD turns it on (horizon.c).
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -511,6 +511,22 @@
+     return on != 0;
+ }
+ #endif
++#ifdef __SWITCH__
++// why (patch 169, SMS_GX_IND_FLOAT=1 on, off by default; XD turns it on in horizon.c): an indirect stage's offset is the s.10 matrix times the indirect texel, in
++// integers: per fragment six float-to-int conversions of the matrix (a uniform) and six 32-bit multiplies (three XMADs
++// each). XD's heat shimmer is a full-screen quad of that (1.25 ms a frame at 1.5x on the console, 2026-12-21). The
++// matrix entries arrive as k / 1024 (gx_render.cpp), so times 1024 they are whole numbers, and with a texel of 0-255
++// (format 8 bits) every product and sum is a whole number below 2^20: the dot products in float are exact, and
++// floatBitsToInt(d + 1.5 * 2^23) - 0x4B400000 gives the integer d. The shifts after it stay integer.
++static bool indFloatOn() {
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_IND_FLOAT");
++        on = e && e[0] == '1';
++    }
++    return on != 0;
++}
++#endif
+ static std::string genFS(const ShaderKey& k) {
+     std::string s = kFsHeader;
+ #ifdef __SWITCH__
+@@ -588,6 +604,17 @@
+                     // shifted by the matrix's exponent and kept to the coordinate's 24 bits. Shifted 24 or
+                     // more, nothing is left (Sunshine's goop bubbles, ms_raku_indawa, use an exponent of 29).
+                     uint32_t m = mid - 1;
++#ifdef __SWITCH__
++                    if (fmt == 0 && indFloatOn())  // (patch 169) iv is -128..255
++                        snprintf(buf, sizeof buf,
++                                 "    vec3 fv = vec3(iv), m0 = u_indmtx[%u].xyz * 1024.0, m1 = u_indmtx[%u].xyz * 1024.0;\n"
++                                 "    ivec2 it = (floatBitsToInt(vec2(dot(m0, fv), dot(m1, fv)) + 12582912.0) - 0x4B400000) >> 3;\n"
++                                 "    int sc = int(u_indmtx[%u].w);\n"
++                                 "    it = sc >= 32 ? ivec2(0) : sc >= 0 ? it << sc : it >> -sc;\n"
++                                 "    vec2 off = vec2((it << 8) >> 8) / 128.0;\n",
++                                 m * 2, m * 2 + 1, m * 2);
++                    else
++#endif
+                     snprintf(buf, sizeof buf,
+                              "    ivec3 m0 = ivec3(u_indmtx[%u].xyz * 1024.0), m1 = ivec3(u_indmtx[%u].xyz * 1024.0);\n"
+                              "    ivec2 it = ivec2(m0.x * iv.x + m0.y * iv.y + m0.z * iv.z, m1.x * iv.x + m1.y * iv.y + m1.z * iv.z) >> 3;\n"

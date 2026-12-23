@@ -1,4 +1,4 @@
-/* The Switch port has no GBA link: mGBA is not built (port patch 99w), so the GBA core's functions (ext/gba_link/colo_gba.h)
+/* The Switch port has no GBA link: mGBA is not built (port patch 116), so the GBA core's functions (ext/gba_link/colo_gba.h)
  * answer for a GBA that can't be made. gba.c logs colo_mgba_new's reason and leaves the socket empty, as with no cable; the
  * rest is only ever called for a core that exists. */
 #ifdef __SWITCH__

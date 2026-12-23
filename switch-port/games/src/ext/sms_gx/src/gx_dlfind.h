@@ -1,4 +1,4 @@
-// The next display-list call in a FIFO stretch, for GXPC_DlSnapRefresh (port patch 99zj): the first q' >= q, q' + 9 <= end,
+// The next display-list call in a FIFO stretch, for GXPC_DlSnapRefresh (port patch 122): the first q' >= q, q' + 9 <= end,
 // with q'[0] == 0x40 and q'[1] & 0xF0 == 0xE0 (0: none). Both bytes are looked at together, 16 places at a time:
 // memchr for 0x40 alone stopped at every float of 2.0 to 4.0 in the stretch. Test: games/tests/opt/dlfind_test.c.
 #pragma once

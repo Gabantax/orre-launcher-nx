@@ -1,4 +1,4 @@
-// Native skin (port, Switch; port patch 99zzzzzk, docs/native-skin.md 2.4): skinned (envelope) models drawn from meshes
+// Native skin (port, Switch; port patch 156, docs/native-skin.md 2.4): skinned (envelope) models drawn from meshes
 // the GX thread keeps, with one palette of matrices per draw, instead of a batch per part with ten matrix loads each.
 //
 // The game's side (host/nativeskin.c) calls the GXSkin_* functions of gx_skin.h on the game's thread. They write commands

@@ -123,9 +123,32 @@ with the old behaviour (`settings.txt`): `COLO_COOP_BOUND_VIEWS=0`, `COLO_COOP_P
 
 ## Renderer and effect switches
 
-The games and the launcher draw with deko3d (`games/src/ext/sms_gx/src/gldk/`, port patch 99b). Switches for move effects,
+The games and the launcher draw with deko3d (`games/src/ext/sms_gx/src/gldk/`, port patch 100). Switches for move effects,
 all off by default and meant to keep the look: `SMS_GX_FX_FAST=1`, `SMS_GX_FX_NATIVE=3`, `SMS_GX_FX_LOWRES=1`,
 `SMS_GX_FX_OPAQUE=1`.
+
+## Loading and saving
+
+Entering a place without long frames (`settings.txt` switches give the old behaviour back, for comparing):
+
+- A file is decompressed in slices of `COLO_FSYS_SLICE_MS` (3 ms a frame; `0`: a whole file at once, as the games do).
+  XD: its decomp patch 95. Colosseum: decomp patch 45, where the decode job keeps its place and goes on at its next
+  turn; the output is the same byte for byte (`games/tests/lzssslice/run.sh`).
+- The shader order file (`cache/shader-keys.bin.order`) is written by a thread of its own, not inside the frame
+  (port patch 207; `SMS_GX_DK_ORDER_INLINE=1`).
+- On deko3d a material this console has never made is compiled on the spot, about 0.1 s once, instead of in the
+  background with its draws left out until it is done (port patch 208; `SMS_GX_DK_NEW_SYNC=0`).
+- The game's save is written by a thread of its own; the game polls it as on the console (port patch 200;
+  `COLO_CARD_ASYNC=0`; `games/tests/cardasync/run.sh`).
+
+## Widescreen menus (Colosseum)
+
+At 16:9 Colosseum's summary pages, PC, PC box, P*DA and world map are laid out on 848 columns instead of standing in
+the 4:3 middle (port patches 201 to 205, `games/src/host/ws848.c`; `COLO_WIDESCREEN_848=0` off). The bag and the shop
+sit at the right edge as a block and show 10 and 12 rows instead of 8 and 10 (port patch 206, decomp patches 9982 and
+9983). Title, party menu, field menu and battle are unchanged. The layout numbers in `games/src/host/ws848.h` are made
+by `games/ws848_table.py` from a community widescreen patch applied to your own disc: numbers only, none of its code
+or pictures. Test: `games/tests/ws848/run.sh`. `COLO_WIDESCREEN_HUD=center` puts the edge placement back to the middle.
 
 ## In-game menus
 

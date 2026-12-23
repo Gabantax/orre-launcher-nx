@@ -1605,8 +1605,8 @@ int tb_card_give(TbCard* c, const uint8_t* bytes, int* area, int* box, int* slot
 
 /* ------------------------------------------------------------------ a trade's arrival (online-trades.js tradeEvolution, arrival-show.js arrivalLines)
  * What the PC launcher sends the running game when a traded Pokémon is in the save, as the text of the game's "arrive" command
- * (games/port-patches 99i): its place, who it is, whether it evolves by this trade, and the lines the notice and the card show. On
- * the Switch it is put in a file the game reads at its start (patch 99i). Checked against the PC's by launcher/test/arrival-test.sh. */
+ * (games/port-patches 107): its place, who it is, whether it evolves by this trade, and the lines the notice and the card show. On
+ * the Switch it is put in a file the game reads at its start (patch 107). Checked against the PC's by launcher/test/arrival-test.sh. */
 /* the trade evolutions by Colosseum's species: item (0 any), into, and the species it must be traded for (0 any) */
 static const int TRADE_EVO[][4] = {
     {61, 187, 186, 0}, {64, 0, 65, 0}, {67, 0, 68, 0}, {75, 0, 76, 0}, {79, 187, 199, 0}, {93, 0, 94, 0}, {95, 199, 208, 0}, {117, 201, 230, 0},

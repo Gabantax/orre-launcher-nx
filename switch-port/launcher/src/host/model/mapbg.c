@@ -89,6 +89,7 @@ typedef struct {
     float cground;   /* the ground under the title's (tx, tz) */
     SDL_Texture* tex, * fg;   /* the place and the cast (SUPER times the screen) */
     int tw, th, fw, fh, still_made;
+    long drawn30;   /* (the 30 Hz step last drawn behind a page: mapbg_draw; -1 none) */
     double since, last;
     int revealed; double up_at;   /* (the fade-in waits for the Pokémon, so none pops up in it) */
     double shown;   /* when it was revealed: its fade-in (its clock, `since`, runs from when it was up: moving when first seen) */
@@ -100,7 +101,7 @@ typedef struct {
 } Scene;
 /* Two scenes, one a game's: the shown one and the other game's, kept (mapbg_park) or made beside it (mapbg_prepare). `bg`
  * and `cast` name the shown one's on the main thread, and on a reader's thread the one it was started for. */
-static Scene scene_[2] = {{.mode = -1}, {.mode = -1}};
+static Scene scene_[2] = {{.mode = -1, .drawn30 = -1}, {.mode = -1, .drawn30 = -1}};
 static int shown_slot;
 static __thread int thread_slot = -1;   /* (a reader's: its scene) */
 #define SLOT (thread_slot >= 0 ? thread_slot : shown_slot)
@@ -134,6 +135,12 @@ static Cast cast_[2] = {{.nforced = -1}, {.nforced = -1}};
 #define cast (cast_[SLOT])
 
 static int offscreen;   /* mapbg_prepare's draw: into the place's own picture only */
+/* why: the console's title had 71-248 ms and one 1002 ms frame inside mapbg_draw (run X1, launcher.c's "a slow frame"),
+ * and its one "place" step could not say whether the warm-up, the cast or the render took it. The caller's step clock
+ * (mapbg_step_hook) gets the parts by name; none set (the tests): nothing. Log only. */
+static void (*step_hook)(const char*);
+void mapbg_step_hook(void (*f)(const char*)) { step_hook = f; }
+static void part_step(const char* what) { if (step_hook) step_hook(what); }
 static int quitting(void) { return __atomic_load_n(&bg.quit, __ATOMIC_ACQUIRE); }
 static int showing_black, hold_reveal;   /* the shown scene still black (both are then made at full speed), and held for the other's */
 static double slice_ms(void) { return showing_black ? 1e6 : mapbg_slice_ms; }
@@ -670,7 +677,7 @@ static void free_current(void)
     cast.stamp = -1; cast.checked = 0;
     const int mode = bg.mode;
     memset(&bg, 0, sizeof bg);
-    bg.mode = mode;
+    bg.mode = mode; bg.drawn30 = -1;
 }
 
 static int read_mode(const char* dir);
@@ -689,7 +696,7 @@ void mapbg_park(void)
     else {
         if (bg.tex) SDL_DestroyTexture(bg.tex);
         if (bg.fg) SDL_DestroyTexture(bg.fg);
-        bg.tex = bg.fg = NULL; bg.tw = bg.th = bg.fw = bg.fh = 0; bg.still_made = 0;
+        bg.tex = bg.fg = NULL; bg.tw = bg.th = bg.fw = bg.fh = 0; bg.still_made = 0; bg.drawn30 = -1;
     }
     other_slot_ready();
     shown_slot ^= 1;
@@ -746,6 +753,19 @@ static int read_mode(const char* dir)
 }
 
 /* ---- the camera */
+/* why (test aid): COLO_TITLE_SUPER=<1.0-2.0> (launcher-env.txt) draws the title's shot at that size instead of SUPER, for a
+ * measurement of what the GPU's time owes to pixels (a console A/B run); never set in a release, the default is SUPER */
+static float title_super(void)
+{
+    static float v = -1;
+    if (v < 0) {
+        const char* e = getenv("COLO_TITLE_SUPER");
+        const float f = e ? (float)atof(e) : 0;
+        v = f >= 1.0f && f <= 2.0f ? f : SUPER;
+        if (v != SUPER) colo_log("mapbg: the title's shot at %.2f times the screen (COLO_TITLE_SUPER, a test)\n", v);
+    }
+    return v;
+}
 static void look_at(float* v, const float* e, const float* t)
 {
     float f[3] = {t[0] - e[0], t[1] - e[1], t[2] - e[2]};
@@ -944,7 +964,9 @@ static void cast_arrange(Member* m, int n, int party, const Place* pl)
 /* the cast's job, polled each frame once the place is up, whether the place is drawn live or still: a changed save
  * starts it again; its models are uploaded one a frame; then it replaces the one shown. Returns 1 when it uploaded or
  * changed the cast this frame (that frame's time is not the place's cost; a still place is drawn again). */
-static int cast_poll(SDL_Renderer* ren, const Place* pl)
+/* where dexmodel_warm draws a model's first draws (the place's target, its camera): NULL while the place itself is warmed */
+typedef struct { SDL_Texture* tex; int w, h; const float *view, *proj; } WarmTo;
+static int cast_poll(SDL_Renderer* ren, const Place* pl, const WarmTo* wt)
 {
     if (cast.save[0] && cast.nforced < 0 && cast.checked++ % 120 == 0) {   /* (the save's time every two seconds) */
         struct stat st;
@@ -960,6 +982,10 @@ static int cast_poll(SDL_Renderer* ren, const Place* pl)
     if (cast.on && __atomic_load_n(&cast.done, __ATOMIC_ACQUIRE)) { pthread_join(cast.thread, NULL); cast.on = 0; cast.loading = 1; }
     if (!cast.loading) return 0;
     if (cast.nnext > 0 && cast.next[cast.nnext - 1].m && !dexmodel_upload(cast.next[cast.nnext - 1].m, slice_ms())) return 1;   /* (its buffers, a share a frame) */
+    /* its first draws (textures made, vertices sent), a share a frame, before the cast is swapped in: the new members all
+     * drawn first in the frame they came on the screen took up to 98 ms of it on the console (dexmodel_warm) */
+    if (cast.nnext > 0 && cast.next[cast.nnext - 1].m && dexmodel_cold(cast.next[cast.nnext - 1].m) > 0 &&
+        (!wt || !dexmodel_warm(ren, wt->tex, wt->w, wt->h, wt->view, wt->proj, cast.next[cast.nnext - 1].m, slice_ms()))) return 1;
     if (cast.nnext < cast.np) {
         const int i = cast.nnext;
         char why[160] = "";
@@ -1072,6 +1098,7 @@ int mapbg_up(int xd) { return bg.mode != BG_OFF && bg.state == S_UP && bg.xd == 
 
 int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, double now, int dark, float px)
 {
+    part_step(offscreen ? "other: before" : "place: before");   /* (the caller's work up to here: the other's party and hero, mapbg_prepare) */
     xd = xd != 0;
     const int title = bg.want_title;
     bg.want_title = 0;
@@ -1141,20 +1168,37 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
     if (!offscreen) {   /* the screen's real rate with the place up, and where a frame's time went, every 600 frames */
         static float sum, worst; static int frames, late;
         if (dt > 0) { sum += dt; frames++; late += dt > 0.020f; if (dt > worst) worst = dt; }
+        /* why: which frames are late, with their time, so a slow one lines up with what the log says beside it (a game
+         * switch, a load) instead of only the count every 600 frames */
+        static int told;
+        if (dt > 0.034f && told < 8) { told++; colo_log("mapbg: a late frame: %.0f ms (%.1f s after the place came up)\n", dt * 1000, now - bg.since); }
         if (frames == 600) {
             DexStats ds;
             dexmodel_stats(&ds);
             const int r = ds.renders > 0 ? ds.renders : 1;
-            char gpu[32] = "not measured";
-            if (ds.gpu_n) snprintf(gpu, sizeof gpu, "%.2f ms", ds.gpu_ms / ds.gpu_n);
+            char gpu[160] = "not measured";
+            if (ds.gpu_n) snprintf(gpu, sizeof gpu, "%.2f ms (clear %.2f, depth pre-pass %.2f, solid %.2f, see-through %.2f, shadows %.2f)", ds.gpu_ms / ds.gpu_n,
+                                   ds.gpu_part_ms[0] / ds.gpu_n, ds.gpu_part_ms[1] / ds.gpu_n, ds.gpu_part_ms[2] / ds.gpu_n, ds.gpu_part_ms[3] / ds.gpu_n,
+                                   ds.gpu_part_ms[4] / ds.gpu_n);
             colo_log("mapbg: %.1f fps, %d of 600 frames late, worst %.0f ms\n", frames / sum, late, worst * 1000);
             /* the main thread per drawn place: SDL's queue before it, moving vertices, the meshes' GL calls, the shadows'; the
              * GPU's time for it (timer query) */
             colo_log("mapbg: a frame: place %dx%d, %.2f ms (flush %.2f, skin %.2f, draw %.2f, shadows %.2f; %d draws, %lld vertices moved), gpu %s\n",
                      bg.tw, bg.th, bg.costs ? bg.cost / bg.costs : 0.0, ds.flush_ms / r, ds.skin_ms / r, ds.draw_ms / r, ds.shadow_ms / r, ds.draws / r, ds.verts / r,
                      gpu);
+            /* why: the moved meshes' buffer uploads (dexmodel.c send_moved: how many took a new gldk memory block), the meshes
+             * culled off the view (dexmodel.c box_outside) and the whole
+             * frame's 2D side (lgfx: flushes, draw calls, vertices over these 600 frames), so the title's cost can be split
+             * on the console. Log only. */
+            char twod[160] = "";
+#ifdef LGFX_REMAP_H
+            const LgfxStats ls = lgfx_TakeStats(ren);
+            if (ls.frames) snprintf(twod, sizeof twod, ", lgfx %.1f flushes, %.1f draws, %.0f vertices a frame over %u frames", ls.flushes / (double)ls.frames, ls.draws / (double)ls.frames, ls.vertices / (double)ls.frames, ls.frames);
+            else snprintf(twod, sizeof twod, ", lgfx %u flushes, %u draws, %u vertices (no present)", ls.flushes, ls.draws, ls.vertices);   /* (the PC test) */
+#endif
+            colo_log("mapbg: uploads %.1f a render (%.1f KiB, %.1f new blocks), %.1f meshes culled, %.1f depth pre-pass draws%s\n", ds.uploads / (double)r, ds.upload_bytes / 1024.0 / r, ds.fresh / (double)r, ds.culled / (double)r, ds.zdraws / (double)r, twod);
             bg.cost = 0; bg.costs = 0;
-            sum = worst = 0; frames = late = 0;
+            sum = worst = 0; frames = late = 0; told = 0;
         }
     }
     bg.title_to = title ? 1.0f : 0.0f;
@@ -1182,13 +1226,37 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
      * Colosseum, the place turned still, a still place never polled again, so the title stayed without its Pokémon
      * (and unmoving) until the camera moved to the menu. Now: polled every frame, a frame that uploaded is not
      * measured, and a new cast is drawn even on a still place. */
-    const int cast_busy = cast_poll(ren, pl);
-    if (cast_busy) bg.still_made = 0;
-    const float super = bg.title_to >= 0.5f ? SUPER : SUPER_MENU;
+    const float super = bg.title_to >= 0.5f ? title_super() : SUPER_MENU;
     const int w = (int)(1280 * px * super), h = (int)(720 * px * super);
+    if (bg.tw != w || bg.th != h) bg.drawn30 = -1;   /* (a new picture: drawn before it is kept) */
     if (!target(ren, &bg.tex, &bg.tw, &bg.th, w, h)) return 0;
+    /* why: the place's first render made every texture image and sent every mesh in one frame: the other game's title took
+     * 229 ms of a frame on the console (2026-12-22, run A2). Its meshes are drawn once beforehand, a frame's share at a time
+     * (dexmodel_warm; all at once while the screen is black, slice_ms), and the place is drawn for real (and revealed) once
+     * all are warm. Then the cast's members the same way (cast_poll). */
+    part_step(offscreen ? "other: setup" : "place: setup");
+    int place_cold = 0;
+    {
+        const Uint64 w0 = SDL_GetPerformanceCounter();
+        const double budget = slice_ms();
+        for (int i = 0; i < bg.nmodels && !place_cold; i++) {
+            if (dexmodel_cold(bg.model[i]) <= 0) continue;
+            const double used = (SDL_GetPerformanceCounter() - w0) * 1000.0 / SDL_GetPerformanceFrequency();
+            if (used >= budget || !dexmodel_warm(ren, bg.tex, w, h, view, proj, bg.model[i], budget - used)) place_cold = 1;
+        }
+    }
+    part_step(offscreen ? "other: warm" : "place: warm");
+    const WarmTo wt = {bg.tex, w, h, view, proj};
+    const int cast_busy = cast_poll(ren, pl, place_cold ? NULL : &wt);
+    part_step(offscreen ? "other: cast" : "place: cast");
+    if (cast_busy || place_cold) bg.still_made = 0;
     const int offscreen_idle = offscreen && (cast.on || cast.loading);   /* (made off the screen: drawn only once its cast is in, to compile) */
-    if (!offscreen_idle && (!still || !bg.still_made || moving)) {   /* (live: every frame, never frozen; still only as settings.txt asks) */
+    /* why: behind a menu page (dexmodel_lerp 0, home.h) the place moves at its motion's own 30 fps, so it is drawn only
+     * when that step changes and the picture kept in bg.tex is shown in between: half its render cost while a page is open
+     * (console 2026-12-23: "place: render" 5-67 ms a frame behind the Pokédex). The camera's move is drawn every frame. */
+    const long step30 = (long)floor((now - bg.since) * 30);
+    const int same30 = !dexmodel_lerp && !moving && bg.revealed && bg.drawn30 == step30;
+    if (!same30 && (!place_cold || bg.revealed) && !offscreen_idle && (!still || !bg.still_made || moving)) {   /* (revealed by its 6 s limit: drawn whole) */   /* (live: every frame, never frozen; still only as settings.txt asks) */
         const Uint64 from = SDL_GetPerformanceCounter();
         const int nc = cast_actors(pl, now - bg.since, parts + bg.nmodels);   /* (in the menus too) */
         {   /* the shadows fall towards the title camera and to its left, where they show (fixed in the room, so they
@@ -1199,7 +1267,10 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
             const float bx = fx / l, bz = fz / l, rx = bz, rz = -bx;   /* towards the camera, and its right */
             dexmodel_shadows(bg.nmodels, cast_floor, bx * 0.45f - rx * 0.55f, bz * 0.45f - rz * 0.55f);
         }
-        if (!dexmodel_draw_scene(ren, bg.tex, w, h, view, proj, parts, bg.nmodels + nc)) return 0;
+        const int drew = dexmodel_draw_scene(ren, bg.tex, w, h, view, proj, parts, bg.nmodels + nc);
+        bg.drawn30 = drew ? step30 : -1;
+        part_step(offscreen ? "other: render" : "place: render");
+        if (!drew) return 0;
         bg.still_made = !moving && !dexmodel_waiting();   /* (a part still compiling: drawn again until it is in) */
         if (!cast_busy) { bg.cost += (SDL_GetPerformanceCounter() - from) * 1000.0 / SDL_GetPerformanceFrequency(); bg.costs++; }
         /* (It used to turn to every second frame over 6 ms, and to a frozen picture over 24: the console's title froze. Its
@@ -1207,7 +1278,7 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
     }
     if (!bg.revealed) {   /* (unseen until the cast is read, loaded and compiled; 6 s at most. Its clock runs meanwhile: the
                            * camera's swing and the Pokémon move already when it fades in; it used to start at the reveal) */
-        if (!((cast.on || cast.loading || dexmodel_waiting() || (hold_reveal && !offscreen)) && now - bg.up_at < (hold_reveal ? 9 : 6))) { bg.revealed = 1; bg.shown = now; if (!offscreen) showing_black = 0; }
+        if (!((cast.on || cast.loading || place_cold || dexmodel_waiting() || (hold_reveal && !offscreen)) && now - bg.up_at < (hold_reveal ? 9 : 6))) { bg.revealed = 1; bg.shown = now; if (!offscreen) showing_black = 0; }
     } else if (bg.warm < 1000) bg.warm++;
     if (offscreen) return 1;   /* (mapbg_prepare: made and moving, not shown) */
     const float in = bg.revealed ? ease((float)(now - bg.shown) / 0.8f) : 0;

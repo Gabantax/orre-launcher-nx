@@ -44,6 +44,26 @@ static void nui_ready(void)
 }
 /* each frame before C is taken: the skin for the shown game; ld->pal follows it */
 static const LPalette* nui_classic_pal[2];
+/* why: nui_place (and nui_prepare_other, for the other game) read card-slot from the SD card every frame, 4-43 ms in most
+ * slow frames of the console's menu (2026-12-23 HW log, "place: the save's path"). While the launcher runs only it writes
+ * card-slot (slot_use; no game runs beside it), so a game's path is read again only after a slot_use; a new start reads
+ * each once. Kept per game (gctx), so a game switch takes the other game's own. */
+static const char* nui_save_path(const typeof(*gm)* g)
+{
+    static char save[2][460];
+    static unsigned writes[2];
+    static int read[2];
+    const int k = g == &gctx[1];
+    if (!read[k] || writes[k] != card_slot_writes) {
+#ifdef ORRE_LAUNCHER
+        save_dat_path_of(g, save[k], sizeof save[k]);
+#else
+        save_dat_path(save[k], sizeof save[k]);   /* (one game: gm) */
+#endif
+        writes[k] = card_slot_writes; read[k] = 1;
+    }
+    return save[k];
+}
 /* The Orre Launcher: the other game's title made beside the shown one (model/mapbg.c mapbg_prepare), from 1.5 s after
  * the shown one came up (its start isn't slowed), or at once while a switch waits for it; its disc looked for once.
  * Then the switch (Y) shows it at once. gsw_other_ready: launcher.c's game switch waits for it. */
@@ -52,10 +72,12 @@ static void nui_prepare_other(double t)
 #ifdef ORRE_LAUNCHER
     static char iso[2][512]; static int looked[2];
     if (ngctx < 2 || page != P_PLAY) { mapbg_hold(0); return; }
+#ifdef PF_S
+    if (pf_busy()) return;   /* (why: Play's fade: the launcher is leaving, the other title's 60-360 ms frames would only make the fade jerk) */
+#endif
     const int o = gm == &gctx[0] ? 1 : 0;
     if (!looked[o]) { looked[o] = 1; if (!disc_in(gctx[o].dir, iso[o], sizeof iso[o])) iso[o][0] = 0; }
-    char save[460];
-    save_dat_path_of(&gctx[o], save, sizeof save);
+    const char* save = nui_save_path(&gctx[o]);
     static TitleHeroSpec hero;   /* (read once a switch: two small files) */
     static int hero_of = -1;
     if (hero_of != o) { title_hero_other(&gctx[o], &hero); hero_of = o; }
@@ -68,14 +90,26 @@ static void nui_prepare_other(double t)
 static int nui_place(double t)   /* (model/mapbg.c) */
 {
     if (disc_problem || applet_mode || !disc[0]) return 0;
-    char save[460];
-    save_dat_path(save, sizeof save);
+    frame_step("page");   /* (why: the slow-frame line names the place's own steps apart, 2026-12-23: "page 39" before it) */
+    const char* save = nui_save_path(gm);
+    frame_step("place: the save's path");
     mapbg_generations(ORRE_DIR "/generations");   /* (its later generations' Pokémon with their models: both games') */
     mapbg_party(save);   /* (the title shows this save's party) */
     title_hero_push();   /* (and the hero Customize says the story is played as: titlehero.h) */
     /* (1 also while it is on its way: the shade alone until then, not the drifting rounds for a moment and then the place) */
+    frame_step("place: party and hero");
+    mapbg_step_hook(frame_step);   /* (its parts by name: "place: warm" ...) */
+    /* why: the place's Pokémon move at 60 fps only while the title or the main menu is in front; behind a page (the
+     * user, 2026-12-23: performance) and for the other game's title made unseen beside it, at their motion's own 30 fps,
+     * skinned on every second frame. The time runs on the same: a page's change steps the pose by half a frame at most.
+     * dexmodel_lerp back to 1 after it: the Pokédex's and the Story editor's models keep 60. */
+    dexmodel_lerp = page == P_PLAY;
     const int up = mapbg_draw(ren, !strcmp(gm->id, "xd"), disc, gpath(""), t, 1, px);
+    frame_step("place");
+    dexmodel_lerp = 0;
     nui_prepare_other(t);
+    dexmodel_lerp = 1;
+    frame_step("other place");
     return up || mapbg_coming();   /* (1: the dark look, the only one now) */
 }
 static void nui_apply(void)

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Gate test of port patch 99zzzzzzzb-sms-gx-switch-proj-select (SMS_GX_PROJ_SELECT), on the PC, ~2 s.
+# Gate test of port patch 177-sms-gx-switch-proj-select (SMS_GX_PROJ_SELECT), on the PC, ~2 s.
 #   run.sh [TREE]     TREE: a prepared game tree with the patch (default games/work/xd/tree; Colosseum's is the same file)
 # - generator: sms_gx's own genFS (tevranges/make_dump.py cuts it out of TREE's gx_shader.cpp) and the one before the
 #   patch (the patch taken back from that file) write every program of both games' seeds:
-#     SMS_GX_PROJ_SELECT=0: byte for byte the old sources, with 99zzzzzt/v/w off and on;
+#     SMS_GX_PROJ_SELECT=0: byte for byte the old sources, with patch 167/v/w off and on;
 #     default: each program differs from the old one only in proj()'s line, and no program keeps the `?:` one.
 # - GL (llvmpipe, tevranges/fseq.c, every output float and discard compared): the arena floor's programs (Colosseum
 #   seed 732 731 961 1428 1429) and a program reading v_tc7, whose q fseq's vertex shader makes 0 (the case the
-#   select exists for), old vs new, with 99zzzzzt/v/w off and on. Negative control: proj() without its q == 0 case
+#   select exists for), old vs new, with patch 167/v/w off and on. Negative control: proj() without its q == 0 case
 #   must be caught on the v_tc7 program.
 # Needs gcc, g++, patch, python3, libEGL/libGL with Mesa's surfaceless platform on the host; from the VS Code
 # sandbox it runs itself on the host (flatpak-spawn), its files in a temporary folder there (tmpfs: ~25000 files).
@@ -16,10 +16,10 @@ if command -v flatpak-spawn >/dev/null 2>&1 && [ -f /.flatpak-info ]; then exec 
 D=$(cd "$(dirname "$0")" && pwd)
 G=$(dirname "$(dirname "$D")")
 TREE=${1:-$G/work/xd/tree}
-P=$G/port-patches/99zzzzzzzb-sms-gx-switch-proj-select.patch
+P=$G/port-patches/177-sms-gx-switch-proj-select.patch
 SRC=$TREE/ext/sms_gx/src/gx_shader.cpp
 W=${PROJSELECT_TMP:-$(mktemp -d)}
-grep -q projSelectOn "$SRC" || { echo "FAIL: $TREE has no 99zzzzzzzb (projSelectOn)"; exit 1; }
+grep -q projSelectOn "$SRC" || { echo "FAIL: $TREE has no patch 177 (projSelectOn)"; exit 1; }
 host() { sh -c "$1"; }
 rm -rf "$W"; mkdir -p "$W/old/ext/sms_gx/src"
 patch -s -R -o "$W/old/ext/sms_gx/src/gx_shader.cpp" "$SRC" "$P"

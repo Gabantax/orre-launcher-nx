@@ -1,4 +1,4 @@
-/* src/host/stuckpause.h, driven as host/os.c's stuck_thread drives it (patch 99zzzzi-host-switch-stuck-check-paused): a look
+/* src/host/stuckpause.h, driven as host/os.c's stuck_thread drives it (patch 138-host-switch-stuck-check-paused): a look
  * every 0.25 s; a paused look sets the timer to now and skips the rest; otherwise new controller reads set it to now, and the
  * Switch's hang file is made by the first note: "checks alive" (reads seen and 2 s still) or the stuck report (reads seen: 10 s,
  * none yet: 60 s). Those rules are os.c's (run.sh checks they are still there). */

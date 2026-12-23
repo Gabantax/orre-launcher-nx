@@ -1,12 +1,12 @@
 #!/bin/sh
-# Equivalence of a TEV generator switch, on the PC (patches 99zzzzzt SMS_GX_TEV_CONVERT, 99zzzzzv SMS_GX_IND_FLOAT).
+# Equivalence of a TEV generator switch, on the PC (patches 167 SMS_GX_TEV_CONVERT, patch 169 SMS_GX_IND_FLOAT).
 #   run.sh TREE "OLD_ENV" "NEW_ENV" NEG_FROM NEG_TO [rounds]
 # TREE: a prepared game tree (ext/sms_gx/src with the patches). Every program of both games' key seeds is written by
 # sms_gx's own generator (tevranges/make_dump.py) with OLD_ENV and with NEW_ENV; fseq draws each pair that differs on
 # host GL (llvmpipe) with edge-heavy random varyings, uniforms and textures (odd rounds: linear filtering) and compares
 # every output float and discard. Negative control first: in one changed program NEG_FROM made NEG_TO must be caught
 # (NEG_IN: a text that program must also have, e.g. a call of the changed function).
-# FSEQ_Z1=1: every coordinate's z is 1.0 (for 99zzzzzw SMS_GX_TEX_AFFINE, which is the same only then).
+# FSEQ_Z1=1: every coordinate's z is 1.0 (for patch 170 SMS_GX_TEX_AFFINE, which is the same only then).
 # The runs of 2026-12-21 (TREE = games/work/xd/tree, all PASS):
 #   NEG_IN='D = tex.rgb;' run.sh TREE SMS_GX_TEV_CONVERT=0 SMS_GX_TEV_CONVERT=1 'min(c * 255.0, 255.0)' 'min(c * 255.0 - 0.001, 255.0)'
 #   NEG_IN="vec3 fv" run.sh TREE SMS_GX_IND_FLOAT=0 SMS_GX_IND_FLOAT=1 '- 0x4B400000) >> 3;' '- 0x4B400000) >> 2;'

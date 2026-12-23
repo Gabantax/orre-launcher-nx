@@ -823,6 +823,7 @@ int lgfx_GL_UnbindTexture(LgfxTexture* t)
 }
 
 unsigned lgfx_GL_TextureName(LgfxTexture* t) { return t ? t->name : 0; }
+int lgfx_TextureQueued(const LgfxTexture* t) { return t && t->queued; }
 
 void* lgfx_GL_GetProcAddress(const char* name) { return g_cur && name ? g_cur->p.getProc(name) : NULL; }
 

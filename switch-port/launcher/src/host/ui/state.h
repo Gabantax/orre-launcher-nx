@@ -33,6 +33,16 @@ static const Page PAGES[NPAGES];
 
 /* the page that is open, where the focus is on each page, and the question being asked over it (draw_question, answer) */
 static int page, focus[NPAGES], subtab;
+/* why: a page left and opened again came back with the focus on its first item (B from a page: the main menu on Play,
+ * not on the page's tile; the Story editor on its first room), 2026-12-23 user test. go() keeps what had the focus on
+ * the page it leaves (its item's kind and arg), resolve_focus puts the focus back on that item the next time the page is
+ * opened when the item is there again (else the first, as before). A game switch forgets the pages' items (the other
+ * game's lists are other ones), the main menu's place stays (both games have the same). The focus index the page had
+ * is put back at once too, so the page's first frame is drawn on it: drawn on the first item, the main menu's tiles
+ * slid towards Play for a frame and back (2026-12-23 HW, out and in quickly, before its 0.3 s fade could start again). */
+static struct { int kind, arg, place; } page_left[NPAGES];   /* (place: its focus index then, the page's first frame drawn with it) */
+static int page_back = -1;   /* (the page opened by go() whose item resolve_focus looks for) */
+static int page_drawn;        /* (items[] are the open page's: resolve_focus ran since go; a go before it keeps nothing) */
 static const char* asking;
 static int asking_kind;
 static int tp_modal;     /* the Pokémon editor (pkedit.h): 0 closed, 1 open, 2 its picker over it */

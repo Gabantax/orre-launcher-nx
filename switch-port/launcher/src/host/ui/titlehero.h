@@ -121,7 +121,12 @@ static void title_hero_push(void)
     static char last_folder[64], pkx[160];
     if (page == P_CUSTOMIZE) { last_page = page; return; }   /* (the one from before stays until the page is left) */
     if (!imp_read_once) { imp_selected_load(); imp_read_once = 1; }   /* (selected.txt, once: imp_select keeps it after) */
-    if (page != last_page || strcmp(last_folder, imp_selected_)) {   /* (its roles: they change only on Customize) */
+    /* why: it read the imported character's info.txt and stat'ed its model at every page change (two SD calls on the UI
+     * thread, the frame a page is entered or left: 2026-12-23 HW log, the Story editor's in and out). Its roles change only
+     * on Customize, so it reads them again only when Customize is left, the game is switched or another character chosen. */
+    static const void* last_game;   /* (and after a game switch, as before) */
+    if (last_page == -1 || last_page == P_CUSTOMIZE || last_game != (const void*)gm || strcmp(last_folder, imp_selected_)) {
+        last_game = gm;
         snprintf(last_folder, sizeof last_folder, "%s", imp_selected_);
         idle = -2;
         ImpEntry* e = imp_selected_[0] ? malloc(sizeof *e) : NULL;

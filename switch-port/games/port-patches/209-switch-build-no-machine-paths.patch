@@ -1,0 +1,31 @@
+# why: the NROs carried the building machine's folder (and so its user's name): the single-file libraries (stb_image,
+# stb_truetype, stb_vorbis, dr_flac, dr_mp3, dr_wav) put __FILE__ into their asserts, 6 strings a game. On the Switch
+# the host's files and sms_gx are compiled with -ffile-prefix-map, which shortens the port's folder to "." there.
+# The launcher's build does the same (launcher/orre/build.sh). Check: strings on the NRO finds no "/home/".
+# Switch only (SWITCH / NINTENDO_SWITCH): PC builds unchanged.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -83,6 +83,10 @@ target_compile_features(sms_gx PRIVATE cxx_std_17)
+ if(NINTENDO_SWITCH)
+     target_include_directories(sms_gx PRIVATE $ENV{DEVKITPRO}/portlibs/switch/include $ENV{DEVKITPRO}/portlibs/switch/include/SDL2)
+     target_compile_definitions(sms_gx PRIVATE SMS_GX_SWITCH=1)
++    # no path of the building machine in the NRO (__FILE__ in stb_image.h's asserts carried it)
++    get_filename_component(SMS_GX_PORT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
++    get_filename_component(SMS_GX_PORT_ROOT_REAL "${SMS_GX_PORT_ROOT}" REALPATH)
++    target_compile_options(sms_gx PRIVATE -ffile-prefix-map=${SMS_GX_PORT_ROOT}=. -ffile-prefix-map=${SMS_GX_PORT_ROOT_REAL}=.)
+     # every other host (x86, Apple's arm64) has a signed char, and this code was only built there
+     target_compile_options(sms_gx PRIVATE -fsigned-char)
+     # the GX thread (SMS_GX_THREAD=1): the game's GX calls queued for a thread of their own
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -116,6 +116,8 @@ HOST_FLAGS = ['-D_POSIX_THREAD_SAFE_FUNCTIONS=200112L', '-D_FILE_OFFSET_BITS=64'
+      '-I' + DKP + '/libnx/include', '-I' + PORTLIBS + '/include'] if SWITCH else ['-fno-pie']
+ HEADERS = [P + '/host/colo.h', P + '/host/win32.h', P + '/host/macos.h', P + '/host/game.h', P + '/host/horizon.h']
+ if game.XD: HOST_FLAGS = HOST_FLAGS + ['-DCOLO_XD=1']
++# (Switch: no path of the building machine in the NRO: __FILE__ in the single-file libraries' asserts carried it)
++if SWITCH: HOST_FLAGS = HOST_FLAGS + ['-ffile-prefix-map=%s=.' % d for d in dict.fromkeys((P, os.path.realpath(P)))]
+ # what a host file includes besides HEADERS: the shader warm-up's lists (tools/gx/shader_keys.py), the trainer sets' table,
+ # the custom soundtrack's decoder
+ INCLUDES = {'gx_glue.cpp': [P + '/host/shader_keys.inc', P + '/host/xd/shader_keys.inc'],

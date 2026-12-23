@@ -1,5 +1,5 @@
 #!/bin/sh
-# Equivalence check of patches 99zzzzzq (SMS_GX_TEV_RANGES) and 99zzzzzr (SMS_GX_COPY_PER_MODE), on the PC.
+# Equivalence check of patches 164 (SMS_GX_TEV_RANGES) and patch 165 (SMS_GX_COPY_PER_MODE), on the PC.
 #   run.sh [TREE] [rounds]     TREE: a prepared game tree (default games/work/xd/tree), built with both patches
 # - tev ranges: sms_gx's own generator (make_dump.py cuts it out of TREE's gx_shader.cpp) writes every program of both
 #   games' shipped key seeds twice, SMS_GX_TEV_RANGES=0 (the old programs) and default (ranges on); fseq draws each pair
@@ -17,7 +17,7 @@ W=${TEVRANGES_TMP:-$G/work/tevranges-test}
 rm -rf "$W"; mkdir -p "$W"
 host() { if command -v flatpak-spawn >/dev/null 2>&1 && [ -f /.flatpak-info ]; then flatpak-spawn --host sh -c "$1"; else sh -c "$1"; fi; }
 python3 "$D/make_dump.py" "$TREE" "$W/dump.cpp"
-grep -q tevRangesOn "$TREE/ext/sms_gx/src/gx_shader.cpp" || { echo "FAIL: $TREE has no 99zzzzzq (tevRangesOn)"; exit 1; }
+grep -q tevRangesOn "$TREE/ext/sms_gx/src/gx_shader.cpp" || { echo "FAIL: $TREE has no patch 164 (tevRangesOn)"; exit 1; }
 host "g++ -std=c++17 -O1 -w -I'$TREE/ext/sms_gx/src' -I'$TREE/ext/sms_gx/include' '$W/dump.cpp' -o '$W/dump' &&
       gcc -O1 -o '$W/fseq' '$D/fseq.c' -lEGL -lGL && gcc -O1 -o '$W/copyeq' '$D/copyeq.c' -lEGL -lGL"
 fail=0

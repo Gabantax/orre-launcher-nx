@@ -1,4 +1,4 @@
-# why: COLO_NATIVE_FX (Switch, host/nativefx.cpp, port patch 99zzzzzo-sms-gx-switch-particle-fx-layer): an attack's
+# why: COLO_NATIVE_FX (Switch, host/nativefx.cpp, port patch 162-sms-gx-switch-particle-fx-layer): an attack's
 # particles cost the GPU most of an effect frame (stadium, Flamethrower: 6.75 ms of 19.65, console 2026-12-21). The
 # renderer can draw their large blended draws at 1x, but only if it knows which draws are the particles': psDispMain
 # marks its draws' start and end (colo_fx_scope), queued in order with them. Unset or 0: colo_fx_scope returns at once.

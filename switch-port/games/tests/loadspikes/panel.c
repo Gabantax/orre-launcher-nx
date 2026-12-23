@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzzx-host-switch-orre-gradient-same (tests/loadspikes/run.sh builds it twice, orrepanel.c
+/* Gate test of port patch 176-host-switch-orre-gradient-same (tests/loadspikes/run.sh builds it twice, orrepanel.c
  * as patched and as it was). orre_canvas_shaded's background at several sizes, and gradients both ways at fractional
  * places over pixels of every kind (empty, opaque, see-through, the same over runs); every picture to stdout. */
 #include "orrepanel.h"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test, on the PC, of port patch 99zzzzzp-host-switch-mega-effect-prefetch (harness.c says what it runs). $1: the
+# Gate test, on the PC, of port patch 163-host-switch-mega-effect-prefetch (harness.c says what it runs). $1: the
 # patched tree's host/gen6_mega.inc (default: Colosseum's, after a build). Builds g6m_fx as patched and as it was (patch -R),
 # both as for the Switch, for both games (COLO_XD 0 and 1), and runs each on the same files: a good one (versions 2 to 4),
 # none named, a name with no file, too small, a wrong mark, a wrong version, over 16 MiB, XD without room for the
@@ -13,7 +13,7 @@ grep -q colo_switch_mega_prefetch "$INC" || { echo "megaprefetch: $INC hasn't th
 mkdir -p "$T/new/host" "$T/was/host"
 cp "$INC" "$T/new/host/gen6_mega.inc"; cp "$INC" "$T/was/host/gen6_mega.inc"
 # (the patch also touches host/dvd.c: only its gen6_mega.inc part is taken back)
-python3 -I - "$D/../../port-patches/99zzzzzp-host-switch-mega-effect-prefetch.patch" "$T/mega.patch" <<'PY'
+python3 -I - "$D/../../port-patches/163-host-switch-mega-effect-prefetch.patch" "$T/mega.patch" <<'PY'
 import sys
 t = open(sys.argv[1]).read().split('diff --git ')
 open(sys.argv[2], 'w').write(''.join('diff --git ' + p for p in t[1:] if p.startswith('a/host/gen6_mega.inc')))

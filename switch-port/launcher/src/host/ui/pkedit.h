@@ -28,6 +28,7 @@ enum { TF_DONE, TF_SPECIES, TF_NICK, TF_ITEM, TF_ABILITY, TF_NATURE, TF_GENDER, 
 static int tp_ready(void)
 {
     if (tp_state) return tp_state == 1;
+    if (bl_take_tp(&tp)) { tp_state = 1; return 1; }   /* (bgload.h: read on its thread at the start) */
     char why[240];
     if (!tb_load(&tp, TP_DATA, why, sizeof why)) {
         snprintf(tp_why, sizeof tp_why, TRF("The Pokémon editor reads what a Pokémon can be from your Colosseum disc: switch-port/sd-extras.js "

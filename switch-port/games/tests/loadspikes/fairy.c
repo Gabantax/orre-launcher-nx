@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzzw-host-switch-fairy-picture-runs (tests/loadspikes/run.sh builds it twice, types.c as
+/* Gate test of port patch 175-host-switch-fairy-picture-runs (tests/loadspikes/run.sh builds it twice, types.c as
  * patched and as it was, for Colosseum and for XD, with the real Inter font, host/hdfont.c). Every name of the Fairy
  * type, big and small, at picture()'s sizes (FAIRY_NOISE: random ink instead of the font, to its edges); each texture (header and texels) goes to stdout for run.sh to compare. */
 #include "types.c"

@@ -1,0 +1,403 @@
+# why (Switch): a generations file with the 3DS models (sd-extras.js --models, ~800 MB, ~690 MB of it the models of 475
+# Pokemon and 256 forms) was read whole into memory at each start (8 MiB reads behind patch 85's loading screen) and
+# kept there, and every pack Pokemon's model archive was made then (size class, held tracks, Colosseum's LZSS / XD's
+# layout): a long loading screen at each start and the whole file in RAM, as the game never does with its own models
+# (it reads one from the disc when it shows it). Now host/packsd.c reads the file without its models' bytes (each model
+# blob a stub naming where it lies: the same chunks and entries, so read_species, packlooks.c's readers and the rest
+# walk it as before) and keeps it open; each model's file is added at the start as the forms' were (a placeholder,
+# handles and gsfsys.toc as before), and its archive is made when the game opens it (the packs' open hook, before
+# DVDFastOpen reads its size: the same bytes as before, from the model read off the SD card then, into page-aligned
+# memory of its own). Archives are kept up to COLO_PACK_MODEL_CACHE_MB (default 64, 0 keeps all); past it the longest
+# unopened is let go (host/dvd.c colo_disc_swap, port patch 197), never one opened in the last
+# COLO_PACK_MODEL_KEEP_S seconds (default 60: the game reads a file right after opening it). The forms' and looks'
+# models (packlooks.c) go the same way. The file's image is kept beside it as <file>.index (packsd.c: made at the
+# first start with that file, ~3 s at the shader screen's clocks, no screen; checked by the file's size, mtime and
+# first 64 KiB, and the image's FNV-64; made again when it doesn't check out): a start reads only it, in one go.
+# A file laid out otherwise is read whole, as before. Log lines: "pokemon packs:
+# X MiB of the file's Y MiB read in Z ms", "pokemon packs: species N made: read A ms, made B ms, K KiB; M models
+# kept". Not on the PC. Test: games/tests/packsd/run.sh (every model file the same as before, also made again).
+diff --git a/host/packlooks.c b/host/packlooks.c
+--- a/host/packlooks.c
++++ b/host/packlooks.c
+@@ -21,6 +21,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __SWITCH__
++#include "packsd.h"   /* (the models stay on the SD card until they're opened: their blobs here are its stubs) */
++#endif
+ 
+ enum { FIRST_SPECIES = 1, LAST_SPECIES = 411, FIRST_GAP = 252, LAST_GAP = 276, PLACEHOLDER = 0x20, MAX_LOOKS = 4096 };
+ 
+@@ -51,6 +54,9 @@ static u16 be16(const u8* p) { return (u16)(p[0] << 8 | p[1]); }
+  * made when it's opened: a model the game would only find broken then is left out now */
+ static int pkx_ok(const u8* c, u32 n)
+ {
++#ifdef __SWITCH__
++    if (colo_packsd_is_stub(c, n)) { u32 real = colo_packsd_size(c, n); c = colo_packsd_head(c, n); n = real; }   /* (its first 16 bytes) */
++#endif
+     if (n < 0x40 + 20) return 0;
+     u32 dat = be32(c), gpt = be32(c + 4), count = be32(c + 8);
+     if (!dat || count > 64 || dat > n || gpt > n) return 0;
+@@ -134,6 +140,9 @@ int colo_pack_looks_read(const u8* d, u32 n, int (*taken)(u32 species))
+ 
+ int colo_pack_looks_count(void) { return nlooks; }
+ 
++#ifdef __SWITCH__
++static u8* look_make(u32 ctx, const u8* model, u32 model_n, u32* out_n);
++#endif
+ /* Each model's file added to the disc, empty until it's opened: `first` models are the packs' (their handles and names
+  * come first), so these are numbered from there. Returns how many it added. */
+ u32 colo_pack_looks_add(u32 first, u16 handles_from, PackLookArchive make)
+@@ -146,7 +155,15 @@ u32 colo_pack_looks_add(u32 first, u16 handles_from, PackLookArchive make)
+         char name[32];
+         snprintf(name, sizeof name, "pkx_pack_%u.fsys", k);
+         int e = colo_disc_add_file(name, placeholder, PLACEHOLDER);
+-        if (e >= 0) { l->entry[s] = e; l->handle[s] = (u16)(handles_from + k); added++; }
++        if (e >= 0) {
++            l->entry[s] = e; l->handle[s] = (u16)(handles_from + k); added++;
++#ifdef __SWITCH__
++            char label[28];   /* (made when it's opened, from the SD card: look_make, below) */
++            if (l->form) snprintf(label, sizeof label, "species %u form %x%s", l->species, l->form, s ? " shiny" : "");
++            else snprintf(label, sizeof label, "species %u look%s", l->species, s ? " shiny" : "");
++            colo_packsd_lazy(e, l->model[s], l->model_n[s], look_make, (u32)(i * 2 + s), label);
++#endif
++        }
+         else colo_log("pokemon packs: no room for the model of species %u\n", l->species);
+         k++;
+     }
+@@ -245,7 +262,12 @@ u8* colo_pack_with_size_class(const u8* pkx, u32 n)
+ }
+ 
+ /* The look's size class and fit, from the game's own model of its species (once) */
++#ifdef __SWITCH__
++/* (Switch: its normal model's bytes, m0, from the SD card: l->model[0] is a stub) */
++static void own_fit_of(Look* l, const u8* m0, u32 m0_n)
++#else
+ static void own_fit(Look* l)
++#endif
+ {
+     if (l->fitted) return;
+     l->fitted = 1;
+@@ -258,8 +280,13 @@ static void own_fit(Look* l)
+     free(own);
+     if (!measured || own_size < -2 || own_size > 3) return;
+     l->size = own_size;
++#ifdef __SWITCH__
++    look_size = (s32)be32(m0 + 0xC);
++    if (measured == 2 && pkx_measure(m0, m0_n, 0, &look_size, look_box) == 2 && biggest(own_box) > 0 && biggest(look_box) > 0) {
++#else
+     look_size = (s32)be32(l->model[0] + 0xC);
+     if (measured == 2 && pkx_measure(l->model[0], l->model_n[0], 0, &look_size, look_box) == 2 && biggest(own_box) > 0 && biggest(look_box) > 0) {
++#endif
+         l->own_m = biggest(own_box); l->own_floor = own_box[1];
+         l->look_m = biggest(look_box); l->look_floor = look_box[1];
+         colo_log("pokemon packs: species %u's model takes its own model's size class %d (was %d); idle size %.2f (own %.2f), lowest %.2f (own %.2f)\n",
+@@ -280,6 +307,9 @@ int colo_pack_looks_fit(u32 species, f32* own_m, f32* own_floor, f32* look_m, f3
+ /* The game is opening a file (host/dvd.c, by way of the packs' open hook): one of ours is made now. 1: it was ours. */
+ int colo_pack_looks_open(int entry)
+ {
++#ifdef __SWITCH__
++    return colo_packsd_open(entry);   /* (look_make, below, when it isn't made) */
++#else
+     for (int i = 0; i < nlooks; i++) for (int s = 0; s < 2; s++) {
+         Look* l = &looks[i];
+         if (l->entry[s] != entry) continue;
+@@ -307,7 +337,50 @@ int colo_pack_looks_open(int entry)
+         return 1;
+     }
+     return 0;
++#endif
++}
++
++#ifdef __SWITCH__
++/* (Switch) colo_pack_looks_open's making, for host/packsd.c: look i's model s (ctx i * 2 + s), its bytes read from the SD
++ * card. The same archive as there. */
++static u8* look_make(u32 ctx, const u8* model, u32 model_n, u32* out_n)
++{
++    Look* l = &looks[ctx >> 1];
++    const int s = (int)(ctx & 1);
++    l->made[s] = 1;
++    u16 h = l->handle[s];
++    int own_class = !l->form || l->form == FORM_FEMALE;
++    if (own_class && !l->fitted) {   /* (its normal model's box: this one, or read for it) */
++        u32 m0_n = model_n;
++        u8* m0 = s ? colo_packsd_fetch(l->model[0], l->model_n[0], &m0_n) : NULL;
++        if (!s || m0) own_fit_of(l, s ? m0 : model, m0_n);
++        free(m0);
++    }
++    u8* sized = own_class && l->size != LOOK_SIZE_KEEP ? malloc(model_n) : NULL;
++    if (sized) {
++        memcpy(sized, model, model_n);
++        sized[0xC] = (u8)((u32)l->size >> 24); sized[0xD] = (u8)((u32)l->size >> 16);
++        sized[0xE] = (u8)((u32)l->size >> 8); sized[0xF] = (u8)l->size;
++    } else if (!(own_class && l->size != LOOK_SIZE_KEEP)) sized = colo_pack_with_size_class(model, model_n);
++    u8* archive = make_archive ? make_archive(h, (u32)(h - first_handle), l->species, sized ? sized : model, model_n, out_n) : NULL;
++    free(sized);
++    if (!archive) l->handle[s] = 0;   /* the game's own model, or the normal one for its shiny, from the next ask on */
++    return archive;
++}
++
++/* (Switch) every model of the looks of a species (the game's number: to_game maps a look's Colosseum number, or NULL),
++ * read ahead for host/packsd.c; not for one with more than 6 (cosmetic forms by the dozen) */
++void colo_pack_looks_prefetch(u32 species, u32 (*to_game)(u32 species))
++{
++    int found = 0;
++    for (int i = 0; i < nlooks; i++) found += (to_game ? to_game(looks[i].species) : looks[i].species) == species;
++    if (!found || found > 6) return;
++    for (int i = 0; i < nlooks; i++) {
++        if ((to_game ? to_game(looks[i].species) : looks[i].species) != species) continue;
++        for (int s = 0; s < 2; s++) if (looks[i].handle[s]) colo_packsd_prefetch(looks[i].entry[s]);
++    }
+ }
++#endif
+ 
+ /* The model loader's question, for a model id no pack Pokemon has (host/pokemonpacks.c, host/xd/packs.c colo_pack_model):
+  * the handle of the archive to load instead, or 0. `model_of` gives a species' row's model id, in the running game's
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -53,6 +53,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __SWITCH__
++#include "packsd.h"   /* (the models stay on the SD card until the game opens one) */
++#endif
+ 
+ enum {
+     MAGIC = 0x43504B4D /* CPKM */, VERSION = 2, TAG_SPEC = 0x53504543, TAG_MOVE = 0x4D4F5645, TAG_MECH = 0x4D454348, TAG_ROWS = 0x524F5753, TAG_CRYS = 0x43525953,
+@@ -98,6 +101,9 @@ typedef struct {
+     const u8* form[2];            /* its second form's models (normal, shiny), from FORM */
+     u32 form_n[2];
+     u32 body[2], face[2];         /* the ids of its entries in poke_body and poke_face, or 0 */
++#ifdef __SWITCH__
++    int entry[2];                 /* its models' files (normal, shiny), or 0: made when they're opened (host/packsd.c) */
++#endif
+ } Packed;
+ 
+ /* ai: the game's own move (Colosseum's number, under 355) whose trainer AI the move has, 0 for its row's own */
+@@ -277,9 +283,23 @@ static int read_file(const char* path)
+         fclose(f);
+         packs_unusable(path, n < 16 ? "is empty or can't be read" : "is bigger than the game reads");
+     }
++#ifdef __SWITCH__
++    /* (Switch) without the models' bytes, which stay on the SD card (host/packsd.c): f stays open for them */
++    preload_shown = n >= (64ll << 20);
++    u32 image_n = 0;
++    file = colo_packsd_read(path, f, n, &image_n);   /* (no screen: its first start walks the file in ~3 s) */
++    if (file) { n = image_n; preload_shown = 0; }   /* (no "Preparing" screen: the models are made when they're opened) */
++    int ok = file != NULL;
++    if (!file) {
++        file = malloc((size_t)n);
++        ok = file && PACKS_READ(file, n, f);
++        fclose(f);
++    }
++#else
+     file = malloc((size_t)n);
+     int ok = file && PACKS_READ(file, n, f);
+     fclose(f);
++#endif
+     if (!ok) packs_unusable(path, file ? "can't be read" : "doesn't fit in memory");
+     if (be32(file) != MAGIC || be32(file + 4) != VERSION) packs_unusable(path, "isn't one this version of the game reads");
+     u32 chunks = be32(file + 8), at = 16, forms_n = 0, ffac_n = 0, fbox_n = 0, looks_n = 0;
+@@ -367,6 +387,30 @@ static u8* look_archive(u16 handle, u32 k, u32 species, const u8* pkx, u32 pkx_n
+     return archive;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) pack model k's archive, as colo_pokemon_packs_init made it at the start before: for host/packsd.c, as the game
++ * opens its file, from the model's bytes read from the SD card */
++static u8* pack_make(u32 k, const u8* pkx, u32 pkx_n, u32* out_n)
++{
++    u32 held_n = 0;
++    u8* classed = colo_pack_with_size_class(pkx, pkx_n);   /* (its size class by its size: host/packlooks.c) */
++    if (classed) pkx = classed;
++    u8* held = colo_pack_model_hold_tracks(pkx, pkx_n, &held_n);   /* (host/packanims.c) */
++    u8* archive = model_archive((u16)(FIRST_HANDLE + k), MODEL_ID(k), held ? held : pkx, held ? held_n : pkx_n, k, out_n);
++    free(held);
++    free(classed);
++    return archive;
++}
++/* (Switch) a species' models read ahead from the SD card (host/packsd.c colo_packsd_prefetch_party, at a battle's start) */
++void colo_pokemon_packs_prefetch_species(u32 species)
++{
++    extern void colo_pack_looks_prefetch(u32 species, u32 (*to_game)(u32 species));
++    Packed* p = pack_of(species);
++    for (int s = 0; p && s < 2; s++) if (p->handle[s] && p->entry[s]) colo_packsd_prefetch(p->entry[s]);
++    if (looks_added) colo_pack_looks_prefetch(species, NULL);
++}
++#endif
++
+ void colo_pokemon_packs_init(void)
+ {
+     const char* path = getenv("COLO_POKEMON_PACKS");
+@@ -384,6 +428,20 @@ void colo_pokemon_packs_init(void)
+             u16 handle = (u16)(FIRST_HANDLE + models);
+             char name[32];
+             snprintf(name, sizeof name, "pkx_pack_%u.fsys", models);
++#ifdef __SWITCH__
++            {   /* (Switch) its archive made when the game opens it (pack_make, below), from the SD card */
++                static const u8 placeholder[0x20];
++                int e = colo_disc_add_file(name, placeholder, sizeof placeholder);
++                if (e >= 0) {
++                    char label[28];
++                    snprintf(label, sizeof label, "species %u%s", p->species, s ? " shiny" : "");
++                    colo_packsd_lazy(e, pkx, pkx_n, pack_make, models, label);
++                    p->handle[s] = handle; p->entry[s] = e;
++                } else colo_log("pokemon packs: no room for the model of species %u\n", p->species);
++                models++;
++                continue;
++            }
++#endif
+             u32 n = 0, held_n = 0;
+             u8* classed = colo_pack_with_size_class(pkx, pkx_n);   /* (its size class by its size: host/packlooks.c) */
+             if (classed) pkx = classed;
+@@ -650,7 +708,11 @@ void colo_pokemon_packs_open(int entry)
+     if (entry == toc) { toc = -1; extend_toc(entry); }
+     else if (entry == body) { body = -1; extend_archive(entry, A_BODY); }
+     else if (entry == face) { face = -1; extend_archive(entry, A_FACE); }
++#ifdef __SWITCH__
++    else colo_packsd_open(entry);   /* (a pack Pokemon's model or a look's, made now if it isn't: host/packsd.c) */
++#else
+     else if (looks_added) colo_pack_looks_open(entry);
++#endif
+ }
+ 
+ #ifdef __SWITCH__
+diff --git a/host/xd/packs.c b/host/xd/packs.c
+--- a/host/xd/packs.c
++++ b/host/xd/packs.c
+@@ -60,6 +60,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef __SWITCH__
++#include "../packsd.h"   /* (the models stay on the SD card until the game opens one) */
++#endif
+ 
+ enum {
+     MAGIC = 0x43504B4D /* CPKM */, VERSION = 2, TAG_SPEC = 0x53504543, TAG_MOVE = 0x4D4F5645, TAG_MECH = 0x4D454348,
+@@ -95,6 +98,9 @@ typedef struct {
+     const u8* icon[2];        /* its box icon (the ICON chunk's: palette and pixels), normal and shiny, or NULL */
+     u8 icon_w, icon_h;
+     u32 dance[2];             /* the ids of its entries in poke_dance (its animated PC box icons), or 0 */
++#ifdef __SWITCH__
++    int entry[2];             /* its models' files (normal, shiny), or 0: made when they're opened (host/packsd.c) */
++#endif
+ } Packed;
+ /* ai: the game's own move (Colosseum's number, under 355) whose trainer AI the move has, 0 for its row's own */
+ typedef struct { u16 move, name_n, doc_n, ai; const u8* row; const u8* name; const u8* doc; } NewMove;
+@@ -310,9 +316,23 @@ static void load(void)
+         fclose(f);
+         packs_unusable(path, n < 16 ? "is empty or can't be read" : "is bigger than the game reads");
+     }
++#ifdef __SWITCH__
++    /* (Switch) without the models' bytes, which stay on the SD card (host/packsd.c): f stays open for them */
++    preload_shown = n >= (64ll << 20);
++    u32 image_n = 0;
++    file = colo_packsd_read(path, f, n, &image_n);   /* (no screen: its first start walks the file in ~3 s) */
++    if (file) { n = image_n; preload_shown = 0; }   /* (no "Preparing" screen: the models are made when they're opened) */
++    int ok = file != NULL;
++    if (!file) {
++        file = malloc((size_t)n);
++        ok = file && PACKS_READ(file, n, f);
++        fclose(f);
++    }
++#else
+     file = malloc((size_t)n);
+     int ok = file && PACKS_READ(file, n, f);
+     fclose(f);
++#endif
+     if (!ok) packs_unusable(path, file ? "can't be read" : "doesn't fit in memory");
+     if (be32(file) != MAGIC || be32(file + 4) != VERSION) packs_unusable(path, "isn't one this version of the game reads");
+     u32 chunks = be32(file + 8), at = 16, forms_n = 0, ffac_n = 0, fbox_n = 0, looks_n = 0;
+@@ -562,6 +582,41 @@ static u8* look_archive(u16 handle, u32 k, u32 species, const u8* from, u32 from
+     return archive;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) xd_pkx's own checks of a model, on its header (16 bytes) and size: it is made later (pack_make) */
++static int xd_pkx_ok(const u8* c, u32 n)
++{
++    if (n < C_HEAD + SHINY) return 0;
++    u32 dat = be32(c), gpt = be32(c + 4), count = be32(c + 8);
++    u32 gpt_at = C_HEAD + align32(dat), meta = gpt_at + align32(gpt);
++    return dat && count <= 64 && dat <= n && gpt <= n && (u64)meta + count * ENTRY <= n;
++}
++/* (Switch) pack model k's archive (ctx: species << 16 | k), as colo_pokemon_packs_init made it at the start before: for
++ * host/packsd.c, as the game opens its file, from the model's bytes read from the SD card */
++static u8* pack_make(u32 ctx, const u8* from, u32 from_n, u32* out_n)
++{
++    const u32 k = ctx & 0xFFFF, species = ctx >> 16;
++    u32 xn = 0, held_n = 0;
++    u8* classed = colo_pack_with_size_class(from, from_n);   /* (its size class by its size: host/packlooks.c) */
++    if (classed) from = classed;
++    u8* held = colo_pack_model_hold_tracks(from, from_n, &held_n);   /* (host/packanims.c) */
++    u8* pkx = held ? xd_pkx(held, held_n, species, &xn) : xd_pkx(from, from_n, species, &xn);
++    free(held);
++    free(classed);
++    u8* archive = pkx ? model_archive((u16)(FIRST_HANDLE + k), MODEL_ID(k), pkx, xn, k, out_n) : NULL;
++    free(pkx);
++    return archive;
++}
++/* (Switch) a species' models read ahead from the SD card (host/packsd.c colo_packsd_prefetch_party, at a battle's start) */
++void colo_pokemon_packs_prefetch_species(u32 species)
++{
++    extern void colo_pack_looks_prefetch(u32 species, u32 (*to_game)(u32 species));
++    Packed* p = pack_of(species);
++    for (int s = 0; p && s < 2; s++) if (p->handle[s] && p->entry[s]) colo_packsd_prefetch(p->entry[s]);
++    if (looks_added) colo_pack_looks_prefetch(species, colo_xd_species);
++}
++#endif
++
+ /* At the disc's opening (host/dvd.c): the file read, and each model's archive added to the disc */
+ void colo_pokemon_packs_init(void)
+ {
+@@ -578,6 +633,23 @@ void colo_pokemon_packs_init(void)
+             u16 handle = (u16)(FIRST_HANDLE + models);
+             char name[32];
+             snprintf(name, sizeof name, "pkx_pack_%u.fsys", models);
++#ifdef __SWITCH__
++            {   /* (Switch) its archive made when the game opens it (pack_make, below), from the SD card; a model xd_pkx
++                 * would refuse is left out now, as before (its header: the stub's first bytes) */
++                static const u8 placeholder[0x20];
++                const u8* head = colo_packsd_head(from, from_n);
++                u32 size = colo_packsd_size(from, from_n);
++                int e = xd_pkx_ok(head, size) ? colo_disc_add_file(name, placeholder, sizeof placeholder) : -2;
++                if (e >= 0) {
++                    char label[28];
++                    snprintf(label, sizeof label, "species %u%s", p->species, s ? " shiny" : "");
++                    colo_packsd_lazy(e, from, from_n, pack_make, (u32)p->species << 16 | models, label);
++                    p->handle[s] = handle; p->entry[s] = e;
++                } else { failed++; colo_log("pokemon packs: the model of species %u can't be used\n", p->species); }
++                models++;
++                continue;
++            }
++#endif
+             u32 xn = 0, n = 0, held_n = 0;
+             u8* classed = colo_pack_with_size_class(from, from_n);   /* (its size class by its size: host/packlooks.c) */
+             if (classed) from = classed;
+@@ -898,7 +970,11 @@ void colo_pokemon_packs_open(int entry)
+         }
+         sync_species();   /* (and any icon that couldn't be made, back to its base's) */
+     }
++#ifdef __SWITCH__
++    else colo_packsd_open(entry);   /* (a pack Pokemon's model or a look's, made now if it isn't: host/packsd.c) */
++#else
+     else if (looks_added) colo_pack_looks_open(entry);
++#endif
+ }
+ 
+ /* The model id of a Pokemon's form (host/packlooks.c: its form number in the 3DS games, FORM_FEMALE for a female model),
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -160,6 +160,7 @@
+     _stage_from[0] = now
+ if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
+ if SWITCH: INCLUDES['gx_wrap.cpp'] = [P + '/host/ldfneon.h']
++if SWITCH: INCLUDES.update({f: INCLUDES.get(f, []) + [P + '/host/packsd.h'] for f in ('packsd.c', 'pokemonpacks.c', 'packs.c', 'packlooks.c')})   # (the models on the SD card)
+ # (the in-game texts through the menu language, games/src/host/trtext.h: rebuilt when it changes)
+ if SWITCH:
+     for _f in ('starters.c', 'player.c', 'partymoves.c', 'evolutions.c', 'saveanywhere.c', 'settingsitem.c', 'coop.c', 'netcoop.c', 'online.c'):

@@ -631,7 +631,7 @@ void orre_sound(int se)
 #endif
 }
 
-/* host/pad.cpp (port patch 99zzzzk-host-switch-pad-button-labels); a build without it names the default bindings */
+/* host/pad.cpp (port patch 140-host-switch-pad-button-labels); a build without it names the default bindings */
 __attribute__((weak)) const char* colo_pad_button_label(const char* game_button)
 {
     static const char* const map[][2] = {{"L", "ZL"}, {"R", "ZR"}, {"Z", "R"}, {"START", "+"}};

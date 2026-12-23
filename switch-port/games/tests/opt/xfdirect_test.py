@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gate test of port patch 99zv (XD's BP/CP/XF API commands stored straight into its FIFO ring, SMS_GX_XF_DIRECT=1):
+"""Gate test of port patch 128 (XD's BP/CP/XF API commands stored straight into its FIFO ring, SMS_GX_XF_DIRECT=1):
 takes apiBP, apiCP, apiXF and their helpers out of the patched gx_api.cpp (argv[1]) and the ring writers out of the
 patched gx_fifo.cpp (argv[2]), and prints a C++ program that records random commands into a ring at random places.
 Run it with SMS_GX_XF_DIRECT=1 and without: the two outputs (ring bytes, write pointer, wraps, the CPU side's
@@ -8,7 +8,7 @@ import re, sys
 
 api = open(sys.argv[1]).read()
 fifo = open(sys.argv[2]).read()
-assert 'pipeStoreAt' in fifo and 'storeAt(' in api, 'port patch 99zv is not in these files (build XD first)'
+assert 'pipeStoreAt' in fifo and 'storeAt(' in api, 'port patch 128 is not in these files (build XD first)'
 
 
 def func(src, head):

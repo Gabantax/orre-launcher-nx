@@ -1,0 +1,60 @@
+# why: (Switch, user 2026-12-23) the shop's buy list shows 12 rows instead of 10, so more items are in view. Every place
+# that counted the 10 rows uses SHOP_ROWS: the list drawer (10, the 11th during a scroll, the end marker after the
+# loop), the down arrow's test and the cursor's row move and scroll. The rows' first y and the cursor's places come
+# from window 0x60's items, which host/bagrows.c (port patch 206: the same numbers) moves before the shop copies them.
+# Elsewhere (the PC) 10 as before.
+diff --git a/src/game/menuShop.c b/src/game/menuShop.c
+index 503bd7c..b6726a7 100644
+--- a/src/game/menuShop.c
++++ b/src/game/menuShop.c
+@@ -14,6 +14,14 @@
+ 
+ #include "game/records/lbl_80266E80.h"
+ #include "dolphin/types.h"
++
++/* (Switch, decomp patch 9983) the shop's list shows SHOP_ROWS rows (the game: 10), its frame taller to match
++ * (host/bagrows.c moves window 0x60's items before the shop copies its rows' places: the same numbers there). */
++#ifdef COLO_SWITCH
++#define SHOP_ROWS 12
++#else
++#define SHOP_ROWS 10
++#endif
+ u16* colo_ability_goods(u32 mode, u16* goods);   /* port: host/abilityitems.c */
+ 
+ /* Cross-TU: declared file-scope in game/menuNameEntry.c (the segment this
+@@ -1222,7 +1230,7 @@ s32 fn_8002B0BC(void* r3, u8* r4) {
+     hv = *(u16*)((u8*)r3 + 0x94);
+     ctx = *(u8**)((u8*)r3 + 0x60);
+     *(u16*)pad = hv;
+-    if ((s8)pad[0] + 0xa < *(s32*)(ctx + 0x8) + 1) {
++    if ((s8)pad[0] + SHOP_ROWS < *(s32*)(ctx + 0x8) + 1) {
+         if (*(u16*)(*(void**)ctx) == 0) {
+             r4[0x67] = (lbl_8047B97C - lbl_8047A3E8) * lbl_8047B978;
+             goto end;
+@@ -1376,7 +1384,7 @@ s32 menuShopDrawListText(void* arg0, u8* arg1)
+     ctx = *(u8**)((u8*)arg0 + 0x60);
+     entry = tbl + *(s16*)(arg1 + 0x6) * 0x1c;
+     dir_off = 0;
+-    loop_lim = 10;
++    loop_lim = SHOP_ROWS;
+     scroll_px = 0;
+ 
+     /* draw the border rect */
+@@ -1399,7 +1407,7 @@ s32 menuShopDrawListText(void* arg0, u8* arg1)
+             slot_i--;
+             dir_off = -1;
+         } else {
+-            loop_lim = 11;
++            loop_lim = SHOP_ROWS + 1;
+         }
+         scroll_px = (s32)scroll_f;
+     }
+@@ -1986,7 +1994,7 @@ u32 fn_8002BE08(u8* arg0) { void* colo_r3_1 = 0;
+         if (sum + (s8)arg0[0x94] >= limit) {
+             --arg0[0x95];
+         } else {
+-            if (sum >= 0xa) {
++            if (sum >= SHOP_ROWS) {
+                 ++arg0[0x94];
+                 --arg0[0x95];
+                 *(s32*)(*(u32*)(ctx + 0x14)) = 1;

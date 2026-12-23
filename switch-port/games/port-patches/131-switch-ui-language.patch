@@ -1,0 +1,140 @@
+# why: the menu language (games/src/host/i18n.c): the Settings and Quit screens' texts, drawn and measured in host/panelkit.h,
+# come from the player's language file; on the PC nothing changes (__SWITCH__).
+diff --git a/host/panelkit.h b/host/panelkit.h
+--- a/host/panelkit.h
++++ b/host/panelkit.h
+@@ -4,6 +4,12 @@
+ #ifndef PANELKIT_H
+ #define PANELKIT_H
+ #include "colo.h"
++#ifdef __SWITCH__
++#include "i18n.h"   /* the menu language: every text drawn or measured here goes through it */
++#else
++#define i18n_tr(s) (s)
++#define i18n_trf(s) (s)
++#endif
+ #include <math.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -137,8 +143,8 @@ static PANEL_UNUSED int font_init(void)
+     return font_ready > 0;
+ }
+ 
+-/* the width of `text` at `size` pixels to the em */
+-static PANEL_UNUSED float text_width(const char* text, float size)
++/* the width of `text` at `size` pixels to the em, as it is given (no translation) */
++static PANEL_UNUSED float text_width_raw(const char* text, float size)
+ {
+     if (!font_init()) return 0;
+     const float scale = stbtt_ScaleForMappingEmToPixels(&font, size);
+@@ -155,12 +161,14 @@ static PANEL_UNUSED float text_width(const char* text, float size)
+     return w;
+ }
+ 
++static PANEL_UNUSED float text_width(const char* text, float size) { return text_width_raw(i18n_tr(text), size); }
++
+ /* `text` with its baseline at y, from x (align 0), centred on x (1) or ending at x (2) */
+-static PANEL_UNUSED void text(Canvas* c, float x, float y, float size, Rgba col, int align, const char* str)
++static PANEL_UNUSED void text_raw(Canvas* c, float x, float y, float size, Rgba col, int align, const char* str)
+ {
+     if (!font_init() || !*str) return;
+     const float scale = stbtt_ScaleForMappingEmToPixels(&font, size);
+-    if (align) x -= text_width(str, size) * (align == 1 ? 0.5f : 1.0f);
++    if (align) x -= text_width_raw(str, size) * (align == 1 ? 0.5f : 1.0f);
+     static u8 glyph[256 * 256];
+     int prev = 0;
+     for (const char* s = str; *s;) {
+@@ -208,11 +216,17 @@ static PANEL_UNUSED void text(Canvas* c, float x, float y, float size, Rgba col,
+     }
+ }
+ 
+-/* `str` wrapped into lines no wider than `width`, at most `max` of them; returns how many */
++static PANEL_UNUSED void text(Canvas* c, float x, float y, float size, Rgba col, int align, const char* str)
++{
++    text_raw(c, x, y, size, col, align, i18n_tr(str));
++}
++
++/* `str` wrapped into lines no wider than `width`, at most `max` of them; returns how many. The lines are translated
++ * already: draw them with text_raw */
+ static PANEL_UNUSED int wrap(const char* str, float size, float width, char lines[][160], int max)
+ {
+     int n = 0;
+-    const char* s = str;
++    const char* s = i18n_tr(str);
+     while (*s && n < max) {
+         while (*s == ' ') s++;
+         char line[160] = "";
+@@ -222,7 +236,7 @@ static PANEL_UNUSED int wrap(const char* str, float size, float width, char line
+             while (*word_end && *word_end != ' ') word_end++;
+             char trial[160];
+             snprintf(trial, sizeof trial, "%.*s", (int)(word_end - s), s);
+-            if (end != s && text_width(trial, size) > width) break;
++            if (end != s && text_width_raw(trial, size) > width) break;
+             snprintf(line, sizeof line, "%s", trial);
+             end = word_end;
+             if (!*word_end) break;
+diff --git a/host/quitmenu.c b/host/quitmenu.c
+index f054b31..a3eb399 100644
+--- a/host/quitmenu.c
++++ b/host/quitmenu.c
+@@ -216,7 +216,7 @@ static void draw(int pic_w, int pic_h)
+         char lines[2][160];
+         const int nl = wrap(say, 15.5f * u, w - 2 * pad, lines, 2);
+         for (int i = 0; i < nl; i++)
+-            text(&c, pad + 4 * u, hint_top + 14 * u + i * 21 * u, 15.5f * u, note ? C_NOTE : C_HINT, 0, lines[i]);
++            text_raw(&c, pad + 4 * u, hint_top + 14 * u + i * 21 * u, 15.5f * u, note ? C_NOTE : C_HINT, 0, lines[i]);
+ 
+         const float foot = h - 24 * u;
+         rect(&c, pad - 10 * u, foot - 32 * u, w - pad + 10 * u, foot - 32 * u + fmaxf(1, u), C_LINE);
+@@ -233,7 +233,7 @@ static void draw(int pic_w, int pic_h)
+         char lines[2][160];
+         const int nl = wrap(confirm_body(pending_opt), 17.5f * u, w - 2 * pad, lines, 2);
+         for (int i = 0; i < nl; i++)
+-            text(&c, pad + 2 * u, 108 * u + i * 25 * u, 17.5f * u, C_TEXT, 0, lines[i]);
++            text_raw(&c, pad + 2 * u, 108 * u + i * 25 * u, 17.5f * u, C_TEXT, 0, lines[i]);
+ 
+         const float btn_y0 = 154 * u, btn_h = 44 * u, gap = 16 * u;
+         const float btn_w = (w - 2 * pad - gap) * 0.5f;
+diff --git a/host/settingsmenu.c b/host/settingsmenu.c
+index 9ee09d0..4524f08 100644
+--- a/host/settingsmenu.c
++++ b/host/settingsmenu.c
+@@ -223,6 +223,7 @@ static void draw_pause_shortcut(int pic_w, int pic_h)
+ /* the value's name as shown: 4x as 4×, 1920 x 1080 as 1920 × 1080 */
+ static void shown_name(const char* name, char* out, size_t n)
+ {
++    name = i18n_tr(name);
+     size_t o = 0;
+     for (size_t i = 0; name[i] && o + 3 < n; i++) {
+         const int digit_before = i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9';
+@@ -373,7 +374,7 @@ static void draw(int pic_w, int pic_h)
+     const char* say = note ? note : (coop_err && coop_err[0]) ? coop_err : coop_why ? coop_why : r ? r->hint : "";
+     const int warn = note != NULL || (coop_err && coop_err[0] != 0);
+     const int nl = wrap(say, 16.5f * u, w - 2 * pad, lines, 2);
+-    for (int i = 0; i < nl; i++) text(&c, pad + 6 * u, hint_top + 6 * u + i * 23 * u, 16.5f * u, warn ? C_NOTE : C_HINT, 0, lines[i]);
++    for (int i = 0; i < nl; i++) text_raw(&c, pad + 6 * u, hint_top + 6 * u + i * 23 * u, 16.5f * u, warn ? C_NOTE : C_HINT, 0, lines[i]);
+ 
+     /* the buttons */
+     const float foot = h - 26 * u;
+@@ -435,7 +436,7 @@ static void trigger_action(void)
+     if (!r || r->kind != COLO_ROW_ACTION) return;
+     const int ok = colo_settings_set(r, 1);
+     if (ok && !strcmp(r->s->id, "coopCode")) {
+-        snprintf(note_buf, sizeof note_buf, "Copied %s to your clipboard.", colo_netcoop_code());
++        snprintf(note_buf, sizeof note_buf, i18n_trf("Copied %s to your clipboard."), colo_netcoop_code());
+         note = note_buf;
+         note_until = VIGetRetraceCount() + NOTE_RETRACES;
+     } else if (!ok) {
+diff --git a/tools/link.py b/tools/link.py
+index 8443bcd..00361d6 100644
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -134,6 +134,8 @@ INCLUDES['gamecorner.c'] = glob.glob(P + '/host/gamecorner*.h') + [P + '/host/'
+ INCLUDES['gen4.c'] += [P + '/host/tm_items.inc', P + '/host/tmbag.h']
+ INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
+ if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
++# (the panels' text goes through the menu language: rebuilt when it changes)
++if SWITCH: INCLUDES.update({f: [P + '/host/panelkit.h', P + '/host/i18n.h'] for f in ('arrival.c', 'settingsmenu.c', 'quitmenu.c')})
+ INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ def cc(src):
+     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

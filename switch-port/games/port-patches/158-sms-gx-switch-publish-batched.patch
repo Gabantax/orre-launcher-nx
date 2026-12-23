@@ -1,0 +1,163 @@
+# why: the game's thread made every GX command it queued visible to the GX thread at once (gxt::publish: a release
+# store of s_published). The GX thread polls that word, so each store took its cache line back from
+# the GX thread's core: publish was 1.10 ms of a 16.3 ms game frame in a Phenac battle (COLO_PROFILE, 2026-12-21). On the
+# PC (x86, where a release store is a plain store) a producer/consumer pair of 48-byte commands takes 1.6 ns a command
+# alone, 4.2 with the consumer polling and a store each, 2.5 with a store a KiB: the line's round trips. Whether the
+# console's release store (stlr) also waits on the store buffer is not measured; the next COLO_PROFILE, the
+# publishes/frame of SMS_GX_THREAD_LOG and an A/B with SMS_GX_PUBLISH_BYTES=0 settle it.
+# Now publish() makes commands visible a KiB at a time (SMS_GX_PUBLISH_BYTES, default 1024; 0 every command, as before)
+# and publishNow() at once wherever the GX thread's progress matters: every wait of the game's thread (mainWait: syncs,
+# finish, token waits, ring space, frame ahead, texture copies), gxt::wake() (XD's FIFO runs, breakpoints after runs,
+# token polls), GXSetDrawSync and every always-queued call (GXPC_*, peeks, draw done); the frame's end (GXCopyDisp,
+# GXSetDrawDone) and GXFlush wake the GX thread too (gxt::wake), else a sleeping one found the frame's last commands
+# only at its 2 ms timeout. Order is unchanged (one ring, one store); a store holds back at most a KiB sent since the
+# last such point. All of it on the game's thread (publishNow's callers return first on the GX thread).
+# SMS_GX_THREAD_LOG's line counts the stores a frame. Switch-only (__SWITCH__): the PC build is unchanged.
+diff --git a/ext/sms_gx/src/gx_gxthread.cpp b/ext/sms_gx/src/gx_gxthread.cpp
+--- a/ext/sms_gx/src/gx_gxthread.cpp
++++ b/ext/sms_gx/src/gx_gxthread.cpp
+@@ -51,6 +51,15 @@
+ // were 5.7% of the game thread's samples in Phenac on the console).
+ alignas(64) uint64_t s_head = 0;
+ uint64_t s_reserved = 0, s_wokenAt = 0;
++#ifdef __SWITCH__
++// (patch 158) commands are made visible to the GX thread (s_published, a release store) a KiB at a time, and at once
++// where the game waits or the frame ends (publishNow): each store took the word's line back from the GX thread,
++// which polls it, and on the console a release store also drains the store buffer (publish 1.1 ms of a 16.3 ms game
++// frame in a Phenac battle, 2026-12-21). SMS_GX_PUBLISH_BYTES (default 1024; 0: every command, as before).
++uint64_t s_pubAt = 0;          // what the last store made visible
++uint64_t s_publishBytes = 1024;
++uint64_t s_pubStores = 0;      // (SMS_GX_THREAD_LOG)
++#endif
+ uint64_t s_tailSeen = 0;  // the game's thread's last read of s_tail (never ahead of it)
+ alignas(64) std::atomic<uint64_t> s_published{0};
+ alignas(64) std::atomic<uint64_t> s_tail{0};
+@@ -96,6 +105,9 @@
+ 
+ // The game's thread waits until cond() holds; the sound's interrupts are taken meanwhile (port_wait_*).
+ template <class C> void mainWait(const C& cond) {
++#ifdef __SWITCH__
++    publishNow();   // (patch 158) what it waits for may be in what is not yet visible
++#endif
+     if (cond()) return;
+     const double t0 = monoSeconds();
+     wakeGx();
+@@ -219,11 +231,26 @@
+ 
+ }  // namespace
+ 
++#ifdef __SWITCH__
++void publishNow() {
++    if (s_pubAt != s_head) {
++        s_pubAt = s_head;
++        s_published.store(s_head, std::memory_order_release);
++        s_pubStores++;
++    }
++    if (s_head - s_wokenAt >= kWakeBytes) wakeGx();
++}
++void publish() {
++    s_head = s_reserved;
++    if (s_head - s_pubAt >= s_publishBytes) publishNow();
++}
++#else
+ void publish() {
+     s_head = s_reserved;
+     s_published.store(s_head, std::memory_order_release);
+     if (s_head - s_wokenAt >= kWakeBytes) wakeGx();
+ }
++#endif
+ 
+ void* reserve(Thunk fn, size_t bytes) {
+     pipeClose();
+@@ -249,6 +276,9 @@
+ }
+ 
+ void wake() {
++#ifdef __SWITCH__
++    publishNow();   // (patch 158)
++#endif
+     // (only for work queued: the game polls in a loop, and a wake for nothing costs the GX thread a round trip)
+     if (s_published.load(std::memory_order_relaxed) != s_tail.load(std::memory_order_relaxed)) wakeGx();
+ }
+@@ -360,8 +390,16 @@
+         if (at < sizeof syncs) at += size_t(snprintf(syncs + at, sizeof syncs - at, " %s %.1f", s.what, s.n / 600.0));
+         s.n = 0;
+     }
++#ifdef __SWITCH__
++    static uint64_t s_logStores = 0;
++    logmsg("gx thread: busy %.2f ms/frame, game waited %.2f ms/frame, %.0f publishes/frame; per frame, waits for it:%s",
++           double(busy - s_logBusy) / 1e6 / s_logFrames, (gxt::s_waited - s_logWaited) * 1e3 / s_logFrames,
++           double(gxt::s_pubStores - s_logStores) / s_logFrames, syncs);
++    s_logStores = gxt::s_pubStores;
++#else
+     logmsg("gx thread: busy %.2f ms/frame, game waited %.2f ms/frame; per frame, waits for it:%s",
+            double(busy - s_logBusy) / 1e6 / s_logFrames, (gxt::s_waited - s_logWaited) * 1e3 / s_logFrames, syncs);
++#endif
+     s_logBusy = busy;
+     s_logWaited = gxt::s_waited;
+     s_logFrames = 0;
+@@ -385,6 +423,9 @@
+     }
+     const char* l = getenv("SMS_GX_THREAD_LOG");
+     gxt::s_log = l && l[0] == '1';
++#ifdef __SWITCH__
++    if (const char* b = getenv("SMS_GX_PUBLISH_BYTES")) gxt::s_publishBytes = strtoull(b, nullptr, 10);   // (patch 158)
++#endif
+     memcpy(s_projection, g.projection, sizeof s_projection);
+     memcpy(s_viewport, g.viewport, sizeof s_viewport);
+     // the callbacks the game set so far: from now on called on its own thread
+@@ -409,11 +450,21 @@
+ }  // namespace
+ 
+ // A call with only values: queued as it is.
++#ifdef __SWITCH__
++// (patch 158) calls that something outside the queue waits for: made visible at once (the rest go a KiB at a time,
++// gxt::publish); GXFlush, after which the game may stop sending for a while, also wakes the GX thread if it sleeps
++#define GXT_PUBLISH_NOW(name)                                                                \
++    if (gxt::sameName(#name, "GXFlush")) gxt::wake();                                       \
++    else if (gxt::alwaysQueued(#name) || gxt::sameName(#name, "GXSetDrawSync")) gxt::publishNow()
++#else
++#define GXT_PUBLISH_NOW(name)
++#endif
+ #define GXT_ASYNC(name, params, args)                                  \
+     extern "C" void __real_##name params;                              \
+     extern "C" void __wrap_##name params {                             \
+         if (gxt::alwaysQueued(#name) ? gxt::forwardAlways() : gxt::forward()) { \
+             gxt::post([=] { __real_##name args; });                    \
++            GXT_PUBLISH_NOW(name);                                     \
+             return;                                                    \
+         }                                                              \
+         __real_##name args;                                            \
+@@ -567,6 +618,9 @@
+         // at the copy (gx_render.cpp writeBackCopy), which the game may reuse once it goes on.
+         const uint32_t n = s_texCopiesPosted;
+         gxt::post([] { __real_GXSetDrawDone(); });
++#ifdef __SWITCH__
++        gxt::wake();   // (patch 158) the frame's end: visible, and the GX thread woken if it sleeps (2 ms otherwise)
++#endif
+         if (s_texCopiesDone.load(std::memory_order_acquire) != n) {
+             gxt::noteSync("texture copies");
+             gxt::mainWait([&] { return s_texCopiesDone.load(std::memory_order_acquire) == n; });
+@@ -715,6 +769,9 @@
+             __real_GXCopyDisp(dest, clear);
+             s_copiesDone.fetch_add(1, std::memory_order_release);
+         });
++#ifdef __SWITCH__
++        gxt::wake();   // (patch 158) the frame's end: visible, and the GX thread woken if it sleeps (2 ms otherwise)
++#endif
+         logFrame();
+         return;
+     }
+diff --git a/ext/sms_gx/src/gx_gxthread.h b/ext/sms_gx/src/gx_gxthread.h
+--- a/ext/sms_gx/src/gx_gxthread.h
++++ b/ext/sms_gx/src/gx_gxthread.h
+@@ -61,6 +61,9 @@ typedef void (*Thunk)(void* payload);
+ // A command of `bytes` payload (16-byte aligned) that the GX thread passes to fn.
+ void* reserve(Thunk fn, size_t bytes);
+ void publish();
++#ifdef __SWITCH__
++void publishNow();   // (patch 158) publish() makes commands visible a KiB at a time; this at once (waits, frame ends)
++#endif
+ void waitFlag(const std::atomic<int>& done);
+ void signalFlag(std::atomic<int>& done);
+ void finish();  // waits until everything queued so far has run

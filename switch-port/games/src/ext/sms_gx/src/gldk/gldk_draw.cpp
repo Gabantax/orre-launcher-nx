@@ -1,5 +1,6 @@
 // gldk: GL state, draws, clears, blits, pixel readback, GL queries and the table of entry points. See gldk.h.
 #include <set>
+#include <stdlib.h>
 #include <switch.h>
 
 #include <algorithm>
@@ -775,10 +776,37 @@ bool init(const InitInfo& info) {
 
 void shutdown() {
     if (!g_active) return;
+    // why: the Orre Launcher's leaving after Play spent 451 ms in its renderer's teardown (console log 2026-12-22), and
+    // a later run's log ended inside it (the game never started): each part's start is logged before it runs, so a hang
+    // names its part, and the times after
+    // why (lean exit): the launcher's last teardown spent 558 ms in the wait's garbage run alone (console log 2026-12-22:
+    // the fence wait itself was short, no "waited" line): one dkMemBlockDestroy (2-4 ioctls) for every buffer the title,
+    // its place and models had. SMS_GX_DK_EXIT_LEAN=1, set by the Orre Launcher only right before its final teardown (never
+    // a game, never a dock change, which makes the device again): those blocks are left to the device's end, whose
+    // nvLibExit closes the nvmap and nvdrv sessions, and nvservices then drops every handle of this client at once, as it
+    // does for a process that ends. The GPU is still waited for; the queue, swapchain, heap, code and device go as before.
+    const char* leanEnv = getenv("SMS_GX_DK_EXIT_LEAN");
+    const bool lean = leanEnv && leanEnv[0] == '1';
+    size_t leftBlocks = 0;
+    if (lean) { leftBlocks = D.garbage.size(); D.garbage.clear(); }
+    const uint64_t t0 = armGetSystemTick();
+    logmsg("gldk: shutting down: waiting for the GPU%s", lean ? " (lean exit)" : "");
     waitIdle();
-    glShutdown();
+    const uint64_t t1 = armGetSystemTick();
+    logmsg("gldk: shutting down: objects");
+    if (lean) logmsg("gldk: lean exit: %u deferred frees and the objects' memory left to the device's end", unsigned(leftBlocks));
+    else glShutdown();
+    const uint64_t t2 = armGetSystemTick();
+    logmsg("gldk: shutting down: shader thread");
     shaderShutdown();
+    const uint64_t t3 = armGetSystemTick();
+    logmsg("gldk: shutting down: device");
     deviceShutdown();
+    const uint64_t t4 = armGetSystemTick();
+    logmsg("gldk: shut down in %llu ms (GPU idle %llu, objects %llu, shaders %llu, device %llu)",
+           (unsigned long long)(armTicksToNs(t4 - t0) / 1000000), (unsigned long long)(armTicksToNs(t1 - t0) / 1000000),
+           (unsigned long long)(armTicksToNs(t2 - t1) / 1000000), (unsigned long long)(armTicksToNs(t3 - t2) / 1000000),
+           (unsigned long long)(armTicksToNs(t4 - t3) / 1000000));
     g_active = false;
 }
 

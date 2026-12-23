@@ -2,7 +2,7 @@
  * as its numbered lists are drawn (launcher/src/host/ui/widgets.h ui_list_row_draw): the game dimmed behind, the
  * question at the top left under a small NEW GAME or CONTINUE, a row each with its number, the trainer and what the
  * save holds, when it was saved at the right end; the chosen one white with the gold line. saveslots.c includes this in
- * place of its own draw (port patch 99zzzzo-switch-orre-look-save-list) and its state is read here: rows, nrows, first,
+ * place of its own draw (port patch 144-switch-orre-look-save-list) and its state is read here: rows, nrows, first,
  * sel, mode, current, is_new, row_text, when, VISIBLE. */
 #include "orrepanel.h"
 

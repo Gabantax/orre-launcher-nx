@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test, on the PC: port patch 99zzzzzzzc (gldk's command lists in rotation, SMS_GX_DK_SEGMENTS). Applies the patch
+# Gate test, on the PC: port patch 178 (gldk's command lists in rotation, SMS_GX_DK_SEGMENTS). Applies the patch
 # to a copy of games/src's gldk files (nothing built needed), checks that gldk_device.cpp turns the ring by the runtime
 # count and guards both present returns, then runs test.cpp on the patched gldk_ring.h (the setting, PresentRing, and
 # models of the ring behind a parked GPU and of the stream ring's four-presents rule). ASan/UBSan.
@@ -9,7 +9,7 @@ G=$D/../..
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/ext/sms_gx/src"
 cp -r "$G/src/ext/sms_gx/src/gldk" "$T/ext/sms_gx/src/"
-patch -s -p1 -N -d "$T" -i "$G/port-patches/99zzzzzzzc-sms-gx-switch-dk-lists-past-park.patch"
+patch -s -p1 -N -d "$T" -i "$G/port-patches/178-sms-gx-switch-dk-lists-past-park.patch"
 K=$T/ext/sms_gx/src/gldk
 grep -q 'D.cur = (D.cur + 1) % D.segs;' "$K/gldk_device.cpp" || { echo "FAIL: the ring does not turn by D.segs"; exit 1; }
 grep -q 'kSegments\b' "$K/gldk_device.cpp" "$K/gldk_impl.h" && { echo "FAIL: kSegments (the old fixed count) still used"; exit 1; }

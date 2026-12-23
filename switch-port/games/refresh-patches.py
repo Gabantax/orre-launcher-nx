@@ -26,6 +26,13 @@ W = os.path.join(S, 'work', GAME, 'tree')
 PD = os.path.join(S, 'port-patches')
 
 
+def patch_key(name):
+    """port-patches' order: by number, then by the letters after it (58 < 58a < 58b < 59 < 100), then by name.
+    Plain name order would put 100 before 20."""
+    m = re.match(r'(\d+)([a-z]*)', name)
+    return (int(m.group(1)), m.group(2), name) if m else (1 << 30, '', name)
+
+
 def touched(text):
     return set(re.findall(r'^\+\+\+ b/(\S+)', text, re.M))
 
@@ -34,6 +41,16 @@ def split_by_file(text):
     """a patch's comment lines, and its sections by file"""
     head = ''.join(l for l in text.splitlines(True) if l.startswith('#') and not l.startswith('#!'))
     parts = {}
+    # A section written by plain diff has no `diff --git` line: it gets one. Without, its file was not seen as patched,
+    # and every later patch of that file was applied to the wrong text ("a patch no longer applies", 2026-12-23).
+    lines, out = text.splitlines(True), []
+    for i, l in enumerate(lines):
+        m = re.match(r'--- a/(\S+)', l)
+        if m and i + 1 < len(lines) and lines[i + 1].startswith('+++ b/') \
+                and not any(p.startswith('diff --git ') for p in lines[max(0, i - 2):i]):
+            out.append('diff --git a/%s b/%s\n' % (m.group(1), m.group(1)))
+        out.append(l)
+    text = ''.join(out)
     for sec in re.split(r'(?m)^(?=diff --git )', text):
         m = re.match(r'diff --git a/(\S+)', sec)
         if m: parts[m.group(1)] = sec
@@ -71,9 +88,9 @@ def main():
     if args[:1] == ['--into']:
         into = args[1] if args[1].endswith('.patch') else args[1] + '.patch'
         args = args[2:]
-    names = sorted(n for n in os.listdir(PD) if n.endswith('.patch'))
+    names = sorted((n for n in os.listdir(PD) if n.endswith('.patch')), key=patch_key)
     texts = {n: open(os.path.join(PD, n)).read() for n in names}
-    if into and into not in texts: names.append(into); names.sort(); texts[into] = ''
+    if into and into not in texts: names.append(into); names.sort(key=patch_key); texts[into] = ''
     heads, sections = {}, {}
     for n in names: heads[n], sections[n] = split_by_file(texts[n])
     files = set(args)
@@ -86,9 +103,9 @@ def main():
         target = into if (into and f in args) else (users[-1] if users else None)
         if target is None:
             continue
-        if users and target != users[-1] and target < users[-1]:
+        if users and target != users[-1] and patch_key(target) < patch_key(users[-1]):
             sys.exit('refresh-patches.py: %s is changed after %s by %s: put the change into that one' % (f, target, users[-1]))
-        # (a Switch-only file a patch changes too, as 99zy gx_gxthread.cpp: its base is switch/src's, which prepare.py puts first)
+        # (a Switch-only file a patch changes too, as patch 129 gx_gxthread.cpp: its base is switch/src's, which prepare.py puts first)
         base = os.path.join(S, 'src', f) if os.path.isfile(os.path.join(S, 'src', f)) else os.path.join(R, f)
         state = open(base).read() if os.path.isfile(base) else ''
         for n in names:
@@ -99,7 +116,7 @@ def main():
             if new: sections[target][f] = new
             else: sections[target].pop(f, None)
             changed.add(target)
-    for n in sorted(changed):
+    for n in sorted(changed, key=patch_key):
         body = ''.join(sections[n][f] for f in sorted(sections[n]))
         open(os.path.join(PD, n), 'w').write(heads[n] + body)
         print('refresh-patches.py: %s made anew' % n)

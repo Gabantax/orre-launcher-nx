@@ -1,0 +1,366 @@
+# why (Switch, SMS_GX_FX_FAST=1 or 2 on, off by default): render the Flamethrower's particles differently with the same
+# look. They cost ~1.25 ns a fragment on the console (GPU 460.8, 2026-12-22), ~40 % of it the fragment shader (a
+# constant shader, 99zzzzzzzg: ~0.8 ns): the TEV's exact integer steps (XMAD products, F2I/I2F conversions; the exact
+# float TEV, tried as 99zzzzzzzh, was 27 % slower: floor and round are F2F, a quarter of the float rate). A blended
+# draw whose TEV is a short plain chain (gx_shader.cpp fxFastFits: at most 3 stages, no wrap, compare, scale by 2 or 4,
+# indirect stage or alpha test) is drawn with a look-alike: the same TEV in float without its rounding steps (its key
+# with dualTex bit 9; recorded and prepared like any key). =1: no rounding, no conversion, within 3/255 a channel;
+# =2: texels, vertex colours and the output rounded as the TEV does, within 1/255. Gate games/tests/fxfast/run.sh
+# (fseq with a tolerance, host GL, every such program of both seeds: XD 567, Colosseum 180; default and XD's switches;
+# negative control caught). Off: every program byte for byte as before. The Flamethrower's program (XD seed 553), uam:
+# 105 ops with 11 F2I, 4 I2F, 21 XMAD -> =1: 62, no conversion; =2: 77 with 15 F2F. Log: "fx fast: N of M blended
+# draws with a look-alike" every 600 frames, and each look-alike program by number at its first draw. The
+# look-alike always leaves out the masks a value cannot need (patch 164's range analysis, exact), also with
+# SMS_GX_TEV_RANGES=0: with every mask kept its float TEV would have to wrap (fm255), and the console's settings had
+# that switch off, so on HW no draw got a look-alike (2026-12-22: 0 of 72121).
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -473,9 +473,10 @@
+ };
+ static int tevFloorHalf(int v) { return v >= 0 ? v / 2 : -((1 - v) / 2); }
+ // `x & 255`, unless x is in 0-255 already
+-static std::string tevMask(const char* x, TevRange& r, bool on) {
++static std::string tevMask(const char* x, TevRange& r, bool on, bool fl = false) {
+     if (on && r.byte()) return std::string("(") + x + ")";
+     r = {0, 255};
++    if (fl) return std::string("fm255(") + x + ")";  // (patch 182)
+     return std::string("(") + x + ") & 255";
+ }
+ // the clamp of a stage's result r to lo..hi, without the sides r cannot pass; r becomes the clamped range
+@@ -510,6 +511,20 @@
+     }
+     return on != 0;
+ }
++// why (patch 182, SMS_GX_FX_FAST=1 or 2 on, off by default): the Flamethrower's particles cost ~1.25 ns a fragment on
++// the console (GPU 460.8), ~40 % of it the fragment shader (a constant one, 99zzzzzzzg: ~0.8 ns). The TEV's exact
++// integer steps are what costs: XMADs for its products, conversions (F2I, I2F, and in float floor/round: F2F, a
++// quarter of the float rate; the exact float TEV, measured as 99zzzzzzzh, was 27 % slower per fragment for it).
++// A blended draw whose TEV is a short plain chain (fxFastFits: at most 3 stages, no wrap, compare, scale by 2 or 4,
++// indirect stage or alpha test) can take a look-alike: the same TEV in float without its rounding steps (the
++// "dualTex bit 9" key). =1 rounds nothing (no conversion; within 3/255 a channel), =2 rounds texels, vertex colours
++// and its output as the TEV does (within 1/255). games/tests/fxfast: both seeds, every such program, on host GL.
++// The Flamethrower's program (XD seed 553): uam 105 ops (11 F2I, 4 I2F, 21 XMAD) -> 62 (none) / 77 (15 F2F).
++static bool fxRound() {
++    static int on = -1;
++    if (on < 0) on = getenv("SMS_GX_FX_FAST") && getenv("SMS_GX_FX_FAST")[0] == '2';
++    return on != 0;
++}
+ #endif
+ #ifdef __SWITCH__
+ // why (patch 169, SMS_GX_IND_FLOAT=1 on, off by default; XD turns it on in horizon.c): an indirect stage's offset is the s.10 matrix times the indirect texel, in
+@@ -765,6 +780,13 @@
+     const bool cv = tevConvertOn();  // (patch 167)
+     if (cv) s += "ivec4 texu(vec4 c) { vec4 x = min(c * 255.0, 255.0) + 12582912.0; return floatBitsToInt(x) - 0x4B400000; }\n";
+     const char* const TEXI = cv ? "texu" : "texi";
++    // (patch 182) dualTex bit 9: the fast look-alike (shaderFxFast): the float TEV without its integer rounding
++    const bool fx = (k.dualTex & 512) && testFlat() < 2 && !zeroSkipMask(k) && !k.depthOnly && !(k.dualTex & 256);
++    const bool tf = fx;  // the TEV's values in float
++    if (fx) s += "vec3 lerp3(vec3 a, vec3 b, vec3 c) { return a + (b - a) * ((c + step(128.0, c)) * (1.0 / 256.0)); }\n"
++                 "float lerp1(float a, float b, float c) { return a + (b - a) * ((c + step(128.0, c)) * (1.0 / 256.0)); }\n";
++    const char* const TEXF = !fx ? TEXI : fxRound() ? "fxtex" : "255.0 * ";
++    if (fx && fxRound()) s += "vec4 fxtex(vec4 c) { return round(c * 255.0); }\n";
+     if (projSelectOn()) {  // (patch 177) proj() without its branch
+         static const char kProj[] = "vec2 proj(vec3 t) { return t.xy / (t.z == 0.0 ? 1.0 : t.z); }\n";
+         const size_t at = s.find(kProj);
+@@ -773,7 +795,13 @@
+     }
+ #else
+     const char* const TEXI = "texi";
++    const char* const TEXF = TEXI;
++    const bool tf = false;
+ #endif
++    // (patch 182) the TEV's types
++    const char* const V4 = tf ? "vec4" : "ivec4";
++    const char* const V3 = tf ? "vec3" : "ivec3";
++    const char* const S1 = tf ? "float" : "int";
+     if (k.earlyZ) {
+         s.insert(s.find('\n') + 1, "#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n");
+     }
+@@ -820,14 +848,21 @@
+         s += "  if (" + m + " < 0.5) discard;\n  else {\n";
+     };
+     if (zsStage == 0) zsTest(k.order[0] & 7, (k.order[0] >> 3) & 7);
++    if (tf)
++        s += "  vec4 cprev = vec4(u_tevreg[0]), creg0 = vec4(u_tevreg[1]), creg1 = vec4(u_tevreg[2]), creg2 = vec4(u_tevreg[3]);\n"
++             + std::string(fx && !fxRound() ? "  vec4 ras0 = clamp(v_c0, 0.0, 1.0) * 255.0, ras1 = clamp(v_c1, 0.0, 1.0) * 255.0;\n"
++                              : "  vec4 ras0 = round(clamp(v_c0, 0.0, 1.0) * 255.0), ras1 = round(clamp(v_c1, 0.0, 1.0) * 255.0);\n");
++    else {
+     s += "  ivec4 cprev = u_tevreg[0], creg0 = u_tevreg[1], creg1 = u_tevreg[2], creg2 = u_tevreg[3];\n";
+     s += zsRasLate ? "  ivec4 ras0, ras1;\n" : "  ivec4 ras0 = texi(v_c0), ras1 = texi(v_c1);\n";
++    }
+ #else
+     s += "  ivec4 cprev = u_tevreg[0], creg0 = u_tevreg[1], creg1 = u_tevreg[2], creg2 = u_tevreg[3];\n"
+          "  ivec4 ras0 = texi(v_c0), ras1 = texi(v_c1);\n";
+ #endif
+-    s += "  ivec4 tex = ivec4(255), ras = ivec4(0), konst = ivec4(0);\n"
+-         "  int bumpA = 0; vec2 prevTc = vec2(0.0);\n";
++    s += tf ? "  vec4 tex = vec4(255.0), ras = vec4(0.0), konst = vec4(0.0);\n"
++            : "  ivec4 tex = ivec4(255), ras = ivec4(0), konst = ivec4(0);\n";
++    s += "  int bumpA = 0; vec2 prevTc = vec2(0.0);\n";
+     if (testFlat() >= 2) s += "  ivec4 tacc = ivec4(0);\n";
+     // indirect texture lookups
+     for (uint32_t i = 0; i < k.numInd; i++) {
+@@ -843,7 +878,7 @@
+     uint32_t lastA = 0;
+ #ifdef __SWITCH__
+     // (patch 164) each register's range (rgb together, alpha): u_tevreg's are signed 11 bits
+-    const bool rng = tevRangesOn();
++    const bool rng = tevRangesOn() || fx;  // (patch 182) the look-alike without the masks a value cannot need, whatever the switch
+     TevRange regC[4], regA[4];
+     for (int i = 0; i < 4; i++) regC[i] = regA[i] = {-1024, 1023};
+     auto colorRange = [&](uint32_t i) -> TevRange {
+@@ -923,10 +958,10 @@
+                 else if (tw) { snprintf(buf, sizeof buf, "    tcx.y = mod(tcx.y, %d.0);\n", wrapSize[tw]); s += buf; }
+                 snprintf(buf, sizeof buf, "    tcx += off%s; prevTc = tcx;\n", fb ? " + prevTc" : "");
+                 s += buf;
+-                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], tcx / u_texsize[%u])).%s;\n", TEXI, map, map, swizzle(texSwap).c_str());
++                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], tcx / u_texsize[%u])).%s;\n", TEXF, map, map, swizzle(texSwap).c_str());
+                 if (testFlat() >= 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             } else {
+-                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], %s * u_texscale[%u])).%s;\n", TEXI, map, tcb[coord],
++                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], %s * u_texscale[%u])).%s;\n", TEXF, map, tcb[coord],
+                          coord, swizzle(texSwap).c_str());
+ #ifdef __SWITCH__
+                 if (zsStage >= 0)  // (patch 181) the one read: texi's round, texu's min and add, of the same product
+@@ -939,12 +974,13 @@
+         }
+         if (chan == 0) snprintf(buf, sizeof buf, "    ras = ras0.%s;\n", swizzle(rasSwap).c_str());
+         else if (chan == 1) snprintf(buf, sizeof buf, "    ras = ras1.%s;\n", swizzle(rasSwap).c_str());
+-        else if (chan == 5) snprintf(buf, sizeof buf, "    ras = ivec4(bumpA);\n");
+-        else if (chan == 6) snprintf(buf, sizeof buf, "    ras = ivec4(bumpA | (bumpA >> 5));\n");
+-        else snprintf(buf, sizeof buf, "    ras = ivec4(0);\n");
++        else if (chan == 5) snprintf(buf, sizeof buf, "    ras = %s(bumpA);\n", V4);
++        else if (chan == 6) snprintf(buf, sizeof buf, "    ras = %s(bumpA | (bumpA >> 5));\n", V4);
++        else snprintf(buf, sizeof buf, "    ras = %s(0);\n", V4);
+         s += buf;
+         uint32_t kc = k.ksel[st] & 31, ka = (k.ksel[st] >> 5) & 31;
+-        snprintf(buf, sizeof buf, "    konst = ivec4(%s, %s);\n", konstExpr(kc, false).c_str(), konstExpr(ka, true).c_str());
++        snprintf(buf, sizeof buf, tf ? "    konst = vec4(ivec4(%s, %s));\n" : "    konst = ivec4(%s, %s);\n", konstExpr(kc, false).c_str(),
++                 konstExpr(ka, true).c_str());
+         s += buf;
+ 
+         // colour
+@@ -954,8 +990,8 @@
+                      dest = (ce >> 22) & 3;
+ #ifdef __SWITCH__
+             TevRange ra_ = colorRange(a), rb_ = colorRange(b), rc_ = colorRange(c), rd_ = colorRange(d);
+-            snprintf(buf, sizeof buf, "    ivec3 A = %s, B = %s, Cc = %s, D = %s;\n", tevMask(kColorArg[a], ra_, rng).c_str(),
+-                     tevMask(kColorArg[b], rb_, rng).c_str(), tevMask(kColorArg[c], rc_, rng).c_str(), kColorArg[d]);
++            snprintf(buf, sizeof buf, "    %s A = %s, B = %s, Cc = %s, D = %s;\n", V3, tevMask(kColorArg[a], ra_, rng, tf).c_str(),
++                     tevMask(kColorArg[b], rb_, rng, tf).c_str(), tevMask(kColorArg[c], rc_, rng, tf).c_str(), kColorArg[d]);
+             TevRange rr_;
+             if (bias != 3) {
+                 const TevRange l = {std::min(ra_.lo, rb_.lo), std::max(ra_.hi, rb_.hi)};
+@@ -975,12 +1011,12 @@
+ #endif
+             s += buf;
+             if (bias != 3) {
+-                snprintf(buf, sizeof buf, "    ivec3 r = D %c lerp3(A, B, Cc)%s;\n", op ? '-' : '+',
++                snprintf(buf, sizeof buf, "    %s r = D %c lerp3(A, B, Cc)%s;\n", V3, op ? '-' : '+',
+                          bias == 1 ? " + 128" : bias == 2 ? " - 128" : "");
+                 s += buf;
+                 if (scale == 1) s += "    r *= 2;\n";
+                 else if (scale == 2) s += "    r *= 4;\n";
+-                else if (scale == 3) s += "    r = r >> 1;\n";
++                else if (scale == 3) s += fx ? "    r *= 0.5;\n" : tf ? "    r = floor(r * 0.5);\n" : "    r = r >> 1;\n";
+             } else {
+                 uint32_t mode = (scale << 1) | op;
+                 const char* cond;
+@@ -994,12 +1030,12 @@
+                 case 6: cond = "greaterThan(A, B)"; break;
+                 default: cond = "equal(A, B)"; break;
+                 }
+-                snprintf(buf, sizeof buf, "    ivec3 r = D + ivec3(%s) * Cc;\n", cond);
++                snprintf(buf, sizeof buf, "    %s r = D + %s(%s) * Cc;\n", V3, V3, cond);
+                 s += buf;
+             }
+ #ifdef __SWITCH__
+             snprintf(buf, sizeof buf, "    %s.rgb = %s;\n", kRegName[dest],
+-                     tevClamp("r", rr_, clampv ? 0 : -1024, clampv ? 255 : 1023, false, rng).c_str());
++                     tevClamp("r", rr_, clampv ? 0 : -1024, clampv ? 255 : 1023, tf, rng).c_str());
+             regC[dest] = rr_;
+ #else
+             snprintf(buf, sizeof buf, "    %s.rgb = %s;\n", kRegName[dest],
+@@ -1015,8 +1051,8 @@
+                      dest = (ae >> 22) & 3;
+ #ifdef __SWITCH__
+             TevRange ra_ = alphaRange(a), rb_ = alphaRange(b), rc_ = alphaRange(c), rd_ = alphaRange(d);
+-            snprintf(buf, sizeof buf, "    int Aa = %s, Ba = %s, Ca = %s, Da = %s;\n", tevMask(kAlphaArg[a], ra_, rng).c_str(),
+-                     tevMask(kAlphaArg[b], rb_, rng).c_str(), tevMask(kAlphaArg[c], rc_, rng).c_str(), kAlphaArg[d]);
++            snprintf(buf, sizeof buf, "    %s Aa = %s, Ba = %s, Ca = %s, Da = %s;\n", S1, tevMask(kAlphaArg[a], ra_, rng, tf).c_str(),
++                     tevMask(kAlphaArg[b], rb_, rng, tf).c_str(), tevMask(kAlphaArg[c], rc_, rng, tf).c_str(), kAlphaArg[d]);
+             TevRange rr_;
+             if (bias != 3) {
+                 const TevRange l = {std::min(ra_.lo, rb_.lo), std::max(ra_.hi, rb_.hi)};
+@@ -1035,12 +1071,12 @@
+ #endif
+             s += buf;
+             if (bias != 3) {
+-                snprintf(buf, sizeof buf, "    int ra = Da %c lerp1(Aa, Ba, Ca)%s;\n", op ? '-' : '+',
++                snprintf(buf, sizeof buf, "    %s ra = Da %c lerp1(Aa, Ba, Ca)%s;\n", S1, op ? '-' : '+',
+                          bias == 1 ? " + 128" : bias == 2 ? " - 128" : "");
+                 s += buf;
+                 if (scale == 1) s += "    ra *= 2;\n";
+                 else if (scale == 2) s += "    ra *= 4;\n";
+-                else if (scale == 3) s += "    ra = ra >> 1;\n";
++                else if (scale == 3) s += fx ? "    ra *= 0.5;\n" : tf ? "    ra = floor(ra * 0.5);\n" : "    ra = ra >> 1;\n";
+             } else {
+                 uint32_t mode = (scale << 1) | op;
+                 const char* cond;
+@@ -1054,12 +1090,12 @@
+                 case 6: cond = "Aa > Ba"; break;
+                 default: cond = "Aa == Ba"; break;
+                 }
+-                snprintf(buf, sizeof buf, "    int ra = Da + ((%s) ? Ca : 0);\n", cond);
++                snprintf(buf, sizeof buf, tf ? "    float ra = Da + ((%s) ? Ca : 0.0);\n" : "    int ra = Da + ((%s) ? Ca : 0);\n", cond);
+                 s += buf;
+             }
+ #ifdef __SWITCH__
+             snprintf(buf, sizeof buf, "    %s.a = %s;\n", kRegName[dest],
+-                     tevClamp("ra", rr_, clampv ? 0 : -1024, clampv ? 255 : 1023, false, rng).c_str());
++                     tevClamp("ra", rr_, clampv ? 0 : -1024, clampv ? 255 : 1023, tf, rng).c_str());
+             regA[dest] = rr_;
+ #else
+             snprintf(buf, sizeof buf, "    %s.a = %s;\n", kRegName[dest], clampv ? "clamp(ra, 0, 255)" : "clamp(ra, -1024, 1023)");
+@@ -1076,6 +1112,12 @@
+     // computes its alpha as (1 + a) * 2 and relies on the wrap to get 2a back;
+     // clamped, it is 255 and the additive layer washes the water out.
+ #ifdef __SWITCH__
++    if (tf) {  // (patch 182)
++        const bool mc = !(rng && regC[lastDest].byte()), ma = !(rng && regA[lastA].byte());
++        snprintf(buf, sizeof buf, fx && fxRound() ? "  vec4 outc = round(vec4(%s%s.rgb%s, %s%s.a%s));\n" : "  vec4 outc = vec4(%s%s.rgb%s, %s%s.a%s);\n",
++                 mc ? "fm255(" : "", kRegName[lastDest], mc ? ")" : "",
++                 ma ? "fm255(" : "", kRegName[lastA], ma ? ")" : "");
++    } else
+     if (rng && (regC[lastDest].byte() || regA[lastA].byte()))  // (patch 164) only the channels that can wrap
+         snprintf(buf, sizeof buf, "  ivec4 outc = ivec4(%s.rgb%s, %s.a%s);\n", kRegName[lastDest], regC[lastDest].byte() ? "" : " & 255",
+                  kRegName[lastA], regA[lastA].byte() ? "" : " & 255");
+@@ -1091,7 +1133,7 @@
+             static const char* ops[8] = {"false", "<", "==", "<=", ">", "!=", ">=", "true"};
+             if (f == 0) return "false";
+             if (f == 7) return "true";
+-            return std::string("(outc.a ") + ops[f] + " " + ref + ")";
++            return std::string("(outc.a ") + ops[f] + " " + ref + ")";  // (patch 182: float outc against int: exact)
+         };
+         std::string a = cmp(c0, "u_alpharef.x"), b = cmp(c1, "u_alpharef.y");
+         std::string e;
+@@ -1104,7 +1146,8 @@
+         if (!(c0 == 7 && c1 == 7 && op <= 1) && !(getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")))) s += "  if (!(" + e + ")) discard;\n";
+     }
+ #ifdef __SWITCH__
+-    if (cv) s += "  vec4 color = (intBitsToFloat(outc | 0x4B000000) - 8388608.0) / 255.0;\n";  // (patch 167) outc is 0-255
++    if (tf) s += "  vec4 color = outc / 255.0;\n";  // (patch 182)
++    else if (cv) s += "  vec4 color = (intBitsToFloat(outc | 0x4B000000) - 8388608.0) / 255.0;\n";  // (patch 167) outc is 0-255
+     else
+ #endif
+     s += "  vec4 color = vec4(outc) / 255.0;\n";
+@@ -1137,6 +1180,22 @@
+     return s;
+ }
+ 
++#ifdef __SWITCH__
++// (patch 182) a key whose look-alike (dualTex bit 9) stays within 1/255 a channel: no indirect stage and, seen in the
++// look-alike's text, no wrap (fm255), no compare stage, no alpha test or other discard (a discard of a value 1 off
++// would be a whole pixel), no scale by 2 or 4, at most 3 stages: the rounding of each step is left out, and in longer
++// or scaled chains its error passed 1/255 (games/tests/fxfast: both seeds, 3 of 4-8 stages or a scale went to 3/255).
++// games/tests/fxfast reads it from here.
++static bool fxFastFits(const ShaderKey& key) {
++    if (key.numInd || key.depthOnly || testFlat() || zeroSkipMask(key) || (key.dualTex & 768) || key.numStages > 3) return false;
++    ShaderKey f = key;
++    f.dualTex |= 512;
++    const std::string t = genFS(f);
++    for (const char* bad : {"fm255(", "discard", "greaterThan(", "equal(", "bvec3(", "? Ca :", "ind0", "*= 2;", "*= 4;"})
++        if (t.find(bad) != std::string::npos) return false;
++    return true;
++}
++#endif
+ // ------------------------------------------------------------------ compile / cache
+ static GLuint compile(GLenum type, const std::string& src) {
+     GLuint sh = glCreateShader(type);
+@@ -2274,6 +2333,7 @@
+ #ifdef __SWITCH__
+ static uint32_t s_zsWant = 0;   // (patch 181) shaderZeroSkip: the variant's channels for the key below
+ static bool s_zsBase = false;   // (patch 181) the last call gave a keyed program for s_curKey
++static bool s_fxWant = false;   // (patch 182) shaderFxFast: the look-alike for the key below
+ #endif
+ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin) {
+     if (s_cacheState < 0) shaderSetup();
+@@ -2299,6 +2359,10 @@
+         k.dualTex |= s_zsWant << 4;
+         if (s_genericReady || s_genericFallback) return nullptr;
+     }
++    if (s_fxWant) {  // (patch 182) recorded like any key: prepared from the next start on
++        k.dualTex |= 512;
++        if (s_genericReady || s_genericFallback) return nullptr;
++    }
+ #endif
+     s_curKey = key;
+     // SMS_GX_GENERIC_SHADERS: the material goes as uniforms (gx_shader_generic.inc)
+@@ -2465,6 +2529,25 @@
+     s_zsWant = 0;
+     return sp;
+ }
++// (patch 182) fxFastFits, once a key
++static bool fxFastOk(const ProgramKey& key) {
++    static std::unordered_map<ProgramKey, bool, ProgramKeyHash> s_ok;
++    auto it = s_ok.find(key);
++    if (it != s_ok.end()) return it->second;
++    const bool ok = fxFastFits(key.k);
++    s_ok.emplace(key, ok);
++    return ok;
++}
++const ShaderProgram* shaderFxFast(bool skin) {
++    if (!s_zsBase || zeroSkipMask(s_curKey.k) || (s_curKey.k.dualTex & 768) || !fxFastOk(s_curKey)) return nullptr;
++    s_fxWant = true;
++    const ShaderProgram* sp = shaderForCurrentState(false, false, skin);
++    s_fxWant = false;
++    static std::unordered_set<GLuint> s_logged;  // (with SMS_GX_ASYNC_SHADERS it is made in the background: logged at its first draw)
++    if (sp && s_logged.insert(sp->prog).second)  // a new look-alike: each HW log shows the switch at work
++        logmsg("fx fast: look-alike program %d (GL %u, SMS_GX_FX_FAST=%c)", sp->id, sp->prog, fxRound() ? '2' : '1');
++    return sp;
++}
+ #endif
+ 
+ }  // namespace gx
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3697,6 +3697,24 @@
+                 s_zsFrame = g_displayFrames;
+             }
+         }
++        // (patch 182, SMS_GX_FX_FAST=1 or 2) a blended draw (the particles) with the fast look-alike of its program
++        static int fxf = -1;
++        if (fxf < 0) fxf = getenv("SMS_GX_FX_FAST") && (getenv("SMS_GX_FX_FAST")[0] == '1' || getenv("SMS_GX_FX_FAST")[0] == '2');
++        static unsigned s_fxDraws, s_fxBlended;
++        static uint32_t s_fxFrame;
++        if (fxf && g_glc.blend == 1) {
++            s_fxBlended++;
++            if (const ShaderProgram* v = shaderFxFast((s_bfmt & VF_SKIN) != 0)) {
++                sp = v;
++                glcUseProgram(sp->prog);
++                s_fxDraws++;
++            }
++        }
++        if (fxf && g_displayFrames - s_fxFrame >= 600) {
++            logmsg("fx fast: %u of %u blended draws with a look-alike in %u frames", s_fxDraws, s_fxBlended, g_displayFrames - s_fxFrame);
++            s_fxDraws = s_fxBlended = 0;
++            s_fxFrame = g_displayFrames;
++        }
+     }
+ #endif
+     // textures: every map referenced by an enabled TEV stage or an indirect stage
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -432,6 +432,9 @@
+ // (patch 181, SMS_GX_ZERO_SKIP=1) the variant of the program shaderForCurrentState just gave a draw that discards its
+ // fragments of 0 early, when this blend state and these TEV registers and konst colours allow it; nullptr: keep it
+ const ShaderProgram* shaderZeroSkip(const ZsState& st, const int tevreg[16], const int konst[16], bool skin);
++// (patch 182, SMS_GX_FX_FAST=1) the fast look-alike of the program shaderForCurrentState just gave a blended draw (TEV in
++// plain float, no integer rounding: within 1/255 a channel); nullptr: keep it (its TEV needs the integer steps)
++const ShaderProgram* shaderFxFast(bool skin);
+ #endif
+ void shaderPrepareStage(int stage);  // while a stage loads: its programs (the warm-up)
+ size_t shaderGenericBlock(const ShaderProgram* sp, int32_t* out);   // a generic program's material (GenBlock), 0 if not one

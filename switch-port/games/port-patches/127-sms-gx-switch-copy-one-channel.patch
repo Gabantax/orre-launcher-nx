@@ -1,0 +1,56 @@
+# why: Colosseum battles make four 948x720 R4/I4 EFB copies a frame (GSgfxRenderLayer -> GStextureConvertFromHW, the
+# render layers; the field its HSD shadows, 576x576 R4), each ~0.8 ms on the console (2026-12-20 log), and every one
+# went into RGBA8 with the same value in all four channels (kCopyFs). With SMS_GX_COPY_R8=1 those copies go into an R8
+# texture sampled with an RRRR swizzle: the same bytes for every read, a quarter written and read. Off by default
+# until seen on the console. Switch-only (__SWITCH__).
+--- a/ext/sms_gx/src/gx_render.cpp	2026-12-20 04:00:09.432822731 +0100
++++ b/ext/sms_gx/src/gx_render.cpp	2026-12-20 04:00:09.451220309 +0100
+@@ -16,6 +16,9 @@
+ #include <string.h>
+ #include <atomic>
+ #include <unordered_map>
++#ifdef __SWITCH__
++#include <unordered_set>
++#endif
+ 
+ namespace gx {
+ 
+@@ -4193,10 +4196,38 @@
+         if (oh < 1) oh = 1;
+         int cw = 0, chh = 0;
+         GLuint tex = efbCopyLookup(dest, &cw, &chh);
++#ifdef __SWITCH__
++        // (patch 127, SMS_GX_COPY_R8=1) a copy whose four channels kCopyFs writes alike (R4/I4, R8/I8, A8, G8, B8, Z4/Z8...)
++        // goes into a one-byte texture sampled as RRRR: the same values, a quarter of the bytes written and read
++        static std::unordered_set<GLuint> s_r8Copies;
++        static int r8On = -1;
++        if (r8On < 0) {
++            const char* e = getenv("SMS_GX_COPY_R8");
++            r8On = e && *e && atoi(e) != 0;
++            logmsg("EFB copies of one channel: %s (SMS_GX_COPY_R8)", r8On ? "one-byte textures" : "RGBA8 textures");
++        }
++        const uint32_t cf = fmt & 15;
++        const bool r8 = r8On && (zcopy ? (cf == 0 || cf == 1 || cf == 9 || cf == 10)
++                                       : intensity ? (cf == 0 || cf == 1)
++                                                   : (cf == 0 || cf == 7 || cf == 8 || cf == 9 || cf == 10));
++        if (tex && (s_r8Copies.count(tex) != 0) != r8) cw = -1;  // the other kind of texture: made again
++#endif
+         if (!tex || cw != ow || chh != oh) {
+             if (!tex) glGenTextures(1, &tex);
+             glBindTexture(GL_TEXTURE_2D, tex);
++#ifdef __SWITCH__
++            if (r8) s_r8Copies.insert(tex);
++            else s_r8Copies.erase(tex);
++            glTexImage2D(GL_TEXTURE_2D, 0, r8 ? GL_R8 : GL_RGBA8, ow, oh, 0, r8 ? GL_RED : GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++            if (r8On) {
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_RED);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, r8 ? GL_RED : GL_GREEN);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, r8 ? GL_RED : GL_BLUE);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, r8 ? GL_RED : GL_ALPHA);
++            }
++#else
+             glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, ow, oh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
++#endif
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+         }

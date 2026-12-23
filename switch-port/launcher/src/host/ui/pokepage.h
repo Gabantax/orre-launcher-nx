@@ -54,6 +54,7 @@ static TbCard* pk_open(LGameCtx* g, char* why, size_t n)
 {
     char path[460];
     save_dat_path_of(g, path, sizeof path);
+    pk_opens++;   /* (pk_read: the save read again) */
     return tb_card_open(path, pk_xd_of(g), why, n);
 }
 
@@ -75,25 +76,47 @@ static const TbMon* pk_mon(int sel)
     return pk_box < v->nbox && sel - 100 < TB_BOX ? &v->box[pk_box].mon[sel - 100] : NULL;
 }
 
-static void pk_read(void)
+/* why: each visit read and decoded the save again, 38-67 ms of one frame on the console (HW log 2026-12-22). It is read
+ * again only when it may have changed: another file (game, slot), its size or time, a write through pk_open (this
+ * page's edits, trades), the Saves tab's (card_changes: restore, delete, import), or pk_read(1) (after an import). */
+static char pk_c_path[460];
+static long long pk_c_size, pk_c_mtime;
+static unsigned pk_c_opens, pk_c_changes;
+static int pk_c_xd = -1;
+static void pk_read_as(int force)
 {
     char path[460];
     save_dat_path(path, sizeof path);
+    struct stat st;
+    const int there = !stat(path, &st);
+    const long long size = there ? (long long)st.st_size : -1, mtime = there ? (long long)st.st_mtime : -1;
+    if (!force && pk_c_xd == this_xd() && !strcmp(pk_c_path, path) && pk_c_size == size && pk_c_mtime == mtime && pk_c_opens == pk_opens
+        && pk_c_changes == card_changes) return;   /* (pks and pk_state as read last time) */
+    snprintf(pk_c_path, sizeof pk_c_path, "%s", path);
+    pk_c_size = size; pk_c_mtime = mtime; pk_c_opens = pk_opens; pk_c_changes = card_changes; pk_c_xd = this_xd();
     tb_save_free(&pks);
+    if (!force && bl_take_save(path, this_xd(), size, mtime, &pks, &pk_state, pk_why, sizeof pk_why)) {   /* (bgload.h: read on its thread) */
+        colo_log("launcher: pokémon page: %s: %d (%d boxes, read at the start)\n", path, pk_state, pks.nbox);
+        return;
+    }
     pk_state = tb_save_read(path, this_xd(), &pks, pk_why, sizeof pk_why);
     colo_log("launcher: pokémon page: %s: %d (%d boxes)\n", path, pk_state, pks.nbox);
 }
+static void pk_read(void) { pk_read_as(0); }
 
 static void pk_enter(void)
 {
     if (pk_import) pk_import_close();
     pk_ec = 0;
     pk_read();
+    piece("the save");   /* (launcher.c go(): the visit's pieces) */
     pk_box = 0;
     pk_sel = 0;
     pk_trade = 0;
     tp_ready();   /* (names and moves: battle/data.txt) */
+    piece("battle data");
     dx_load();
+    piece("the Pokédex");
 }
 
 static void pk_leave(void) { if (pk_import) pk_import_close(); }
@@ -280,7 +303,7 @@ static void pk_ident(const uint8_t* row, int xd, int* species, uint32_t* rnd, ui
     *trainer = (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
 }
 
-/* what a game shows when it starts next: the arrival of the Pokémon it got (a file the game reads: games/port-patches 99i) */
+/* what a game shows when it starts next: the arrival of the Pokémon it got (a file the game reads: games/port-patches 107) */
 static void pk_arrival_add(const LGameCtx* g, const uint8_t* bytes, int area, int box, int slot, const char* from, const uint8_t* partner)
 {
     u32 r[2];
@@ -510,7 +533,7 @@ static void pk_import_do(void)
     tb_card_close(c);
     if (g == 2) say("That Pokémon is already in your save.");
     else if (!g) say("Your party and PC boxes are full: make room first.");
-    else { say("Imported. It is in %s.", a == 0 ? TR("your party") : TR("a PC box")); pk_read(); }
+    else { say("Imported. It is in %s.", a == 0 ? TR("your party") : TR("a PC box")); pk_read_as(1); }
     pk_import = 2; pk_refocus();
 }
 

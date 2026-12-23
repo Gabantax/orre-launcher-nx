@@ -1,4 +1,4 @@
-/* Gate test of port patch 99zzzzzzs-host-switch-alarm-next-fire: host/os.c's alarms (alarm_set, OSCancelAlarm, alarm_due,
+/* Gate test of port patch 171-host-switch-alarm-next-fire: host/os.c's alarms (alarm_set, OSCancelAlarm, alarm_due,
  * next_deadline, deliver_locked, det_advance_locked), built for the Switch from the patched os.c and from the one without
  * the patch, driven the same way: os.c is included here (its statics in reach), in deterministic time (colo_det: the clock
  * is det_field_start + det_step, which the test moves), on guest memory mapped at 0x80000000. Each step does one thing:

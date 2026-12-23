@@ -3,7 +3,7 @@
 the Switch port's changes on it. The port's own files are never changed, so `git pull` brings its updates in
 without conflicts; the Switch port's changes are all in this folder:
 
-  switch/port-patches/NN-name.patch   changes to the port's files, applied in name order (patch -p1)
+  switch/port-patches/NN-name.patch   changes to the port's files, applied in number order (patch_key; patch -p1)
   switch/src/<path>                   files only the Switch port has, at the path they take in the tree
   switch/decomp-patches/NN-name.patch the Switch port's changes to the game's code, put after the port's own
                                       patches/series (tools/decomp_patch.py applies them to build/mirror)
@@ -12,6 +12,7 @@ without conflicts; the Switch port's changes are all in this folder:
 Patches that no longer apply after a pull (or apply only with fuzz) are all named at once, and nothing is built: only those need redoing.
 The tree is updated in place, and only files whose contents changed are written, so the build (in
 switch/work/<game>/tree/build) stays incremental. Files the last run put there and this one does not are removed."""
+import re
 import os, shutil, subprocess, sys, filecmp
 
 S = os.path.dirname(os.path.abspath(__file__))
@@ -29,6 +30,13 @@ STAGE = os.path.join(WORK, 'stage')
 LIST = os.path.join(W, '.switch-files')
 # what of switch/ itself is not copied into the tree (the tree is built by build-impl.sh, not by build.sh)
 SKIP_TOP = {'work', 'build.sh', 'prepare.py', '__pycache__'}
+
+
+def patch_key(name):
+    """port-patches' order: by number, then by the letters after it (58 < 58a < 58b < 59 < 100), then by name.
+    Plain name order would put 100 before 20."""
+    m = re.match(r'(\d+)([a-z]*)', name)
+    return (int(m.group(1)), m.group(2), name) if m else (1 << 30, '', name)
 
 
 def copy(src, dst):
@@ -55,7 +63,7 @@ def main():
     # fuzz (the port's lines around it changed) is named too, loudly: the patch applied to code it was not made against. COLO_STRICT_PATCHES=1
     # makes fuzz a stop like a failed patch (for a release build). Nothing is built when a patch failed.
     failed, fuzzed = [], []
-    for n in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
+    for n in sorted(os.listdir(pdir), key=patch_key) if os.path.isdir(pdir) else []:
         if not n.endswith('.patch'): continue
         r = subprocess.run(['patch', '-p1', '-N', '--no-backup-if-mismatch', '-r', '-', '-d', STAGE,
                             '-i', os.path.join(pdir, n)], capture_output=True, text=True)

@@ -173,7 +173,7 @@ function makeGenerations() {
   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
   // types (the rest are bits of the game's features, which the Switch gives the game as COLO_MECHANICS_FEATURES: host/mechanics.c, patch
-  // 99j), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
+  // patch 108), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
   // (teampage.h tp_packs_file). Colosseum's own rules (3) have the rules chunk with the moves' categories, as a room that turns on the split has it.
   if (!args.only || args.models) {
     const statsOf = [0, ...[6, 7].filter(g => generations.available().some(each => each.generation === g))];

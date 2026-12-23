@@ -19,7 +19,7 @@ encoding, ~0.5-1 ms, so it was not built.
 
 ## Solution
 
-Stage 3 of patch 99zzzz (`SMS_GX_FX_NATIVE=3`) draws large blended 3D draws into a layer at EFB size
+Stage 3 of patch 133 (`SMS_GX_FX_NATIVE=3`) draws large blended 3D draws into a layer at EFB size
 (854x528) and then lays it over the image as `frame*T + C` (or `frame - C`). Until now it only existed together with
 stages 1 and 2, which soften the whole image during heat shimmer, and then for every large blended draw.
 
@@ -29,11 +29,11 @@ stages 1 and 2, which soften the whole image during heat shimmer, and then for e
   start and `colo_fx_scope(0)` at the end.
 - `games/src/host/nativefx.cpp`: `colo_fx_scope` queues the marker on the GX thread's queue, in draw order
   (`gxt::post`, closes the pipe first). Without `COLO_NATIVE_FX` it returns at once and nothing is queued.
-- Port patch `games/port-patches/99zzzzzo-sms-gx-switch-particle-fx-layer.patch` (gx_render.cpp): `gxFxScope` ends
+- Port patch `games/port-patches/162-sms-gx-switch-particle-fx-layer.patch` (gx_render.cpp): `gxFxScope` ends
   the open batch at each boundary, and at the end it closes the layer (`fxEnd`). `fx3Kind` allows stage 3 inside the
   pass, whatever `SMS_GX_FX_NATIVE` says. Outside it nothing changes.
 
-What goes into the layer is still decided by 99zzzz: blended, 3D, no depth or EFB alpha writes, blend modes 0-2
+What goes into the layer is still decided by patch 133: blended, 3D, no depth or EFB alpha writes, blend modes 0-2
 (mode 3 reads the image and stays out). A layer opens on a draw covering at least `SMS_GX_FX_AREA`
 (0.25) screens of area, smaller ones of the same kind join it afterwards.
 
@@ -42,7 +42,7 @@ What goes into the layer is still decided by 99zzzz: blended, 3D, no depth or EF
 With `COLO_NATIVE_FX` off: bit-identical, nothing is queued (`games/tests/nativefx/scope_test.cpp` tests
 `nativefx.cpp` itself: off = no marker, on = 1 then 0 in order, directly without a GX thread).
 
-On: not bit-identical. `games/tests/nativefx/fx_test.cpp` is a software model of 99zzzz's layer (not the
+On: not bit-identical. `games/tests/nativefx/fx_test.cpp` is a software model of patch 133's layer (not the
 patched gx_render.cpp), old and new on the same 36 draws:
 
 - without a particle draw: every byte equal

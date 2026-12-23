@@ -1,4 +1,4 @@
-/* Gate test of port patches 99zzzzzn-host-switch-packs-sync-on-change and -box-walk: host/pokemonpacks.c, mechanics.c, types.c,
+/* Gate test of port patches 160-host-switch-packs-sync-on-change and -box-walk: host/pokemonpacks.c, mechanics.c, types.c,
  * species.c and evolutions.c as the game links them, built once with __SWITCH__ (the patch's gate and box walk) and once
  * without (the code as it was), run on a stand-in game: a packs file with later-generation Pokemon and moves, rules,
  * Fairy types, base stats and evolutions, common_rel's tables at a fixed home, a party, eight PC boxes and the Day-Care.

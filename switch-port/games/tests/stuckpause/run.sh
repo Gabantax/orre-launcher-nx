@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gate test, on the PC: when the stuck check pauses (src/host/stuckpause.h, port patch 99zzzzi-host-switch-stuck-check-paused),
+# Gate test, on the PC: when the stuck check pauses (src/host/stuckpause.h, port patch 138-host-switch-stuck-check-paused),
 # and that host/os.c still decides as test.c copies it. $1: the patched tree's host/os.c (default: XD's, after a build).
 set -e
 D=$(cd "$(dirname "$0")" && pwd)

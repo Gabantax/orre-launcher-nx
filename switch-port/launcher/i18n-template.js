@@ -94,7 +94,7 @@ function dataTexts(dir) {
   return out;
 }
 
-// The texts the port adds inside the games (games/src/host/trtext.h, port patch 99zzzzzi-switch-ingame-language): in
+// The texts the port adds inside the games (games/src/host/trtext.h, port patch 155-switch-ingame-language): in
 // each file, the literals inside the named calls, tables (`name[] = {...}`) and assignments (`name = ...;`); a name
 // "snprintf:x" is an snprintf into x. These files' other strings are logs and protocol lines. The panel files'
 // (drawn through host/panelkit.h, which translates every text it draws) are read as the Settings screens' are.

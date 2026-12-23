@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gate test, on the PC, of the GX thread's queue (games/src/ext/sms_gx/src/gx_gxthread.cpp as the port patches leave it;
-# 99zzzzzm: commands made visible a KiB at a time, at once at waits and frame ends). ThreadSanitizer.
+# patch 158: commands made visible a KiB at a time, at once at waits and frame ends). ThreadSanitizer.
 # $1: the patched tree's ext/sms_gx/src (default: games/work/colosseum/tree/ext/sms_gx/src, after a build)
 #  queue_test: the queue's code taken out of gx_gxthread.cpp (from g_running to the end of namespace gxt), with a real
 #  GX thread: order of commands and pipe bytes under load, syncs, finish, ring wraps, what a store holds back
@@ -8,7 +8,7 @@ set -e
 D=$(cd "$(dirname "$0")" && pwd)
 G=$D/../..
 X=${1:-$G/work/colosseum/tree/ext/sms_gx/src}
-grep -q 'publishNow' "$X/gx_gxthread.cpp" || { echo "FAIL: $X has no port patch 99zzzzzm (build first, or give a patched tree)"; exit 1; }
+grep -q 'publishNow' "$X/gx_gxthread.cpp" || { echo "FAIL: $X has no port patch 158 (build first, or give a patched tree)"; exit 1; }
 T=$(mktemp -d); trap 'rm -f "$T"/*; rmdir "$T"' EXIT
 python3 -I - "$X/gx_gxthread.cpp" > "$T/queue_extract.inc" <<'PY'
 import sys

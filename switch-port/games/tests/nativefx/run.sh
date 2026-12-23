@@ -3,7 +3,7 @@
 # fx_test is arithmetic on fixed arrays, built plain -O2 (with the sanitizers it alone took 1.5 s).
 #  scope_test: games/src/host/nativefx.cpp itself, with a stand-in GX thread queue (include/): unset = nothing queued or
 #              called (the old way, byte for byte); =1 = the marks queued 1 then 0 in order; no GX thread = called at once
-#  fx_test:    a software MODEL of 99zzzz's stage-3 layer (fx3Begin, the draw's factors, fx3End's composite), not the
+#  fx_test:    a software MODEL of patch 133's stage-3 layer (fx3Begin, the draw's factors, fx3End's composite), not the
 #              patched gx_render.cpp: the same particle draws the old way (frame, scale 1.5) and the new way (1x layer)
 set -e
 D=$(cd "$(dirname "$0")" && pwd)

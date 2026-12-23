@@ -2,7 +2,7 @@
  * (launcher/src/host/ui/home.h nui_settings): the game dimmed behind, the page's name at the top left under a small
  * "Settings · 1 / 3", the rows across the screen (white and a gold line when chosen, the value at the right end between
  * thin arrows), what the chosen row does under them, the buttons in the foot line. settingsmenu.c includes this in place
- * of its own draw_row and draw (port patch 99zzzzm-switch-orre-look-settings): it reads that file's state (page, sel,
+ * of its own draw_row and draw (port patch 142-switch-orre-look-settings): it reads that file's state (page, sel,
  * first, note, PAGES_SHOWN ...), so it compiles against it and nothing else. */
 #include "orrepanel.h"
 

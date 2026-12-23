@@ -104,7 +104,11 @@ static void tf_take(void)
     char why[200];
     snprintf(why, sizeof why, "%s", tf_job.why);
     const u64 t0 = tf_since[model], l0 = armGetSystemTick();
+    /* why: its mesh buffers took 33-43 ms of one frame on the console (2026-12-22 log, trainer models 34 and 14): made in
+     * the next frames instead, 4 ms a frame (tf_face, as mapbg's cast) */
+    dexmodel_defer_meshes = 1;
     DexModel* m = payload ? dexmodel_load(ren, payload, tf_job.size, why, sizeof why) : NULL;   /* (it takes the payload) */
+    dexmodel_defer_meshes = 0;
     DexLoadStats ls;
     dexmodel_load_stats(&ls);
     colo_log("launcher: the Story editor: trainer model %d read in %llu ms (its thread), loaded in %llu ms (textures %.1f, programs %.1f, meshes %.1f)\n",
@@ -126,6 +130,7 @@ static SDL_Texture* tf_face(int model)
     if (strcmp(tf_game, gm->id)) { tf_free(); snprintf(tf_game, sizeof tf_game, "%s", gm->id); }
     tf_take();
     if (tf_state[model] == 2) {   /* (lgfx build: its programs compile beside the drawing; drawn once they are done) */
+        dexmodel_upload(tf_model[model], 4);   /* (its mesh buffers: tf_take) */
         if (!dexmodel_ready(tf_model[model])) return NULL;
         tf_make(model, tf_model[model], tf_since[model]);
         tf_model[model] = NULL;

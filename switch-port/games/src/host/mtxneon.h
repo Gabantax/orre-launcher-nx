@@ -1,5 +1,5 @@
 /* HSD_MtxScaledAdd (skinning: dst = b + scale * a, 3x4 matrices of big-endian floats) a row at a time with NEON, for
- * host/mtx.c (port patch 99zg). The products and sums are the game's own, operand for operand, unfused. Test: games/tests/opt/mtxneon_test.c. */
+ * host/mtx.c (port patch 119). The products and sums are the game's own, operand for operand, unfused. Test: games/tests/opt/mtxneon_test.c. */
 #ifndef COLO_MTXNEON_H
 #define COLO_MTXNEON_H
 #include <arm_neon.h>

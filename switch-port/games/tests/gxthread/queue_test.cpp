@@ -1,4 +1,4 @@
-// Gate test of the GX thread's queue (gx_gxthread.cpp, port patch 99zzzzzm), its code taken out by run.sh into
+// Gate test of the GX thread's queue (gx_gxthread.cpp, port patch 158), its code taken out by run.sh into
 // queue_extract.inc and run with a real GX thread (threadMain) under ThreadSanitizer. Checks:
 // - 300k commands of mixed sizes and pipe bytes between them, with syncs, run once each, in the order sent, and a
 //   sync's work sees everything sent before it; the ring (16 MiB) wraps several times, its space waits included;

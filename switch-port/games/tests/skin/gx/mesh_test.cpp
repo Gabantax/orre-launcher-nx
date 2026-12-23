@@ -1,4 +1,4 @@
-// Gate test of native skin's meshes (games/src/ext/sms_gx/src/gx_skin.cpp, port patch 99zzzzzk), linked with stubs of
+// Gate test of native skin's meshes (games/src/ext/sms_gx/src/gx_skin.cpp, port patch 156), linked with stubs of
 // the renderer and the display-list cache it uses. The game's side calls GXSkin_*; the bytes they write are run through
 // skinCommand as the parser would (NOPs skipped). Checks:
 // - BUILD from a cache entry of 2 runs: matrix index bytes 9-10 = the slot's palette entry, bytes 0-8 and the rest of

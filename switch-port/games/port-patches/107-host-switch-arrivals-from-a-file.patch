@@ -1,0 +1,161 @@
+# why: a Switch has no launcher beside the game (the Orre Launcher is gone once a game starts), so the trade arrivals the PC launcher sends over its link ("arrive": the notice, the trade evolution, the card) are read from a file the launcher wrote (COLO_ARRIVALS) and fed to the same handler; the game's result takes the entry out of the file.
+diff --git a/host/launcherlink.c b/host/launcherlink.c
+--- a/host/launcherlink.c
++++ b/host/launcherlink.c
+@@ -31,6 +31,15 @@ enum { LINK_LINE_MAX = 1024, HANDLERS = 16 };   /* not LINE_MAX: macOS <limits.h
+ #define DATA_LIMIT (1u << 20)     /* the most a message from the launcher can carry */
+ 
+ static int wanted = -1;           /* COLO_LINK set */
++#ifdef __SWITCH__
++/* A Switch has no launcher beside the game (the Orre Launcher is gone once a game starts), so what the PC launcher would send
++ * a trade's arrival ("command": arrive, its show lines) waits in a file the launcher wrote (COLO_ARRIVALS, entries as the
++ * command's text, each ended by a line "%%"). The game hears the first as it would over the link, and its result takes
++ * the entry out of the file: the same code shows it (host/shadowtrade.c arrive: the notice, the trade evolution, the card). */
++static const char* arrivals_file;
++static int arrivals_busy, arrivals_hold;
++static u32 arrivals_frames;
++#endif
+ static int tried, up, sock = -1;
+ static char token[80];
+ static u16 port;
+@@ -68,12 +77,31 @@ int colo_launcher_wanted(void)
+         }
+         const char* f = getenv("COLO_LINK_FILE");
+         if (wanted && f && *f) link_file = f;
++#ifdef __SWITCH__
++        const char* a = getenv("COLO_ARRIVALS");
++        if (!wanted && a && *a) { arrivals_file = a; wanted = 1; colo_log("launcher link: arrivals from %s\n", a); }
++#endif
+     }
+     return wanted;
+ }
+ 
+-int colo_launcher_linked(void) { return up; }
+-u32 colo_launcher_link_number(void) { return up ? links : 0; }
++#ifdef __SWITCH__
++int colo_launcher_file_mode(void) { return arrivals_file != NULL; }
++#endif
++int colo_launcher_linked(void)
++{
++#ifdef __SWITCH__
++    if (arrivals_file) return 1;
++#endif
++    return up;
++}
++u32 colo_launcher_link_number(void)
++{
++#ifdef __SWITCH__
++    if (arrivals_file) return 1;
++#endif
++    return up ? links : 0;
++}
+ 
+ void colo_launcher_handle(const char* verb, ColoLinkHandler fn)
+ {
+@@ -149,8 +177,14 @@ static int queue(const void* p, u32 n)
+     return 1;
+ }
+ 
++#ifdef __SWITCH__
++static int arrivals_send(const char* text, const void* payload, u32 size);
++#endif
+ int colo_launcher_send(const char* text, const void* payload, u32 size)
+ {
++#ifdef __SWITCH__
++    if (arrivals_file) return arrivals_send(text, payload, size);
++#endif
+     if (!up) return 0;
+     char head[LINK_LINE_MAX];
+     const int n = size ? snprintf(head, sizeof head, "%s bytes=%u\n", text, size) : snprintf(head, sizeof head, "%s\n", text);
+@@ -381,9 +415,64 @@ static void relink(void)
+     if (!pending) close_link(NULL);
+ }
+ 
++#ifdef __SWITCH__
++static char* arrivals_read(size_t* n)
++{
++    FILE* f = fopen(arrivals_file, "rb");
++    if (!f) return NULL;
++    fseek(f, 0, SEEK_END);
++    const long len = ftell(f);
++    fseek(f, 0, SEEK_SET);
++    char* t = len > 0 && len < (1 << 20) ? malloc((size_t)len + 1) : NULL;
++    if (t && fread(t, 1, (size_t)len, f) != (size_t)len) { free(t); t = NULL; }
++    fclose(f);
++    if (t) { t[len] = 0; *n = (size_t)len; }
++    return t;
++}
++/* the first entry is handed to the "command" handler, every two seconds, once the last one has its result */
++static void arrivals_frame(void)
++{
++    if (arrivals_busy || arrivals_hold || ++arrivals_frames % 120) return;
++    size_t n = 0;
++    char* t = arrivals_read(&n);
++    if (!t) return;
++    char* end = strstr(t, "\n%%\n");
++    const size_t len = end ? (size_t)(end - t) + 1 : n;
++    if (len > 1) {
++        for (int i = 0; i < HANDLERS && handlers[i].fn; i++)
++            if (!strcmp(handlers[i].verb, "command")) { arrivals_busy = 1; handlers[i].fn("command", (const u8*)t, (u32)len); break; }
++    }
++    free(t);
++}
++/* a result: "id <hex>" then how it went. Shown (or not there any more) the entry is let go; any other answer keeps it for the next start */
++static int arrivals_send(const char* text, const void* payload, u32 size)
++{
++    if (strcmp(text, "result") || !payload || !size) return 1;
++    const char* body = (const char*)payload;
++    const char* how = strchr(body, '\n');
++    how = how ? how + 1 : "";
++    const int gone = !strncmp(how, "ok", 2) || !strncmp(how, "error missing", 13);
++    colo_log("launcher link: arrival: %.*s\n", (int)strcspn(how, "\n"), how);
++    arrivals_busy = 0;
++    if (!gone) { arrivals_hold = 1; return 1; }
++    size_t n = 0;
++    char* t = arrivals_read(&n);
++    if (t) {
++        const char* end = strstr(t, "\n%%\n");
++        FILE* f = fopen(arrivals_file, "wb");
++        if (f) { if (end) fwrite(end + 4, 1, n - (size_t)(end + 4 - t), f); fclose(f); }
++        free(t);
++    }
++    return 1;
++}
++#endif
++
+ void colo_launcher_frame(void)
+ {
+     { extern void colo_netcoop_link_frame(void); colo_netcoop_link_frame(); }
++#ifdef __SWITCH__
++    if (arrivals_file) { arrivals_frame(); return; }
++#endif
+     if (!tried) connect_launcher();
+     static u32 calls;
+     static int heartbeat = -1;
+diff --git a/host/launcherlink.h b/host/launcherlink.h
+--- a/host/launcherlink.h
++++ b/host/launcherlink.h
+@@ -35,6 +35,10 @@ int colo_launcher_send(const char* line, const void* data, u32 size);
+ u32 colo_launcher_queued(void);
+ /* the value of key=value in a line, into out (0 when it isn't there) */
+ int colo_launcher_word(const char* line, const char* key, char* out, size_t n);
++#ifdef __SWITCH__
++/* arrivals come from a file, not a launcher: nothing else is sent (COLO_ARRIVALS) */
++int colo_launcher_file_mode(void);
++#endif
+ /* each retrace (host/vi.c) */
+ void colo_launcher_frame(void);
+ #endif
+diff --git a/host/shadowtrade_io.c b/host/shadowtrade_io.c
+--- a/host/shadowtrade_io.c
++++ b/host/shadowtrade_io.c
+@@ -154,6 +154,9 @@ static void header(const StLive* l)
+ void colo_st_publish(const StLive* l, int full)
+ {
+     if (!colo_st_enabled()) return;
++#ifdef __SWITCH__
++    if (colo_launcher_file_mode()) return;   /* (no launcher to show the live picture to) */
++#endif
+     if (full || !file) {
+         const int have = (l->state & ST_SAVE_IN_MEMORY) && full;
+         const u32 body = have ? l->body_size : 0, extra = have && l->extra ? l->extra_size : 0;

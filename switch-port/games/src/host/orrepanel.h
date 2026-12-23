@@ -98,7 +98,7 @@ void orre_drawn(const char* what, double since, int first);
 /* the menus' sound (the game's own: what its menus play, and the launcher's) */
 void orre_sound(int se);
 /* the Switch button a game's button ("A", "B", "X", "Y", "Z", "L", "R", "START") is on, as the foot line names it ("A",
- * "ZL", "+" ...): host/pad.cpp's bindings (port patch 99zzzzk-host-switch-pad-button-labels); a name it doesn't know as
+ * "ZL", "+" ...): host/pad.cpp's bindings (port patch 140-host-switch-pad-button-labels); a name it doesn't know as
  * it is */
 const char* orre_button(const char* game_button);
 

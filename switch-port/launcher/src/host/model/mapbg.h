@@ -17,6 +17,8 @@
 /* Draws game xd's place (1 XD) over the whole 1280x720 layout (px: output pixels per layout pixel), with the tint that
  * keeps text readable (dark: the dark skin). iso: the game's disc; dir: its folder (settings.txt). 1 when drawn. */
 int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, double now, int dark, float px);
+/* the caller's frame-step clock (launcher.c frame_step): mapbg_draw names its warm-up, cast and render to it */
+void mapbg_step_hook(void (*f)(const char*));
 /* the save Play continues (its .dat): the title shows its party with the hero (made again when the file changes); none
  * set, or no party in it: the game's own Pokémon. Call it each frame or when it changes. */
 void mapbg_party(const char* save);

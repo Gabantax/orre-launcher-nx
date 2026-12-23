@@ -2,7 +2,7 @@
  * for a frame over 25 ms that was not the console's own 30 fps pacing ("bn: hitch ..."); games/bottleneck_summary.py
  * makes a table of a log. Off (no line in settings.txt, or =0): no log line, no timing, no GPU timestamps, no counters; each hook is one load and
  * a branch. Only the list of the game's thread handles below is filled either way (no system call).
- * Who feeds it: host/horizon.c (threads "gx", "gl"), port patch 99t (the frame, the game's threads), decomp patches
+ * Who feeds it: host/horizon.c (threads "gx", "gl"), port patch 114 (the frame, the game's threads), decomp patches
  * switch-bottleneck-decomp, ext/sms_gx gx_gxthread.cpp (the GX thread's waits) and gldk (GPU, fences, present,
  * uploads, compiles). File reads: fsFileRead, wrapped by tools/link_switch.py. */
 #ifndef COLO_BOTTLENECK_H

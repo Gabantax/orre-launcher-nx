@@ -1,4 +1,4 @@
-// games/tests/dkring: port patch 99zzzzzzzc's command list ring (ext/sms_gx/src/gldk/gldk_ring.h), on the PC.
+// games/tests/dkring: port patch 178's command list ring (ext/sms_gx/src/gldk/gldk_ring.h), on the PC.
 // 1. SMS_GX_DK_SEGMENTS as gldk reads it.  2. PresentRing.  3. A MODEL (not the console) of the GL thread's lists
 // behind a GPU parked at the present's swapchain acquire, from the console's numbers (2026-12-21, Phenac battle: GPU
 // parked 10-11 ms of a 16.7 ms frame, 6-9 ms of work, 500-870 draws, a list per 256 draws plus the acquire's and the

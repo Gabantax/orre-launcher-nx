@@ -61,10 +61,15 @@ static inline void ss_store(const SsGame* g, const char* orre, const short* choi
 {
     static IgList l;
     char path[320];
-    ig_load(ss_shared_path(orre, path), &l);
+    const int had = ig_load(ss_shared_path(orre, path), &l);
+    int changed = !had;   /* (why: not written again when every value is as it was: the same SD writes at each Play) */
     for (int i = 0; i < g->nrows; i++)
-        if (ss_shared(g, i)) ig_put(&l, g->rows[i].id, g->rows[i].opts[choice[i]].value, "");
-    if (!ig_save(path, &l)) fprintf(stderr, "cannot write %s\n", path);
+        if (ss_shared(g, i)) {
+            const int k = ig_find(&l, g->rows[i].id);
+            if (k < 0 || strcmp(l.e[k].value, g->rows[i].opts[choice[i]].value) || l.e[k].env[0]) changed = 1;
+            ig_put(&l, g->rows[i].id, g->rows[i].opts[choice[i]].value, "");
+        }
+    if (changed && !ig_save(path, &l)) fprintf(stderr, "cannot write %s\n", path);
 }
 
 /* the player changed row i here: the games' in-game values of that setting are dropped. 1 when one was. */
@@ -182,14 +187,26 @@ static inline int ss_env_patch(const char* path, const LRow* r, int o)
     fclose(f);
     in[got] = 0;
     size_t n = 0;
+    static char dropped[4096];   /* (the row's lines the file has, in its order) */
+    size_t nd = 0;
     for (const char* l = in; *l;) {
         const size_t len = strcspn(l, "\n");
         int drop = 0;
         for (int k = 0; k < nkeys && !drop; k++) drop = !strncmp(l, keys[k], strlen(keys[k])) && l[strlen(keys[k])] == '=';
         if (!drop) { memcpy(out + n, l, len); n += len; out[n++] = '\n'; }
+        else if (nd + len + 1 < sizeof dropped) { memcpy(dropped + nd, l, len); nd += len; dropped[nd++] = '\n'; }
+        else nd = sizeof dropped;   /* (too many to compare: written) */
         l += len + (l[len] == '\n');
     }
     const char* e = r->opts[o].env;
+    /* why: at each Play this ran for 3 rows x 2 games and rewrote every file (141-283 ms on the console for the leaving's
+     * settings step): env_save writes the row's lines in its own place, this moved them to the end, so the bytes never
+     * matched. A file whose lines of the row are already exactly the option's (wherever they stand) stays (1: it holds
+     * the row's option; 2: not written). */
+    {
+        const size_t el = strlen(e), want = el + (el && e[el - 1] != '\n');
+        if (nd == want && !memcmp(dropped, e, el) && (want == el || dropped[el] == '\n')) return 2;
+    }
     if (*e) n += (size_t)snprintf(out + n, sizeof out - n, "%s%s", e, e[strlen(e) - 1] == '\n' ? "" : "\n");
     char tmp[340];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
