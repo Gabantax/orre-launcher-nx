@@ -1,0 +1,125 @@
+# Port feature (Switch): the PC box's pictures without the file reader. The loader (patch 810's) reads one at a time, a request each, 3-4 frames a picture, so a box filled up over seconds (console, 2026-12-26). Now their archive is read into memory on a thread as the box opens (host/boxpics.c) and the loader unpacks every picture of the box in one go, into the same resources (the texture group's own allocator and callback). A picture it can't have there is read as before. COLO_BOX_PICTURES=0: as before.
+diff --git a/src/game/menu/menuColosseumBattle_candidate_80057E70.c b/src/game/menu/menuColosseumBattle_candidate_80057E70.c
+index da18b76..f20aab1 100644
+--- a/src/game/menu/menuColosseumBattle_candidate_80057E70.c
++++ b/src/game/menu/menuColosseumBattle_candidate_80057E70.c
+@@ -3,6 +3,7 @@
+  * @brief menuColosseumBattle.cpp candidate range, 0x80057E70 - 0x80058150.
+  */
+ #include "dolphin/types.h"
++#include "game/fsys/fsys_entry.h"
+ 
+ typedef struct ColosseumConnectJob {
+     s32 running;
+@@ -56,6 +57,57 @@ static u32 sPcBoxSpritesTried[PCBOX_SPRITES_MOST];
+ static s32 sPcBoxSpritesNumTried;
+ static s32 sPcBoxSpritesAlive;
+ static s32 sPcBoxSpritesReadable;
++/* (port, Switch: the pictures unpacked without the file reader, host/boxpics.c: which of sPcBoxSpritesTried they are.
++ * They are resources of the archive's group as the reader's are, but no slot holds the archive for them.) */
++static u8 sPcBoxSpritesAtOnce[PCBOX_SPRITES_MOST];
++
++s32 colo_pc_box_sprite_at_once(u32 id)
++{
++    s32 i;
++
++    for (i = 0; i < sPcBoxSpritesNumTried; i++) {
++        if (sPcBoxSpritesTried[i] == id) {
++            return sPcBoxSpritesAtOnce[i];
++        }
++    }
++    return 0;
++}
++
++/* a picture read at once, as fsysLZSSJobSetup, the decoder and fsysLZSSJobFinish do it for the reader. 1, 0: the
++ * reader's to read, -1: the archive isn't in memory yet */
++static s32 pcBoxSpriteReadAtOnce(u32 id)
++{
++    extern s32 colo_box_picture_size(u32 id);
++    extern s32 colo_box_picture_read(u32 id, void* dst);
++    extern void* GSresGetResource(u32 group, u32 id);
++    extern void fn_800F9210(u32 group, u32 id);
++    extern void DCFlushRange(void* addr, u32 length);
++    FSYSGroup* group = fsysFindGroup(9);   /* (a texture, as every entry of poke_body) */
++    void* (*alloc)(u32 fileHandle, u32 nameHash, u32 size);
++    void (*done)(u32 fileHandle, u32 nameHash, u32 size);
++    s32 size = colo_box_picture_size(id);
++    void* dst;
++
++    if (size <= 0) {
++        return size;
++    }
++    if (group == NULL || !group->alloc || !group->done || GSresGetResource(0x48A, id) != NULL) {
++        return 0;
++    }
++    alloc = group->alloc;
++    done = group->done;
++    dst = alloc(0x48A, id, size);
++    if (dst == NULL) {
++        return 0;
++    }
++    if (!colo_box_picture_read(id, dst)) {
++        fn_800F9210(0x48A, id);
++        return 0;
++    }
++    DCFlushRange(dst, size);
++    done(0x48A, id, size);
++    return 1;
++}
+ 
+ /* pcBoxStorageMain, as it starts the loader's thread: its state set before the thread first runs, so a screen closed
+  * at once still stops it */
+@@ -161,6 +213,18 @@ void fn_80057E70(void)
+             continue;
+         }
+         lbl_803A9A08.running = 1;   /* (the panel asks for no model now) */
++        {   /* (port, Switch: the picture at once, and the next one in the same frame) */
++            s32 got = pcBoxSpriteReadAtOnce(id);
++            if (got < 0) {
++                _threadSwitch();
++                continue;
++            }
++            sPcBoxSpritesAtOnce[sPcBoxSpritesNumTried] = got;
++            if (got) {
++                sPcBoxSpritesTried[sPcBoxSpritesNumTried++] = id;
++                continue;
++            }
++        }
+         while (*(void**)(lbl_80453FEC + 0x1C) != NULL) {
+             _threadSwitch();   /* the panel's model is still being read: one archive at a time (see above) */
+         }
+@@ -263,6 +327,10 @@ void* fn_80057F94(void* pokemon)
+     }
+     {   /* port: not while the loader has poke_body's archive released (fn_80057E70) */
+         extern s32 colo_pc_box_sprites_readable(void);
++        extern s32 colo_pc_box_sprite_at_once(u32 id);
++        if (colo_pc_box_sprite_at_once(menuId)) {   /* (port, Switch: unpacked without the reader) */
++            return GSresFindById(menuId);
++        }
+         if (!colo_pc_box_sprites_readable()) {
+             return NULL;
+         }
+diff --git a/src/game/menu/menuColosseumBattle_prefix.c b/src/game/menu/menuColosseumBattle_prefix.c
+index 4a33ea9..961be9a 100644
+--- a/src/game/menu/menuColosseumBattle_prefix.c
++++ b/src/game/menu/menuColosseumBattle_prefix.c
+@@ -145,6 +145,8 @@ void pcBoxStorageMain(void) {
+ 
+     {   /* port: the box pictures' loader runs until the screen closes (fn_80057E70), with its state set first */
+         extern void colo_pc_box_sprites_start(void);
++        extern void colo_box_pictures_begin(void);
++        colo_box_pictures_begin();   /* (Switch: their archive read into memory beside the game, host/boxpics.c) */
+         colo_pc_box_sprites_start();
+     }
+     GSthreadCreate(1, floorGetCurrentContext(), 0x4000, 1, 1, fn_80057E70);
+@@ -166,6 +168,10 @@ void pcBoxStorageMain(void) {
+         while (colo_pc_box_sprites_alive()) {
+             _threadSwitch();
+         }
++        {
++            extern void colo_box_pictures_end(void);
++            colo_box_pictures_end();
++        }
+     }
+ 
+     GSresReleaseById(0x70B);

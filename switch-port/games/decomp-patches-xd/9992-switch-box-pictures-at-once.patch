@@ -1,0 +1,101 @@
+# Port feature (Switch): the PC box's icons at once instead of a "?" until each is read. The game read them one at a time, a whole request each (CAnt::systemUpdate), and drew its placeholder for every one still missing (CAnt::draw): a box filled up over seconds (console, 2026-12-26). Now their archive is read into memory on a thread as the PC box opens (host/boxpics.c); an icon that is drawn and missing is unpacked there and then, into the same resource (floorReadAntPreFunc / PostFunc), and those of the boxes beside this one six a frame. An icon it can't have there is read as before. COLO_BOX_PICTURES=0: as before.
+diff --git a/src/game/pxdvs/app/ant/ant.cpp b/src/game/pxdvs/app/ant/ant.cpp
+index a8f5960..24e3945 100644
+--- a/src/game/pxdvs/app/ant/ant.cpp
++++ b/src/game/pxdvs/app/ant/ant.cpp
+@@ -30,6 +30,16 @@ void windowDrawSprite(s16 x, s16 y, void* ctx, u16 key, u32 flags, s32 layer);
+ extern u16 menuRelivehallPcBoxDefaultPokemonSprite;
+ }
+ 
++/* (port, Switch: the icons unpacked without the game's file chain, host/boxpics.c) */
++extern "C" void colo_box_pictures_begin(void);
++extern "C" void colo_box_pictures_end(void);
++extern "C" s32 colo_box_picture_size(u32 id);
++extern "C" s32 colo_box_picture_read(u32 id, void* dst);
++extern "C" void* floorReadAntPreFunc(u32 group, u32 id, u32 size);
++extern "C" void* floorReadAntPostFunc(u32 group, u32 id, u32 size);
++extern "C" void GSresUnlockResource(u32 grp, u32 id);
++extern "C" void DCFlushRange(void* addr, u32 length);
++
+ struct GStexture;
+ #ifndef __MWERKS__
+ extern "C" GStexture* GStextureResolve(void* tex);
+@@ -217,6 +227,28 @@ static inline void antCompact() {
+     }
+ }
+ 
++/* (port, Switch) An icon at once, as GSfsys's background and foreground tasks do it for one it read: its resource made,
++ * unpacked into, handed over. The game read them one at a time, a whole request each, and showed a "?" for every one
++ * still missing: a box filled up over seconds (console, 2026-12-26). 1: it's there now. */
++static bool antReadAtOnce(int idx) {
++    PokeDanceEntry* e = &_pokeDance.e[idx];
++    if (e->key == 0 || e->data != 0) return e->data != 0;
++    if (idx == _pokeDance.loading) return false;   /* (the game's request is on its way) */
++    s32 size = colo_box_picture_size(e->key);
++    if (size <= 0 || GSresGetResource(0x825, e->key) != 0) return false;
++    void* res = floorReadAntPreFunc(0x825, e->key, size);
++    if (res == 0) return false;
++    if (!colo_box_picture_read(e->key, res)) {
++        memset(res, 0, size);
++        GSresUnlockResource(0x825, e->key);
++        return false;
++    }
++    DCFlushRange(res, size);
++    floorReadAntPostFunc(0x825, e->key, size);
++    e->data = GSresGetResource(0x825, e->key);
++    return e->data != 0;
++}
++
+ static inline void antPoll() {
+     if (_pokeDance.loading != -1) {
+         PokeDanceEntry* e = &_pokeDance.e[_pokeDance.loading];
+@@ -305,6 +337,7 @@ GStexture* antGetGStexture(void* r) {
+ void CAnt::systemInit() {
+     memset(&_pokeDance, 0, sizeof(_pokeDance));
+     _pokeDance.loading = -1;
++    colo_box_pictures_begin();   /* (port, Switch: the icons' archive read into memory beside the game) */
+ }
+ 
+ void CAnt::systemFree() {
+@@ -316,6 +349,7 @@ void CAnt::systemFree() {
+     GSfsysFree(0x825);
+     GSresFreeGroup(0x825);
+     memset(&_pokeDance, 0, sizeof(_pokeDance));
++    colo_box_pictures_end();
+ }
+ 
+ static inline void cancelPending(PokeDanceTbl* t) {
+@@ -340,11 +374,19 @@ void CAnt::waitEndOfReading() {
+ 
+ void CAnt::systemUpdate(bool start) {
+     antPoll();
++    if (start) {   /* (port, Switch: a few of the boxes beside this one each frame, before the screen turns to them) */
++        int n = 0;
++        for (int i = 0; i < 240 && n < 6; i++) {
++            if (_pokeDance.e[i].key == 0) break;
++            if (_pokeDance.e[i].data == 0 && antReadAtOnce(i)) n++;
++        }
++    }
+     if (_pokeDance.loading == -1 && start) {
+         PokeDanceEntry* e = _pokeDance.e;
+         for (int i = 0; i < 240; e++, i++) {
+             if (e->key == 0) break;
+             if (e->key != 0 && e->data == 0) {
++                if (colo_box_picture_size(e->key) != 0) continue;   /* (port, Switch: it comes at once, or the archive is still being read) */
+                 GSfsysReadID(0x825, e->key);
+                 _pokeDance.loading = i;
+                 break;
+@@ -449,6 +491,13 @@ void CAnt::draw(PocketVec<short> off) {
+     PocketVec<short> p = pos;
+     p.x += off.x;
+     p.y += off.y;
++    if (!getRes()) {   /* (port, Switch: an icon on the screen is read here and now, no "?") */
++        int idx = antFind(key);
++        if (idx >= 0 && antReadAtOnce(idx)) {
++            getRes();
++            setAnimation(anim);   /* (its first frame: it was started without the icon) */
++        }
++    }
+     if (!getRes()) {
+         windowDrawSprite(p.x - 0x18, p.y - 0x18, 0, menuRelivehallPcBoxDefaultPokemonSprite, 0, 7);
+         return;

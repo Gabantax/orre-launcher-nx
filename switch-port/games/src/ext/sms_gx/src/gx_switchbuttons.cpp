@@ -55,29 +55,41 @@ bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rg
     if (!atlas) return false;
     const int k = kSwBtnScale, W = int(w) * k, H = int(h) * k;
     out.resize(size_t(W) * H * 4);
-    // enlarged smoothly; a texel's colour counts by its alpha, so a transparent texel's colour darkens no edge
+    // enlarged smoothly; a texel's colour counts by its alpha, so a transparent texel's colour darkens no edge.
+    // In whole numbers (a weight is a count of 1/(2k) steps): in floating point the PC box's two pictures took most
+    // of a 213 ms frame as the box opened (console, 2026-12-26).
+    const int D = 2 * k;
     for (int y = 0; y < H; y++) {
-        const float sy = (y + 0.5f) / k - 0.5f;
-        int y0 = int(sy < 0 ? 0 : sy), y1 = y0 + 1 < int(h) ? y0 + 1 : int(h) - 1;
-        const float fy = sy < 0 ? 0 : sy - y0;
-        for (int x = 0; x < W; x++) {
-            const float sx = (x + 0.5f) / k - 0.5f;
-            int x0 = int(sx < 0 ? 0 : sx), x1 = x0 + 1 < int(w) ? x0 + 1 : int(w) - 1;
-            const float fx = sx < 0 ? 0 : sx - x0;
-            const uint8_t* p[4] = {rgba + (size_t(y0) * w + x0) * 4, rgba + (size_t(y0) * w + x1) * 4,
-                                   rgba + (size_t(y1) * w + x0) * 4, rgba + (size_t(y1) * w + x1) * 4};
-            const float wt[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
-            float c[3] = {0, 0, 0}, a = 0;
+        const int ny = 2 * y + 1 - k;
+        const int y0 = ny < 0 ? 0 : ny / D, y1 = y0 + 1 < int(h) ? y0 + 1 : int(h) - 1;
+        const int wy1 = ny < 0 ? 0 : ny % D, wy0 = D - wy1;
+        const uint8_t* r0 = rgba + size_t(y0) * w * 4;
+        const uint8_t* r1 = rgba + size_t(y1) * w * 4;
+        uint8_t* o = &out[size_t(y) * W * 4];
+        for (int x = 0; x < W; x++, o += 4) {
+            const int nx = 2 * x + 1 - k;
+            const int x0 = nx < 0 ? 0 : nx / D, x1 = x0 + 1 < int(w) ? x0 + 1 : int(w) - 1;
+            const int wx1 = nx < 0 ? 0 : nx % D, wx0 = D - wx1;
+            const uint8_t* p[4] = {r0 + x0 * 4, r0 + x1 * 4, r1 + x0 * 4, r1 + x1 * 4};
+            const unsigned wt[4] = {unsigned(wx0 * wy0), unsigned(wx1 * wy0), unsigned(wx0 * wy1), unsigned(wx1 * wy1)};
+            const unsigned DD = unsigned(D * D);
+            if (p[0][3] == p[1][3] && p[0][3] == p[2][3] && p[0][3] == p[3][3]) {  // most texels: one alpha
+                if (!p[0][3]) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+                for (int i = 0; i < 3; i++)
+                    o[i] = uint8_t((wt[0] * p[0][i] + wt[1] * p[1][i] + wt[2] * p[2][i] + wt[3] * p[3][i] + DD / 2) / DD);
+                o[3] = p[0][3];
+                continue;
+            }
+            unsigned c[3] = {0, 0, 0}, a = 0;
             for (int i = 0; i < 4; i++) {
-                const float wa = wt[i] * p[i][3];
+                const unsigned wa = wt[i] * p[i][3];
                 c[0] += wa * p[i][0];
                 c[1] += wa * p[i][1];
                 c[2] += wa * p[i][2];
                 a += wa;
             }
-            uint8_t* o = &out[(size_t(y) * W + x) * 4];
-            for (int i = 0; i < 3; i++) o[i] = a > 0 ? uint8_t(c[i] / a + 0.5f) : 0;
-            o[3] = uint8_t(a + 0.5f);
+            for (int i = 0; i < 3; i++) o[i] = a ? uint8_t((c[i] + a / 2) / a) : 0;
+            o[3] = uint8_t((a + DD / 2) / DD);
         }
     }
     for (int s = atlas->first; s < atlas->first + atlas->count; s++) {

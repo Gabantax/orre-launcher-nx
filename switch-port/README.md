@@ -163,6 +163,26 @@ buttons). The drawings are the port's own, in the two looks the games use, made 
 GameCube controller and console (options, Game Boy Advance connection) are unchanged, and a rebound button still shows
 the default. Test: `games/tests/switchbuttons/run.sh`.
 
+## Menu speed and the PC box
+
+- **Menu animations** run 2.5 times as fast as in the games (`COLO_MENU_ANIM`, `1`: the games' speed, at most `8`): a
+  window sliding in or out, the fades between two menus and the darkening behind them. The games wait for each to end
+  before the next menu opens, so this, not loading, was the wait. Only while a menu is on the screen, never in a battle;
+  the field, place changes and an open window's own animations keep their speed (`host/menuanim.c`, decomp patches 9984
+  and XD's 9991; test `games/tests/menuanim/run.sh`).
+- **To a PC and back**: the room's fade out, its loading and its fade in run at the menu's speed too (decomp patches 9987
+  and XD's 9994). Fades between two places do not.
+- **START closes the field menu**, as B does (decomp patches 9988 and XD's 9995).
+- **A menu's files** load in a few frames. The games move a file on one step a frame, two frames a file however small
+  it is (Colosseum's party menu: 28 of the 33 frames until it came in). Now the file task goes on within a frame until
+  its time is spent: `COLO_FSYS_SLICE_MS` (3 ms), in a menu `COLO_FSYS_MENU_MS` (8 ms). `COLO_FSYS_TURNS=1`: one step a
+  frame; Colosseum also `COLO_FSYS_JOB_INLINE=0`: files decoded by the game's idle thread, as before (port patch 211,
+  decomp patches 9986 and XD's 9993; `turns=` in the log's `bn: load` lines).
+- **PC box pictures** are there when the box opens. The games read them one at a time, 3-4 frames each, and XD drew a "?"
+  until each came. The archive is read into memory on a thread as the box opens (Colosseum 2.5 MB, XD 5 MB, more with
+  later generations; let go when it closes) and the pictures are unpacked from there. `COLO_BOX_PICTURES=0`: the games'
+  way (`host/boxpics.c`, decomp patches 9985 and XD's 9992; test `games/tests/boxpics/run.sh [poke_body.fsys ...]`).
+
 ## In-game menus
 
 Settings, Quit, the save picker, Exp-All, notices, the loading screens, the performance overlay and the warp and cheat menus

@@ -497,32 +497,84 @@ int colo_dsp_budget(void)
     if (on < 0) { const char* e = getenv("COLO_DSP_BUDGET"); on = e && e[0] == '1'; }
     return on;
 }
+extern u32 VIGetRetraceCount(void);
+/* The time a frame gives to files: COLO_FSYS_SLICE_MS (3; 0: no limit), and while a menu is on the screen (its picture
+ * stands still, menuanim.c) COLO_FSYS_MENU_MS (8). While no window of it moves either, between two menus, three times
+ * that (24): leaving a menu XD reads its whole place again, 53 files and 72 ms of decompressing, and nothing moves on
+ * the screen until they are there (user, 2026-12-26: opening was fast, closing was not). */
+extern int colo_menu_anim_shown(void);
+extern int colo_menu_anim_still(void);
+static s64 fsys_budget(void)
+{
+    static s64 field = -1, menu;
+    if (field < 0) {
+        const char* e = getenv("COLO_FSYS_SLICE_MS");
+        field = (s64)((e ? atof(e) : 3.0) * 1e6);
+        e = getenv("COLO_FSYS_MENU_MS");
+        menu = (s64)((e ? atof(e) : 8.0) * 1e6);
+        if (field <= 0 || menu < field) menu = field;
+    }
+    return !colo_menu_anim_shown() ? field : colo_menu_anim_still() ? 3 * menu : menu;
+}
 static u64 fsys_t0;
-void colo_fsys_slice_start(void) { fsys_t0 = armGetSystemTick(); }
+static s64 fsys_spent, fsys_last;   /* this retrace's decompression so far: the calls before, and the one running */
+static u32 fsys_retrace;
+void colo_fsys_slice_start(void)
+{
+    const u32 r = VIGetRetraceCount();
+    if (r != fsys_retrace) { fsys_retrace = r; fsys_spent = 0; } else fsys_spent += fsys_last;
+    fsys_last = 0;
+    fsys_t0 = armGetSystemTick();
+}
 volatile unsigned colo_fsys_cuts;   /* slices cut off: host/bottleneck.c's "bn: load" lines show them */
 int colo_fsys_slice_over(void)
 {
-    static s64 ns = -1;
-    if (ns < 0) { const char* e = getenv("COLO_FSYS_SLICE_MS"); ns = (s64)((e ? atof(e) : 3.0) * 1e6); }
-    const int over = ns > 0 && (s64)armTicksToNs(armGetSystemTick() - fsys_t0) > ns;
+    const s64 ns = fsys_budget();
+    fsys_last = (s64)armTicksToNs(armGetSystemTick() - fsys_t0);
+    const int over = ns > 0 && fsys_last > ns;
     if (over) colo_fsys_cuts++;
     return over;
+}
+
+/* The games' file tasks in several turns a frame (decomp patches 9986-switch-fsys-turns and XD's
+ * 9993-switch-fsys-turns). Both games move a file one step on at each turn of a task that runs once a frame (asked
+ * for, read, decompressed, handed over, the next one asked for), so a file took a frame or two however small it was:
+ * Colosseum's bag 28 frames for 15 files (18 ms of decompressing), XD's menus 23-74 frames for 30-73 ms (console,
+ * 2026-12-26). The task asks here after each turn whether to take another one now: the reads asked for are waited for
+ * (half a millisecond; a card that takes longer ends the frame's turns) and their results delivered. Returns 0: no
+ * more turns this frame (COLO_FSYS_TURNS of them taken, 64; 1: one a frame, as the games do; or this frame's time for
+ * files spent, fsys_budget), 2: a read came in, 1: take another turn if the last one changed anything. */
+int colo_dvd_async_wait(unsigned us);
+void colo_poll(void);
+volatile unsigned colo_fsys_turns;   /* extra turns taken */
+int colo_fsys_turn_again(int done)
+{
+    static int max = -1;
+    static u64 t0;
+    if (max < 0) { const char* e = getenv("COLO_FSYS_TURNS"); max = e ? atoi(e) : 64; }
+    s64 ns = fsys_budget();
+    if (ns <= 0) ns = 8000000;   /* (no limit on a file's decompression still ends the frame's turns) */
+    if (done >= 2) colo_fsys_turns++;   /* (the turn before this call was an extra one) */
+    if (done >= max) return 0;
+    const u64 now = armGetSystemTick();
+    if (done <= 1) t0 = now;
+    s64 spent = (s64)armTicksToNs(now - t0);
+    if (VIGetRetraceCount() == fsys_retrace) spent += fsys_spent + fsys_last;
+    if (spent > ns) return 0;
+    const int reads = colo_dvd_async_wait(500);
+    if (reads == 1) return 0;
+    colo_poll();
+    return reads ? 2 : 1;
 }
 
 /* Colosseum's decode job (decomp patch 45-switch-lzss-job-slices): COLO_FSYS_SLICE_MS (3; 0: no limit) of decoding
  * a retrace, over all the job's turns in it: the game runs the job several times a frame. colo_lzss_slice_wait: this
  * retrace's slice is used up, the job leaves its turn at once; 50 ms after the cut it goes on whatever the retrace
  * count says (a caller that waits for the job without a retrace in between must not wait forever). */
-extern u32 VIGetRetraceCount(void);
 static u64 lzss_t0, lzss_cut;
 static s64 lzss_spent, lzss_last;
 static u32 lzss_retrace;
-static s64 lzss_ns(void)
-{
-    static s64 ns = -1;
-    if (ns < 0) { const char* e = getenv("COLO_FSYS_SLICE_MS"); ns = (s64)((e ? atof(e) : 3.0) * 1e6); }
-    return ns;
-}
+static s64 lzss_ns(void) { return fsys_budget(); }
 void colo_lzss_slice_start(void)
 {
     const u32 r = VIGetRetraceCount();
@@ -540,6 +592,14 @@ int colo_lzss_slice_over(void)
     colo_fsys_cuts++;
     lzss_cut = now;
     return 1;
+}
+/* Colosseum's decode jobs in its file task's own turn instead of a task of their own (decomp patch
+ * 9986-switch-fsys-turns); COLO_FSYS_JOB_INLINE=0: the game's way */
+int colo_job_inline(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("COLO_FSYS_JOB_INLINE"); on = !(e && e[0] == '0'); }
+    return on;
 }
 int colo_lzss_slice_wait(void)
 {

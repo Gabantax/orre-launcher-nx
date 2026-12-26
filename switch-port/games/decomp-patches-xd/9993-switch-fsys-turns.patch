@@ -1,0 +1,55 @@
+# Port feature (Switch): XD's two file tasks (GSfsysDaemonBackground, GSfsysDaemonForeground) take several turns a frame. Each moves a file one step on and ran once a frame (the background one decompresses what the foreground one asked for the frame before, the foreground one hands over what is done and asks for the next), so a menu's 19-53 files, already in memory, took 23-74 frames (0.4-1.3 s) for 30-73 ms of decompressing, and the PC box's pictures 178 frames (console, 2026-12-26). It was so on the GameCube too. After the foreground task's turn the host says whether both take another one now (host/horizon.c colo_fsys_turn_again: the reads asked for waited for and delivered; a time budget that counts this frame's decompression; COLO_FSYS_TURNS=1: one a frame as before); one is taken only if a read came in or the last turn changed a file's state, so a frame with nothing loading has one turn as before.
+diff --git a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+index 8b004c2..a9f765a 100644
+--- a/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
++++ b/src/game/pxdvs/GSAPI/GSfsys/GSfsys2.cpp
+@@ -1255,7 +1255,49 @@ static u8 _fsysBGTaskCancel(FsysBG* bg) {
+     return 0;
+ }
+ 
++/* (port, Switch: the two file tasks in several turns a frame. Each moves a file one step on and ran once a frame
++ * (the background one decompresses what the foreground one asked for the frame before, the foreground one hands
++ * over what is done and asks for the next), so a menu's 19-53 files, already in memory, took 23-74 frames for
++ * 30-73 ms of decompressing, and the PC box's pictures 178 frames (console, 2026-12-26). It was so on the GameCube
++ * too. After the foreground task's turn the host says whether both take another one now (host/horizon.c
++ * colo_fsys_turn_again: the reads asked for waited for and delivered; a time budget that counts this frame's
++ * decompression, so a frame decompresses no longer than before; COLO_FSYS_TURNS=1: one a frame as before); one is
++ * taken only if a read came in or the last turn changed a file's state, so a frame with nothing loading has one
++ * turn as before.) */
++extern "C" int colo_fsys_turn_again(int done);
++static void _fsysForegroundTurn(void);
++static u32 colo_fsys_sig(void) {
++    u32 sig = (u32)(unsigned long)_fsysBGWorkRoot + (u32)(unsigned long)_fsysQueManageExec * 7;
++    for (FsysBG* bg = _fsysBGWorkRoot; bg != 0; bg = bg->next) {
++        FsysBlock* block = bg->res->blockB;
++        u8* data = (u8*)bg->res->data;
++        sig = sig * 31 + bg->done + (bg->started << 1) + (bg->pos << 2) + bg->dpos * 5 +
++              (u32)(unsigned long)block + (u32)(unsigned long)data * 3 + (u32)bg->res->readBlocks * 11;
++    }
++    for (u32 i = 0; i < _fsysWorkMax; i++) {
++        sig = sig * 31 + (u32)_fsysWork[i].status + ((u32)_fsysWork[i].pending << 8);
++    }
++    for (u32 i = 0; i < 3; i++) {
++        sig = sig * 31 + (u32)(unsigned long)_fsysQueManageRoot[i];
++    }
++    return sig;
++}
+ static void GSfsysDaemonForeground(void) {
++    u32 before = colo_fsys_sig();
++    _fsysForegroundTurn();
++    for (int done = 1;; done++) {
++        const int again = colo_fsys_turn_again(done);
++        const u32 after = colo_fsys_sig();
++        if (again == 0 || (again == 1 && after == before)) {
++            break;
++        }
++        before = after;
++        GSfsysDaemonBackground();
++        _fsysForegroundTurn();
++    }
++}
++
++static void _fsysForegroundTurn(void) {
+     FsysBG* bg;
+     FsysBG* next;
+     FsysWork* work;

@@ -1,0 +1,19 @@
+# Port feature (Switch): START closes the field menu, as B does (user, 2026-12-26): it opens it. Only that menu (0x57, 0x58 without the P*DA, 0x70), not the ones opened from it.
+diff --git a/src/game/pxdvs/app/menu/menu.cpp b/src/game/pxdvs/app/menu/menu.cpp
+index 5fd1c75..8734b53 100644
+--- a/src/game/pxdvs/app/menu/menu.cpp
++++ b/src/game/pxdvs/app/menu/menu.cpp
+@@ -623,6 +623,13 @@ void menuDaemon(void) {
+                     }
+ #endif
+ 
++                    /* (port, Switch: START closes the field menu as B does) */
++                    if ((node->id == 0x57 || node->id == 0x58 || node->id == 0x70) && node->close == 0 &&
++                        (windowGetKeyInfo()->trg & 0x800) != 0) {
++                        node->close = 1;
++                        node->back = 1;
++                    }
++
+                     if (node->close != 0) {
+                         sys->lastError = 0;
+                         sys->lastID = node->id;

@@ -204,8 +204,11 @@ static void judge(BnFrame* f, double t)
     {   /* a load's line (bottleneck_line.h bn_span_step); colo_fsys_cuts: XD's decompression slices cut off
          * (host/horizon.c colo_fsys_slice_over), 0 in Colosseum */
         extern volatile unsigned colo_fsys_cuts;
+        extern volatile unsigned colo_fsys_turns;   /* the file task's extra turns (colo_fsys_turn_again) */
         static BnSpan span;
-        if (bn_span_step(&span, f, t, colo_fsys_cuts, line, sizeof line)) colo_log("%s\n", line);
+        static unsigned turns0;
+        if (!span.on) turns0 = colo_fsys_turns;
+        if (bn_span_step(&span, f, t, colo_fsys_cuts, line, sizeof line)) colo_log("%s turns=%u\n", line, colo_fsys_turns - turns0);
     }
     add_frame(&sum, f);
     with[0] += f->game >= 0; with[1] += f->gx >= 0; with[2] += f->gl >= 0; with[3] += f->gpu >= 0;

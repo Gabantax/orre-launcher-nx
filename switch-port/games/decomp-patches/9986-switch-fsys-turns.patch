@@ -1,0 +1,218 @@
+# Port feature (Switch): a menu's files in a few frames instead of two frames each. The game decoded a file in a task of its own, on the console while the system idled, and the file task (fsysUpdateTask), once a frame, moved each file one step on: the bag's 15 files, 18 ms of decoding, were 28 of the 33 frames between choosing it and its window, the place's 6 after it 18 (2026-12-26). It was so on the GameCube too. Now the decode job runs in the file task's own turn (fn_8018094C, COLO_JOB_INLINE in place of a task, in patch 45-switch-lzss-job-slices' time slices) and the task takes turns until nothing moves on or the frame's time for files is spent (host/horizon.c colo_fsys_turn_again). Both go together: turns alone, with the job in the idle thread, went on to the next job while that thread was still inside the last (crash in GSmemFree, console). COLO_FSYS_JOB_INLINE=0: the game's way, one turn a frame; COLO_FSYS_TURNS=1: one turn a frame.
+diff --git a/include/game/gs_range_8017FA5C_shared.h b/include/game/gs_range_8017FA5C_shared.h
+index dad5500..4591d8b 100644
+--- a/include/game/gs_range_8017FA5C_shared.h
++++ b/include/game/gs_range_8017FA5C_shared.h
+@@ -87,6 +87,11 @@ typedef struct GsRangeSlotInfo {
+     void* taskParam;
+ } GsRangeSlotInfo;
+ 
++/* (port, Switch: a decode job the file task runs itself, in its own turn (fn_8018094C), has this in place of a
++ * GSgapp task: nothing to terminate. colo_job_inline: host/horizon.c, COLO_FSYS_JOB_INLINE=0 for the game's way.) */
++#define COLO_JOB_INLINE ((void*)0xC0100001)
++extern int colo_job_inline(void);
++
+ typedef struct GsRangePoolElem {
+     s32 active;
+     s32 field_04;
+diff --git a/src/game/fsys/fsys_system_8017AAA4.c b/src/game/fsys/fsys_system_8017AAA4.c
+index 914c20f..6cce551 100644
+--- a/src/game/fsys/fsys_system_8017AAA4.c
++++ b/src/game/fsys/fsys_system_8017AAA4.c
+@@ -81,7 +81,56 @@ static inline s32 fsysUpdateSlot(FSYSSlot* slot)
+ }
+ 
+ /* Address: 0x8017AAA4 | size: 0x18C */
++/* (port, Switch: several turns a frame. A turn moves a file one step on (the read's copy, the decode job, the next file
++ * asked for), and the task ran once a frame: two frames a file, however small. The bag's 15 files, 18 ms of decoding,
++ * were 28 of the 33 frames between choosing it and its window (console and trace, 2026-12-26). After a turn the host
++ * says whether to take another one now (host/horizon.c colo_fsys_turn_again); one is taken only if a read came in or
++ * the last turn changed a job or a slot, so a frame with nothing loading has one turn as before. Only with the decode
++ * job in this task (colo_job_inline, fn_8018094C): with the job in the system's idle thread a second turn went on to
++ * the next job while that thread was still inside the last one, and GSmemFree crashed (console, 2026-12-26).) */
++extern int colo_fsys_turn_again(int done);
++extern int colo_job_inline(void);
++extern u32 colo_fsys_job_sig(void);
++static u32 colo_fsys_sig(void)
++{
++    FSYSSlot* slot;
++    u32 i;
++    u32 sig;
++
++    sig = colo_fsys_job_sig();
++    slot = lbl_8047B1B4;
++    for (i = 0; i < lbl_80453FEC.maxSlots; slot++, i++) {
++        sig = sig * 31 + (u32)slot->status + slot->entryIndex * 7;
++    }
++    return sig;
++}
++static u8 colo_fsys_turn(void);
+ void fsysUpdateTask(void)
++{
++    u32 before;
++    u32 after;
++    int done;
++    int again;
++
++    before = colo_fsys_sig();
++    if (colo_fsys_turn() || !colo_job_inline()) {
++        return;
++    }
++    for (done = 1;; done++) {
++        again = colo_fsys_turn_again(done);
++        after = colo_fsys_sig();
++        if (again == 0 || (again == 1 && after == before)) {
++            break;
++        }
++        before = after;
++        if (colo_fsys_turn()) {
++            break;
++        }
++    }
++}
++
++/* one turn; 1: the drive reports an error, no more turns */
++static u8 colo_fsys_turn(void)
+ {
+     FSYSSlot* slot;
+     u32 i;
+@@ -117,6 +166,7 @@ void fsysUpdateTask(void)
+             } while (result == 0);
+         }
+     }
++    return stopped;
+ }
+ 
+ /* Address: 0x8017AC30 | size: 0x10 */
+diff --git a/src/game/gs_range_8017FA5C_exact_80180C78.c b/src/game/gs_range_8017FA5C_exact_80180C78.c
+index 47bdf74..79dcae7 100644
+--- a/src/game/gs_range_8017FA5C_exact_80180C78.c
++++ b/src/game/gs_range_8017FA5C_exact_80180C78.c
+@@ -97,6 +97,10 @@ void fn_8018114C(void)
+     colo_lzss_job = 0;
+     lbl_8047B1E4->subEntry->state = 0;
+     lbl_8047B1E4->state = 2;
++    /* (port, Switch: run by the file task itself: no task to end) */
++    if (lbl_8047B1E4->app == COLO_JOB_INLINE) {
++        return;
++    }
+     GSgappTerminate(lbl_8047B1E4->app);
+ }
+ 
+@@ -180,7 +184,8 @@ static inline void jobStartDecode(GsRangePoolElem* job)
+     lbl_8047B1E4 = job;
+     fsysLZSSJobSetup(lbl_8047B1E4->slot, lbl_8047B1E4->subEntry, lbl_8047B1E4->index,
+                 lbl_8047B1E4);
+-    job->app = GSgappCreate(fn_8017AC30(), 0xC8, job->slot->taskParam, fn_8018114C);
++    /* (port, Switch: no task, the file task decodes it in its own turns: see fn_8018094C) */
++    job->app = colo_job_inline() ? COLO_JOB_INLINE : GSgappCreate(fn_8017AC30(), 0xC8, job->slot->taskParam, fn_8018114C);
+     if (job->app) {
+         job->active = 1;
+         job->state = 1;
+diff --git a/src/game/gs_range_8017FA5C_residual_8018094C.c b/src/game/gs_range_8017FA5C_residual_8018094C.c
+index ec5d68d..eccbb4a 100644
+--- a/src/game/gs_range_8017FA5C_residual_8018094C.c
++++ b/src/game/gs_range_8017FA5C_residual_8018094C.c
+@@ -109,7 +109,44 @@ static inline void jobStartLoad(GsRangePoolElem* job)
+     }
+ }
+ 
++/* (port, Switch: the jobs' state as one number, for fsysUpdateTask's turns: a turn that left it as it was moved no job
++ * on) */
++u32 colo_fsys_job_sig(void)
++{
++    GsRangePoolElem* entry;
++    s32 i;
++    u32 sig;
++
++    sig = (u32)lbl_8047B1E4;
++    entry = lbl_8047B1E8.base;
++    for (i = 0; i < lbl_8047B1E8.count; i++) {
++        sig = sig * 31 + (u32)entry->active + ((u32)entry->state << 4) + ((u32)entry->app << 8);
++        entry++;
++    }
++    return sig;
++}
++
++/* (port, Switch: the decode jobs in the file task's own turn. The game decoded a file in a GSgapp task of its own,
++ * on the console while the system idled, and this function, once a frame, moved the job one step on at each call
++ * (the decoded file handed over at one, the job freed and the next one started at the next): two frames a file
++ * however small. A menu's 15 files, 18 ms of decoding, took 26 of the 36 frames between choosing it and its
++ * window; the place's 6 files after a menu, 9 ms, 15 frames (console, 2026-12-26). It was so on the GameCube too.
++ * Now a job is decoded here (fn_8018114C, in the time slices of decomp patch 45: COLO_FSYS_SLICE_MS a retrace) and
++ * the steps follow each other in one call until the slice is used up or no job is left. colo_job_step is the
++ * game's function, saying whether to take the next step now. COLO_FSYS_JOB_INLINE=0: the game's way.) */
++static int colo_job_step(void);
+ void fn_8018094C(void)
++{
++    int n;
++
++    for (n = 0; n < 64; n++) {
++        if (!colo_job_step()) {
++            break;
++        }
++    }
++}
++
++static int colo_job_step(void)
+ {
+     GsRangePoolElem* entry;
+     GsRangePoolElem* job;
+@@ -123,18 +160,23 @@ void fn_8018094C(void)
+             if (entry->callback) {
+                 callback = entry->callback;
+                 callback(entry->slot, entry->subEntry);
+-                return;
++                return 0;
+             }
+             if (entry->app) {
+                 if (entry->state == 1) {
+-                    return;
++                    /* (port, Switch: decoded here) */
++                    if (entry->app == COLO_JOB_INLINE && entry == lbl_8047B1E4) {
++                        fn_8018114C();
++                        return entry->state == 2;
++                    }
++                    return 0;
+                 }
+                 if (entry->state == 2) {
+                     if (entry->type == 0) {
+                         fsysLZSSJobFinish(entry->slot, entry->subEntry, entry->index, entry);
+                     }
+                     entry->state = 0;
+-                    return;
++                    return colo_job_inline();
+                 }
+                 if (lbl_8047B1E0) {
+                     memFree(lbl_8047B1E0);
+@@ -150,14 +192,15 @@ void fn_8018094C(void)
+                         lbl_8047B1E4 = job;
+                         fsysLZSSJobSetup(lbl_8047B1E4->slot, lbl_8047B1E4->subEntry,
+                                     lbl_8047B1E4->index, lbl_8047B1E4);
+-                        job->app = GSgappCreate(fn_8017AC30(), 0xC8,
+-                                                job->slot->taskParam, fn_8018114C);
++                        job->app = colo_job_inline() ? COLO_JOB_INLINE
++                                                     : GSgappCreate(fn_8017AC30(), 0xC8,
++                                                                    job->slot->taskParam, fn_8018114C);
+                         if (job->app) {
+                             job->active = 1;
+                             job->state = 1;
+                             lbl_8047B1E4 = job;
+                         }
+-                        break;
++                        return job->app == COLO_JOB_INLINE;
+                     default:
+                         jobStartLoad(job);
+                         break;
+@@ -165,9 +208,10 @@ void fn_8018094C(void)
+                 } else {
+                     lbl_8047B1E4 = NULL;
+                 }
+-                return;
++                return 0;
+             }
+         }
+         entry++;
+     }
++    return 0;
+ }

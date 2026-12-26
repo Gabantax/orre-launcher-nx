@@ -1,0 +1,113 @@
+# Port feature (Switch): the menus' windows, fades and the frozen picture behind them run faster than the game plays them (host/menuanim.c, COLO_MENU_ANIM, 2.5 times; 1: the game's). The wait between two menus is the game's own: the old window slides out to its end before the next opens, the screen fades out and in for up to 0.5 s each and is waited for, and unpacking a menu's files faster changed nothing (console, 2026-12-26). Only while a menu is on the screen and never in a battle; an open window's own animations keep their speed.
+diff --git a/src/game/menuPocketTool.cpp b/src/game/menuPocketTool.cpp
+index 179b3bc..bbca906 100644
+--- a/src/game/menuPocketTool.cpp
++++ b/src/game/menuPocketTool.cpp
+@@ -1103,10 +1103,11 @@ void CMetaMenu::alphaFadeOutKick()
+     fadeState = 1;
+ }
+ 
++extern "C" s32 colo_menu_anim_steps(s32 phase);   /* (port, Switch: in a menu faster, host/menuanim.c) */
+ void CMetaMenu::alphaFadeUpdate()
+ {
+     if (fadeTime != 0) {
+-        fadeTime -= timeGetLastFrameTime();
++        fadeTime -= timeGetLastFrameTime() * colo_menu_anim_steps(1);
+         if (fadeTime <= 0) {
+             if (fadeState == 3) {
+                 fadeState = 0;
+diff --git a/src/game/pxdvs/app/fade/fade.cpp b/src/game/pxdvs/app/fade/fade.cpp
+index 0cbc84f..ba0b868 100644
+--- a/src/game/pxdvs/app/fade/fade.cpp
++++ b/src/game/pxdvs/app/fade/fade.cpp
+@@ -87,6 +87,7 @@ static u8 _complete;
+ 
+ extern "C" FadeHook fadeSetEX(u16 type, void (*init)(void), bool snapshot, f32 time, f32 hookDuration);
+ extern "C" void fadeSet(u16 type, f32 time);
++extern "C" s32 colo_menu_anim_tenths(void);   /* (port, Switch: in a menu faster, host/menuanim.c) */
+ static FadeHook fadeSetFunction(void (*init)(void), bool snapshot, u16 type, f32 hookDuration);
+ static void _fadeSnapshot();
+ static bool myBackFB(GStexture* texture, u32 frame, void* user);
+@@ -126,7 +127,7 @@ void fadeDaemon(void) {
+         case 2:
+         case 3: {
+             f32 fps = (f32)GSgfxVideoGetVsyncRate();
+-            _fadeWork.elapsed += timeGetLastFrameTimeF() / fps;
++            _fadeWork.elapsed += timeGetLastFrameTimeF() / fps * ((f32)colo_menu_anim_tenths() / 10.0f);
+             if (_fadeWork.elapsed >= _fadeWork.duration) {
+                 _fadeWork.elapsed = _fadeWork.duration;
+                 _fadeWork.pending = 0;
+diff --git a/src/game/pxdvs/app/menu/menu.cpp b/src/game/pxdvs/app/menu/menu.cpp
+index df08bf8..41f9618 100644
+--- a/src/game/pxdvs/app/menu/menu.cpp
++++ b/src/game/pxdvs/app/menu/menu.cpp
+@@ -252,6 +252,28 @@ void menuPlaySe(s32 id, s32 event);
+ void menuButtonNormal(MenuWindow* window);
+ #ifdef COLO_XD
+ extern "C" int colo_online_closes_menu(void);
++/* (port, Switch: a menu is on the screen: a menu floor (kind 5 or 6: bag, party, PC, summary) or the frozen picture
++ * behind a menu; its windows then open and close faster, host/menuanim.c) */
++extern "C" void colo_menu_anim_frame(s32 menu);
++extern "C" s32 colo_menu_anim_steps(s32 phase);
++extern "C" u8 menuOffScreenIsDoing(void);
++extern "C" void* floorDataBiosGetCurrentPtr(void);
++extern "C" u32 floorDataBiosGetFloorKind(void* floor);
++extern "C" u32* floordata_number;   /* 0 until the floor table is loaded: the game starts without */
++static s32 colo_menu_shown(void) {
++    if (menuOffScreenIsDoing()) {
++        return 1;
++    }
++    if (floordata_number == 0) {
++        return 0;
++    }
++    void* floor = floorDataBiosGetCurrentPtr();
++    if (floor == 0) {
++        return 0;
++    }
++    u8 kind = (u8)floorDataBiosGetFloorKind(floor);
++    return kind == 5 || kind == 6;
++}
+ #endif
+ void menuCursorNormal(MenuWindow* window, u8 useSub);
+ u8 menuCursorCmp(MenuCursor* a, MenuCursor* b);
+@@ -511,6 +533,7 @@ void menuDaemon(void) {
+     GSgfxLayerSetActive(7);
+     active = windowSearchID(windowGetActiveID());
+     _menuUpdateKeyInfo(&winSysWork, &winSysWork2);
++    colo_menu_anim_frame(colo_menu_shown());   /* (port, Switch: host/menuanim.c) */
+     menuOffScreenDraw();
+     _currentTime = _gettLastTime();
+     total = _currentAddTime + _currentTime;
+@@ -648,7 +671,10 @@ void menuDaemon(void) {
+ 
+         if ((node->flags & 4) != 0) {
+             if (pauseIsPause() == 0) {
+-                winSeqMoveMenu(node);
++                /* (port, Switch: an opening or closing window faster in a menu, host/menuanim.c) */
++                for (s32 n = colo_menu_anim_steps(node->phase == 2 && node->seqCmd != 0 ? 1 : node->phase); n > 0; n--) {   /* (the field menu counts as open while it still slides in) */
++                    winSeqMoveMenu(node);
++                }
+             }
+             if (data->tickCallback != 0) {
+                 data->tickCallback(node);
+diff --git a/src/game/pxdvs/app/menu/menuOffScreen.cpp b/src/game/pxdvs/app/menu/menuOffScreen.cpp
+index 9d3a00f..de0bdf8 100644
+--- a/src/game/pxdvs/app/menu/menuOffScreen.cpp
++++ b/src/game/pxdvs/app/menu/menuOffScreen.cpp
+@@ -67,6 +67,7 @@ static f32 _menuOffScreenCurrRate;
+ static f32 _menuOffScreenEndRate;
+ static f32 _menuOffScreenTime;
+ static f32 _menuOffScreenCnt;
++extern "C" s32 colo_menu_anim_tenths(void);   /* (port, Switch: in a menu faster, host/menuanim.c) */
+ static u8 _menuOffScreenPrio = 1;
+ static u8 _onoff = 1;
+ 
+@@ -80,7 +81,7 @@ void menuOffScreenDraw(void) {
+ 
+     if (_onoff != 0) {
+         if (_menuOffScreenType != 0) {
+-            _menuOffScreenCnt += GSgfxVideoGetLastRenderTime() / (f32)GSgfxVideoGetVsyncRate();
++            _menuOffScreenCnt += GSgfxVideoGetLastRenderTime() / (f32)GSgfxVideoGetVsyncRate() * ((f32)colo_menu_anim_tenths() / 10.0f);
+             if (_menuOffScreenCnt >= _menuOffScreenTime) {
+                 _menuOffScreenCnt = _menuOffScreenTime;
+                 _menuOffScreenType = 0;
