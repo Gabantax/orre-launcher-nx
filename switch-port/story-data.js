@@ -122,6 +122,47 @@ function storyDataText(data, later) {
     L.push(['V', c.battleRules, ...[4, 6, 7].map(g => c.gens.includes(g) ? 1 : 0), c.species.join(','), c.moves.join(','), c.items.join(','), c.hidden ? 1 : 0].join('\t'));
   return L.join('\n') + '\n';
 }
+// A PC version for the Switch (sd-extras.js --story, into story/import.txt): normalizeVersion against the Switch's data,
+// whose later lists have no packs. A member the PC keeps but this data can't (a pack's Pokémon, or one it doesn't know)
+// battles on the PC as the disc's when its pack isn't there (compileEdits: playable gives null, "the disc's stays").
+// normalizeVersion leaves that place empty instead, which the Switch's se_compile plays as a Pokémon taken out, so the
+// trainer's own member goes there, as the disc has it (data.txt's P line: equal, so no row is written). A pack's member
+// whose old number is a known Pokémon's is put back the same way (it would be that other Pokémon). A pack's Shadow
+// Pokémon edit is left out (the disc's plays), and so are a Poké Spot's pack picks, as compileEdits leaves them out (no
+// pick left: the spot keeps its usual visitors). A place the PC emptied (null) stays empty.
+function importVersion(input, data) {
+  const version = storyEdits.normalizeVersion(input, data);
+  const packs = new Map((data.later?.species || []).filter(each => each.pack).map(each => [each.pack, each.id]));
+  const isMember = m => Boolean(m) && typeof m === 'object';
+  const foreign = m => isMember(m) && typeof m.pack === 'string' && !packs.has(m.pack);
+  const refused = m => isMember(m) && (foreign(m) || !storyEdits.normalizeMember(m, data));
+  const disc = m => m ? JSON.parse(JSON.stringify(m)) : null;
+  const byKey = new Map(data.trainers.map(trainer => [trainer.key, trainer]));
+  for (const [key, slots] of Object.entries(input?.trainers || {})) {
+    const trainer = byKey.get(key);
+    if (!trainer || !Array.isArray(slots) || slots.length !== storyEdits.TEAM) continue;
+    const lost = trainer.team.map((original, k) => !original?.shadow && refused(slots[k]));
+    if (!lost.some(Boolean)) continue;
+    // (no team: every place it kept was refused or emptied; the emptied ones stay empty)
+    const team = version.trainers[key] || trainer.team.map(original => original?.shadow ? { shadow: original.shadow } : null);
+    lost.forEach((was, k) => { if (was) team[k] = disc(trainer.team[k]); });
+    version.trainers[key] = team;
+  }
+  for (const [id, m] of Object.entries(input?.shadows || {})) if (foreign(m)) delete version.shadows[id];
+  for (const [id, picks] of Object.entries(version.spots || {})) {
+    const kept = picks.filter(pick => !pick.pack || packs.get(pick.pack) === pick.species);
+    if (kept.length) version.spots[id] = kept; else delete version.spots[id];
+  }
+  return version;
+}
+// story/import.txt for the PC launcher's versions of a game (`entry`: normalizeStore's { active, versions }), checked
+// against the disc and every later Pokémon, move and item, as all of them may be chosen on the Switch (sd-extras.js --story)
+function importText(entry, disc, later) {
+  const all = list => list.map(each => ({ ...each, available: true }));
+  const data = { ...disc, later: { species: all(later.species), moves: all(later.moves), items: [...all(later.items), ...(storyEdits.cornerItems?.(disc, all(later.moves), true) || [])],
+    extras: true, shadows: { ok: true, pool: storyEdits.ADDED_SHADOWS[disc.game] }, prices: { ok: true }, hidden: { ok: true, on: true }, partial: false } };
+  return versionsText({ active: entry.active, versions: entry.versions.map(v => importVersion(v, data)) });
+}
 // versions as storyedit.c keeps them (story/versions.txt; the PC's go to import.txt in the same form)
 function versionsText(entry) {
   const L = ['storyversions\t1', `active\t${entry.active || '-'}`];
@@ -139,4 +180,4 @@ function versionsText(entry) {
   }
   return L.join('\n') + '\n';
 }
-module.exports = { storyDataText, versionsText, storyLaterLists, memberText, storyEdits, cornerLines };
+module.exports = { storyDataText, versionsText, importVersion, importText, storyLaterLists, memberText, storyEdits, cornerLines };

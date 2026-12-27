@@ -3,3 +3,5 @@ work/
 games/work/
 launcher/orre/work/
 __pycache__/
+# made at build time from src/assets: not committed
+sd-card/switch/orre-launcher/art/

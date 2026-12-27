@@ -1,0 +1,52 @@
+# why: a timing test for the console (SMS_GX_TEST_FLAT=3): textures read and the frame drawn as usual (depth, blend,
+# cull), the TEV's integer arithmetic left out, to see whether that arithmetic is what heavy effect frames spend.
+# The picture is wrong on purpose. Without the variable nothing changes.
+--- a/ext/sms_gx/src/gx_shader.cpp	2026-12-20 19:50:36.960674641 +0100
++++ b/ext/sms_gx/src/gx_shader.cpp	2026-12-20 19:50:36.979087929 +0100
+@@ -442,7 +442,7 @@
+          "  ivec4 ras0 = texi(v_c0), ras1 = texi(v_c1);\n"
+          "  ivec4 tex = ivec4(255), ras = ivec4(0), konst = ivec4(0);\n"
+          "  int bumpA = 0; vec2 prevTc = vec2(0.0);\n";
+-    if (testFlat() == 2) s += "  ivec4 tacc = ivec4(0);\n";
++    if (testFlat() >= 2) s += "  ivec4 tacc = ivec4(0);\n";
+     // indirect texture lookups
+     for (uint32_t i = 0; i < k.numInd; i++) {
+         uint32_t map = (k.iref >> (6 * i)) & 7, coord = (k.iref >> (6 * i + 3)) & 7;
+@@ -503,11 +503,11 @@
+                 snprintf(buf, sizeof buf, "    tcx += off%s; prevTc = tcx;\n", fb ? " + prevTc" : "");
+                 s += buf;
+                 snprintf(buf, sizeof buf, "    tex = texi(texture(u_tex[%u], tcx / u_texsize[%u])).%s;\n", map, map, swizzle(texSwap).c_str());
+-                if (testFlat() == 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
++                if (testFlat() >= 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             } else {
+                 snprintf(buf, sizeof buf, "    tex = texi(texture(u_tex[%u], proj(v_tc%u) * u_texscale[%u])).%s;\n", map, coord,
+                          coord, swizzle(texSwap).c_str());
+-                if (testFlat() == 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
++                if (testFlat() >= 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             }
+             s += buf;
+         }
+@@ -645,7 +645,7 @@
+     // fragments that do not come at all, or that come out invisible)
+     // =2: the textures still read (their sum is the colour), the TEV's arithmetic left out: what the arithmetic costs
+     const int flat = testFlat();
+-    s += flat == 2 ? "  o_color = vec4(tacc & 255) / 255.0;\n}\n"
++    s += flat >= 2 ? "  o_color = vec4(tacc & 255) / 255.0;\n}\n"
+          : flat ? "  o_color = vec4(1.0, 0.0, 0.0, 1.0);\n}\n" : "  o_color = color;\n}\n";
+     return s;
+ }
+--- a/ext/sms_gx/src/gx_render.cpp	2026-12-20 19:50:36.961329311 +0100
++++ b/ext/sms_gx/src/gx_render.cpp	2026-12-20 19:50:36.979885401 +0100
+@@ -2094,7 +2094,11 @@
+     }
+     // SMS_GX_TEST_FLAT=1 (gx_shader.cpp): no culling, depth test or blending either
+     static int testFlat = -1;
+-    if (testFlat < 0) testFlat = getenv("SMS_GX_TEST_FLAT") && atoi(getenv("SMS_GX_TEST_FLAT")) ? 1 : 0;
++    if (testFlat < 0) {
++        // 3 (Switch timing test): the arithmetic left out as in 2, but cull, depth and blending as the game set them
++        const int m = getenv("SMS_GX_TEST_FLAT") ? atoi(getenv("SMS_GX_TEST_FLAT")) : 0;
++        testFlat = m && m != 3 ? 1 : 0;
++    }
+     if (testFlat) cull = 0;
+     if (cull == 0 || s_bclass != PRIM_TRIS) glcCap(GL_CULL_FACE, c.cull, false);
+     else {

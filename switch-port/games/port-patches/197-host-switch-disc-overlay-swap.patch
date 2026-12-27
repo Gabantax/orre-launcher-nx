@@ -1,0 +1,83 @@
+# why (Switch): port patch 198 makes a pack Pokemon's model archive when the game opens its file and lets the
+# least recently opened go past a memory cap; one let go is made again when it's opened again. colo_disc_rebuild gives a
+# file a new place on the disc each time (a new overlay, never reused: 4096 at most, a 2.5 GiB address range), so a model
+# made again and again would run out of both. colo_disc_swap puts the new bytes (of the same size: the same archive) into
+# the place the file has, or NULL for none (it reads as zeros); a DVDFileInfo the game took at an open stays right. The
+# overlay reads copy a file's bytes under ov_lock, which the swap takes, so the DVD thread (patch 63) never copies from
+# an archive given up. MAX_OVERLAYS 8192: each model has its placeholder and its archive (two of ~1900 with a file of
+# the 3DS models, beside the forms'). COLO_DISC_SWAP is set by __SWITCH__ (tests/packsd/run.sh sets it on the PC).
+# Test: games/tests/packsd/run.sh.
+diff --git a/host/dvd.c b/host/dvd.c
+--- a/host/dvd.c
++++ b/host/dvd.c
+@@ -26,11 +26,23 @@ static u64 embedded_off, embedded_size;
+  * bytes at all. A GameCube miniDVD is at most 0x57058000 bytes (1.36 GiB), so starting at 0x60000000 gives 2.5 GiB of
+  * virtual disc space (enough for Gen 4, Gen 5-6, Replace-All, HD models, cries and custom packs together). */
+ #define OVERLAY_BASE 0x60000000u
++#if defined(__SWITCH__) && !defined(COLO_DISC_SWAP)
++#define COLO_DISC_SWAP 1   /* (Switch) colo_disc_swap, below (a host test defines it on the PC) */
++#endif
++#ifdef COLO_DISC_SWAP
++/* (Switch) every pack Pokemon's model is a file of its own now, made when it's opened (host/packsd.c): its placeholder
++ * and its archive are two, for each of up to ~1900 models of a generations file, beside the forms' */
++#define MAX_OVERLAYS 8192
++#else
+ #define MAX_OVERLAYS 4096   /* each model of the game's own Pokemon the player replaces is one or two (host/packlooks.c) */
++#endif
+ typedef struct { u64 off, disc, disc_n, size; const u8* head; u32 head_n, from; const u8* tail; } Overlay;
+ static Overlay overlays[MAX_OVERLAYS];
+ static int noverlays;
+ static u64 overlay_base = OVERLAY_BASE;
++#ifdef COLO_DISC_SWAP
++static pthread_mutex_t ov_lock = PTHREAD_MUTEX_INITIALIZER;   /* an added file's bytes as they're read or swapped */
++#endif
+ 
+ #ifdef __SWITCH__
+ /* the SD card's file system directly: a read at an offset, with no
+@@ -163,7 +175,18 @@ s64 colo_disc_read(void* dst, u64 off, u64 len)
+             u64 at = off - v->off, left = len < v->size - at ? len : v->size - at, n = left;
+             u64 disc_end = v->head_n + (v->disc_n - v->from);   /* where the disc's bytes end in the file */
+             u8* d = dst;
++#ifdef COLO_DISC_SWAP
++            if (at < v->head_n) {   /* (its bytes can be swapped, or given up: colo_disc_swap) */
++                u64 k = v->head_n - at < left ? v->head_n - at : left;
++                pthread_mutex_lock(&ov_lock);
++                if (v->head) memcpy(d, v->head + at, k);
++                else memset(d, 0, k);
++                pthread_mutex_unlock(&ov_lock);
++                d += k; at += k; left -= k;
++            }
++#else
+             if (at < v->head_n) { u64 k = v->head_n - at < left ? v->head_n - at : left; memcpy(d, v->head + at, k); d += k; at += k; left -= k; }
++#endif
+             if (left && at < disc_end) {
+                 u64 k = disc_end - at < left ? disc_end - at : left;
+                 if (colo_disc_read(d, v->disc + v->from + (at - v->head_n), k) != (s64)k) return 0;
+@@ -440,6 +463,27 @@ int colo_disc_add_file(const char* name, const u8* data, u32 n)
+     return e;
+ }
+ 
++#ifdef COLO_DISC_SWAP
++/* (Switch) A file's bytes, made by colo_disc_rebuild with no disc bytes and no tail, swapped for others of the same size
++ * (host/packsd.c: a model's archive let go, head NULL: it reads as zeros; and made again): its place on the disc and its
++ * size stay, so a DVDFileInfo the game holds stays right. Under ov_lock: no read copies from bytes given up. 1, or 0. */
++int colo_disc_swap(int e, const u8* head, u32 head_n)
++{
++    u32 off, len; int dir;
++    if (!colo_fst_entry(e, &off, &len, &dir) || dir) return 0;
++    for (int i = noverlays - 1; i >= 0; i--) {
++        Overlay* v = &overlays[i];
++        if (v->off != off) continue;
++        if (v->head_n != head_n || v->size != head_n || v->tail || v->disc_n != v->from) return 0;
++        pthread_mutex_lock(&ov_lock);
++        v->head = head;
++        pthread_mutex_unlock(&ov_lock);
++        return 1;
++    }
++    return 0;
++}
++#endif
++
+ /* A file of the port's at the disc's root whose bytes change as the game runs (host/xd/pokespot.c): empty, with room for
+  * `reserve` bytes in the overlays' addresses. Its entry number, or -1. */
+ int colo_disc_add_space(const char* name, u32 reserve)

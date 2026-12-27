@@ -4,7 +4,7 @@
  * colosseumPkx, src/evolution-ways.js describe, src/fsys.js and src/disc.js, at the launcher's pinned release) in C:
  * every Pokémon's name, types, stats, traits, how the player can come by it and its evolutions, from common_rel's tables
  * (and XD's decks); its sprite from poke_body.fsys; and its model from the pkx_*.fsys main.dol's table names, made into
- * what dexmodel.c draws by dexhsd.c. tests in switch-port-dev/dexcheck compare all of it with the PC's own.
+ * what dexmodel.c draws by dexhsd.c. the PC launcher's own readers were used to check all of it (launcher/test).
  * The disc, FSYS and LZSS readers are disc.c (shared with jukebox.c and title_logo.cpp).
  *
  * Everything is read from common.fsys' "common_rel" (a relocatable module: the tables below are fixed offsets into its data
@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "words.h"
 #include <sys/types.h>
 
 typedef unsigned char u8;
@@ -181,13 +182,15 @@ static void s_field(Str* s, const char* t)
 static const char* item_name(u32 id)
 {
     switch (id) {
-    case 93: return "Sun Stone"; case 94: return "Moon Stone"; case 95: return "Fire Stone"; case 96: return "Thunder Stone";
-    case 97: return "Water Stone"; case 98: return "Leaf Stone"; case 187: return "King's Rock"; case 192: return "Deep Sea Tooth";
-    case 193: return "Deep Sea Scale"; case 199: return "Metal Coat"; case 201: return "Dragon Scale"; case 218: return "Up-Grade";
-    case 516: return "Sun Shard"; case 517: return "Moon Shard";
+    case 93: return PKNAME("Sun Stone"); case 94: return PKNAME("Moon Stone"); case 95: return PKNAME("Fire Stone"); case 96: return PKNAME("Thunder Stone");
+    case 97: return PKNAME("Water Stone"); case 98: return PKNAME("Leaf Stone"); case 187: return PKNAME("King's Rock"); case 192: return PKNAME("Deep Sea Tooth");
+    case 193: return PKNAME("Deep Sea Scale"); case 199: return PKNAME("Metal Coat"); case 201: return PKNAME("Dragon Scale"); case 218: return PKNAME("Up-Grade");
+    case 516: return PKNAME("Sun Shard"); case 517: return PKNAME("Moon Shard");
     default: return "an item";
     }
 }
+/* an evolution's item in the menu language: its name the pack's (words.h game_name), "an item" the menu file's */
+static const char* item_shown(u32 id) { const char* n = item_name(id); return strcmp(n, "an item") ? game_name(n) : words(n); }
 #define NO_CLOCK "The game keeps no time of day, so it can't evolve this way here."
 static void describe(u32 kind, u32 c, int xd, char* text, size_t tn, const char** note)
 {
@@ -196,27 +199,31 @@ static void describe(u32 kind, u32 c, int xd, char* text, size_t tn, const char*
     case 1: snprintf(text, tn, "High friendship"); return;
     case 2: snprintf(text, tn, "High friendship in the day"); *note = NO_CLOCK; return;
     case 3: snprintf(text, tn, "High friendship at night"); *note = NO_CLOCK; return;
-    case 4: snprintf(text, tn, "Level %u", c); return;
+    case 4: snprintf(text, tn, words("Level %u"), c); return;
     case 5: snprintf(text, tn, "Trade"); return;
-    case 6: snprintf(text, tn, "Trade holding %s", item_name(c)); return;
-    case 7: snprintf(text, tn, "%s", item_name(c)); return;
-    case 8: snprintf(text, tn, "Level %u, Attack above Defense", c); return;
-    case 9: snprintf(text, tn, "Level %u, Attack equal to Defense", c); return;
-    case 10: snprintf(text, tn, "Level %u, Defense above Attack", c); return;
-    case 11: case 12: snprintf(text, tn, "Level %u, by personality", c); *note = "Which of the two it becomes is set by its personality, half and half."; return;
-    case 13: snprintf(text, tn, "Level %u", c); return;
-    case 14: snprintf(text, tn, "Level %u, with room in the party", c); *note = "It appears beside Ninjask when Nincada evolves, if there is a free place in the party."; return;
+    case 6: snprintf(text, tn, words("Trade holding %s"), item_shown(c)); return;
+    case 7: snprintf(text, tn, "%s", item_shown(c)); return;
+    case 8: snprintf(text, tn, words("Level %u, Attack above Defense"), c); return;
+    case 9: snprintf(text, tn, words("Level %u, Attack equal to Defense"), c); return;
+    case 10: snprintf(text, tn, words("Level %u, Defense above Attack"), c); return;
+    case 11: case 12: snprintf(text, tn, words("Level %u, by personality"), c); *note = "Which of the two it becomes is set by its personality, half and half."; return;
+    case 13: snprintf(text, tn, words("Level %u"), c); return;
+    case 14: {
+        static char beside[200];   /* (the caller copies it at once) */
+        snprintf(beside, sizeof beside, words("It appears beside %s when %s evolves, if there is a free place in the party."), game_name(PKNAME("Ninjask")), game_name(PKNAME("Nincada")));
+        snprintf(text, tn, words("Level %u, with room in the party"), c); *note = beside; return;
+    }
     case 15: snprintf(text, tn, "High Beauty"); *note = "Beauty can't be raised in this game, so only one traded in with high Beauty evolves."; return;
     }
     if (xd) {
-        if (kind == 16) { snprintf(text, tn, "High friendship, %s in the bag", item_name(c)); return; }
+        if (kind == 16) { snprintf(text, tn, words("High friendship, %s in the bag"), item_shown(c)); return; }
         kind--;
     }
     switch (kind) {
     case 16: snprintf(text, tn, "Level up knowing a move"); return;   /* (the PC names it from its own move list; no disc has these) */
     case 17: snprintf(text, tn, "Level up with another Pokémon in the party"); return;
-    case 18: snprintf(text, tn, "Level %u, male", c); return;
-    case 19: snprintf(text, tn, "Level %u, female", c); return;
+    case 18: snprintf(text, tn, words("Level %u, male"), c); return;
+    case 19: snprintf(text, tn, words("Level %u, female"), c); return;
     }
     snprintf(text, tn, "A way of its own");
 }
@@ -253,6 +260,7 @@ static void os_free(OSet* s) { free(s->v); free(s->has); memset(s, 0, sizeof *s)
 struct DexDisc {
     Disc disc; int xd;
     Species* sp; int n;            /* by National Pokédex number */
+    char ability[78][24];          /* the game's 77 abilities by number, for the later generations' rows */
     Fsys body;                     /* poke_body.fsys: the sprites */
     u8* sprite_bad;                /* per sp[] index: 1 when its sprite failed once (the page asks every frame; don't read the disc again) */
     u8* dol; u32 ndol;             /* main.dol, read when a model is first wanted */
@@ -266,19 +274,32 @@ struct DexDisc {
 /* story gifts: id and the text the Pokédex shows. Fixed by the games' scripts, not stored in a table on the disc. */
 static const char* const COLO_GIFTS[4][2] = {
     {"196", "Your partner from the very start of the game."}, {"197", "Your partner from the very start of the game."},
-    {"250", "A reward from Mt. Battle."}, {"353", "A gift from Duking in the story."}};
+    {"250", "(gift_note)"}, {"353", "(gift_note)"}};   /* ((gift_note): its text is made there, with the names in it) */
 static const int XD_GIFT_IDS[8] = {133, 152, 155, 158, 213, 239, 246, 356};
 static const char* xd_gift(int id)
 {
     switch (id) {
     case 133: return "Your partner from the very start of the game.";
-    case 239: return "Traded to you in the story, for a Togepi or Togetic.";
+    case 239: return "(gift_note)";
     case 356: case 213: case 246: return "Traded to you in the story.";
-    case 152: case 155: case 158: return "A reward from Mt. Battle: one of Chikorita, Cyndaquil and Totodile.";
+    case 152: case 155: case 158: return "(gift_note)";
     default: return NULL;
     }
 }
 static const char* colo_gift(int id) { for (int i = 0; i < 4; i++) if (atoi(COLO_GIFTS[i][0]) == id) return COLO_GIFTS[i][1]; return NULL; }
+/* a gift's text in the menu language, the names in it put in by words() (so the menu language file holds no Pokémon's or
+ * place's name: launcher.c's words() takes them from the player's language pack). XD's places stay English: the pack is
+ * Colosseum's, whose German Mt. Battle isn't XD's. */
+static void gift_note(int xd, int id, char* out, size_t n)
+{
+    const char* gift = xd ? xd_gift(id) : colo_gift(id);
+    if (!xd && id == 250) snprintf(out, n, words("A reward from %s."), game_name(PKNAME("Mt. Battle")));
+    else if (!xd && id == 353) snprintf(out, n, words("A gift from %s in the story."), game_name(PKNAME("Duking")));
+    else if (xd && id == 239) snprintf(out, n, words("Traded to you in the story, for a %s or %s."), game_name(PKNAME("Togepi")), game_name(PKNAME("Togetic")));
+    else if (xd && (id == 152 || id == 155 || id == 158))
+        snprintf(out, n, words("A reward from %s: one of %s, %s and %s."), PKNAME("Mt. Battle"), game_name(PKNAME("Chikorita")), game_name(PKNAME("Cyndaquil")), game_name(PKNAME("Totodile")));
+    else snprintf(out, n, "%s", gift ? gift : "");
+}
 
 /* common_rel's data section (pokedex.js relData, xd-disc.js relOf), malloc'd */
 static u8* rel_data(Disc* d, Buf* out)
@@ -388,11 +409,11 @@ static void classify(DexDisc* dx, OSet* seen, OSet* shadow, const int* spot_ids,
         for (int q = 0; q < nspots; q++) if (spot_ids[q] == s->id) { place = spot_places[q]; break; }
         char note[256] = "";
         if (os_has(shadow, s->id)) { s->kind = "shadow"; s->label = "Shadow"; snprintf(note, sizeof note, "A Shadow Pokémon: snag it from a trainer in the story."); }
-        else if (gift) { s->kind = "gift"; s->label = "Gift"; snprintf(note, sizeof note, "%s", gift); }
-        else if (place) { s->kind = "wild"; s->label = "Poké Spot"; snprintf(note, sizeof note, "Found at the %s, with Poké Snack laid out.", place); }
+        else if (gift) { s->kind = "gift"; s->label = "Gift"; gift_note(dx->xd, s->id, note, sizeof note); }
+        else if (place) { s->kind = "wild"; s->label = "Poké Spot"; snprintf(note, sizeof note, words("Found at the %s, with Poké Snack laid out."), place); }
         else if (s->id < SPECIES_IDS && from[s->id] >= 0) {
             const Species* f = by_id(dx, from[s->id]);
-            s->kind = "evolve"; s->label = "Evolution"; snprintf(note, sizeof note, "Evolve %s to get it.", f && f->name ? f->name : "");
+            s->kind = "evolve"; s->label = "Evolution"; snprintf(note, sizeof note, words("Evolve %s to get it."), f && f->name ? game_name(f->name) : "");
         } else if (os_has(seen, s->id)) {
             s->kind = "battle"; s->label = "Battle only"; s->locked = 1;
             snprintf(note, sizeof note, "%s", dx->xd ? "Trainers use it, but XD has no way to catch one." : "Trainers use it, but this game has no way to catch one.");
@@ -528,6 +549,16 @@ DexDisc* dexdisc_open(const char* iso, char* why, size_t ws)
     }
     const int ok = L.count && read_species(dx, data, &msg, &L) && dx->n && dx->sp[0].national == 1 && dx->sp[0].stats[0] == 45;
     if (ok) classify(dx, &seen, &shadow, spot_ids, spot_places, nspots);
+    for (u32 a = 1; ok && a < 78; a++) {
+        W w = {0};
+        if (message_get(&msg, data, 3100 + a, &w)) {
+            display_name(&w);
+            char* u = w_take(&w);
+            if (u) snprintf(dx->ability[a], sizeof dx->ability[a], "%s", u);
+            free(u);
+        }
+        free(w.p);
+    }
     free(msg.k); os_free(&seen); os_free(&shadow); free(rel);
     if (!ok) { snprintf(why, ws, "the Pokémon data on this disc isn't where it should be"); dexdisc_close(dx); return NULL; }
 
@@ -586,6 +617,20 @@ static const Species* species_of(const DexDisc* dx, int national)
     while (lo < hi) { const int mid = (lo + hi) / 2; if (dx->sp[mid].national < national) lo = mid + 1; else hi = mid; }
     return lo < dx->n && dx->sp[lo].national == national ? &dx->sp[lo] : NULL;
 }
+
+int dexdisc_national(DexDisc* dx, int id)
+{
+    const Species* s = dx ? by_id(dx, id) : NULL;
+    return s ? s->national : 0;
+}
+void dexdisc_evolution(int kind, int cond, char* text, size_t n, const char** note)
+{
+    static const char* const PORT[4] = {"Level up holding an item", "High friendship, knowing a move",
+        "Level up with a certain type in the party", "Trade for a certain Pokémon"};   /* 20 to 23: the port's (host/evolutions.c) */
+    if (kind >= 20 && kind < 24) { *note = NULL; snprintf(text, n, "%s", PORT[kind - 20]); return; }
+    describe((u32)kind, (u32)cond, 0, text, n, note);
+}
+const char* dexdisc_ability(const DexDisc* dx, int ability) { return dx && ability > 0 && ability < 78 ? dx->ability[ability] : ""; }
 
 /* Colosseum: poke_body.fsys entry by the sprite id in the species row. XD: entries named body<id> (body<id>a is a second look tried when
  * the first doesn't decode). The result is an RGBA image from dexgx_standalone (dexhsd.c). Failures are remembered in sprite_bad. */
@@ -811,7 +856,7 @@ unsigned char* dexdisc_model_pkx(DexDisc* dx, const char* file, uint32_t id, int
     Fsys archive;
     if (!fsys_open(&dx->disc, &archive, file) || !archive.n) {
         fsys_close(&archive);
-        snprintf(why, ws, "the model archive %s can't be read", file);
+        snprintf(why, ws, words("the model archive %s can't be read"), file);
         return NULL;
     }
     const FEntry* entry = &archive.e[0];
@@ -917,3 +962,6 @@ unsigned char* dexdisc_trainer_model(DexDisc* dx, int model, size_t* size, char*
     free(pkx);
     return payload;
 }
+
+/* (herofiles.c: the XD heroes' battle models) */
+unsigned char* dexdisc_colosseum_pkx(const unsigned char* x, size_t n, size_t* out_n) { return colosseum_pkx(x, n, out_n); }

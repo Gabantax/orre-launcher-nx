@@ -198,12 +198,12 @@ static void draw_manage(float x, float top, float w)
     y += 36;
     group_box(x, y, w, 2 * MN_RH + 8);
     mn_fmt(mn_disc, s, sizeof s);
-    snprintf(v, sizeof v, "%s", disc[0] ? disc : "No disc file found.");
+    snprintf(v, sizeof v, "%s", disc[0] ? disc : TR("No disc file found."));
     mn_row(x, list_row(-1, 0, x, y, w, MN_RH, 0, 0, 0, 1), w, "Your disc file", v, !disc[0] ? NULL : busy ? wait : s, -1, 0);
     char fr[32], tot[32];
-    if (busy) snprintf(v, sizeof v, "Counting the SD card...");
-    else if (mn_free >= 0) { mn_fmt(mn_free, fr, sizeof fr); mn_fmt(mn_total, tot, sizeof tot); snprintf(v, sizeof v, "%s free of %s on the SD card", fr, tot); }
-    else snprintf(v, sizeof v, "The SD card's size could not be read.");
+    if (busy) snprintf(v, sizeof v, TRF("Counting the SD card..."));
+    else if (mn_free >= 0) { mn_fmt(mn_free, fr, sizeof fr); mn_fmt(mn_total, tot, sizeof tot); snprintf(v, sizeof v, TRF("%s free of %s on the SD card"), fr, tot); }
+    else snprintf(v, sizeof v, TRF("The SD card's size could not be read."));
     mn_row(x, list_row(-1, 0, x, y, w, MN_RH, 1, 0, 0, 1), w, "SD card", v, NULL, -1, 0);
     y += 2 * MN_RH + 8 + 10;
     group_title(x, y + 10, "Disk space");
@@ -217,15 +217,15 @@ static void draw_manage(float x, float top, float w)
     group_box(x, y, w, (MN_N + 1) * MN_RH + 10);
     for (int c = 0; c < MN_N; c++) {
         mn_fmt(mn[c].bytes, s, sizeof s);
-        if (c == MN_CRASH && mn[c].files && !busy) snprintf(v, sizeof v, "Newest: %s", mn_newest);
+        if (c == MN_CRASH && mn[c].files && !busy) snprintf(v, sizeof v, TRF("Newest: %s"), mn_newest);
         else snprintf(v, sizeof v, "%s", note[c]);
-        char right[48]; snprintf(right, sizeof right, "%s", busy ? wait : mn[c].files ? s : "none");
+        char right[48]; snprintf(right, sizeof right, "%s", busy ? wait : mn[c].files ? s : TR("none"));
         mn_row(x, list_row(-1, 0, x, y, w, MN_RH, c, 0, 0, 1), w, title[c], v, right, c, !busy && mn[c].files > 0);
     }
     const float ry = list_row(-1, 0, x, y, w, MN_RH, MN_N, 0, 0, 1);
     mn_fmt(mn_backups, s, sizeof s);
-    if (busy) snprintf(v, sizeof v, "Save backups: %s", wait);
-    else snprintf(v, sizeof v, "Save backups take %s (Saves page). They are never deleted here.", s);
+    if (busy) snprintf(v, sizeof v, TRF("Save backups: %s"), wait);
+    else snprintf(v, sizeof v, TRF("Save backups take %s (Saves page). They are never deleted here."), s);
     text(F_SMALL, x + 20, ry + 20, C->muted, 255, LEFT, v);
     button(I_MN_CLEAN, 0, x + w - 20 - 220, ry + 4, 220, 42, T_clean, !busy && mn[MN_LOGS].files + mn[MN_CRASH].files + mn[MN_ART].files > 0);
 }

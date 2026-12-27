@@ -1,0 +1,39 @@
+# why: every matrix the game loads into the GX was swapped float by float (about 0.6 % of Colosseum's game thread in busy
+# places). Four at a time with NEON (host/ldfneon.h).
+# A/B: COLO_NEON_MTXLOAD=0 in settings.txt.
+diff --git a/host/gx_wrap.cpp b/host/gx_wrap.cpp
+--- a/host/gx_wrap.cpp
++++ b/host/gx_wrap.cpp
+@@ -6,7 +6,21 @@
+ #include <dolphin/gx.h>
+ 
+ extern "C" {
++#ifdef __SWITCH__
++#include <stdlib.h>
++#include <string.h>
++#include "ldfneon.h"
++/* a matrix for each draw: NEON, host/ldfneon.h (COLO_NEON_MTXLOAD=0: float by float) */
++static void ldf(gptr a, f32* o, int n)
++{
++    static int neon = -1;
++    if (neon < 0) { const char* e = getenv("COLO_NEON_MTXLOAD"); neon = !(e && !strcmp(e, "0")); }
++    if (neon && !(n & 3)) { colo_ldf4((const u8*)G(a), o, n); return; }
++    for (int i = 0; i < n; i++) o[i] = rdf32(a + 4 * i);
++}
++#else
+ static void ldf(gptr a, f32* o, int n) { for (int i = 0; i < n; i++) o[i] = rdf32(a + 4 * i); }
++#endif
+ static void stf(gptr a, const f32* v, int n) { for (int i = 0; i < n; i++) wrf32(a + 4 * i, v[i]); }
+ static GXColor col(u32 c) { u32 v = __builtin_bswap32(c); GXColor g; memcpy(&g, &v, 4); return g; }
+ 
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -142,6 +142,7 @@
+     print('link: %s %.1f s' % (name, now - _stage_from[0]), flush=True)
+     _stage_from[0] = now
+ if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
++if SWITCH: INCLUDES['gx_wrap.cpp'] = [P + '/host/ldfneon.h']
+ host_objs = list(ThreadPoolExecutor(os.cpu_count() or 4).map(cc, HOST_C + HOST_CXX))
+ stage('host code')
+ host_objs = [o for o in host_objs if not o.endswith(('stubs.c.o', 'fntab.c.o', 'rels.c.o'))]

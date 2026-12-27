@@ -1,0 +1,30 @@
+# why (Switch, split-screen co-op): dynamic shadows showed only near player 1 (console 2026-12-22). modelShadowUpdate makes a model's shadow only while GSmodelGetDistanceFromCamera is under the off distance (a blob past the blob distance), measured from the active camera, the hero's; player 2's camera is that one moved by their offset (host/xd/coop.c colo_coop_cam2_offset). While split, a model is as near as it is to either camera: the shadows near player 2 are made as those near player 1. Retail (one camera): unchanged.
+diff --git a/src/game/pxdvs/GSAPI/GSmodel/GSmodel.cpp b/src/game/pxdvs/GSAPI/GSmodel/GSmodel.cpp
+--- a/src/game/pxdvs/GSAPI/GSmodel/GSmodel.cpp
++++ b/src/game/pxdvs/GSAPI/GSmodel/GSmodel.cpp
+@@ -713,6 +713,25 @@
+         return 0.0f;
+     }
+     GSboundGetWorldPosition(&model->bound, &pos);
++#ifdef COLO_SWITCH
++    if (model->camera == 0) {
++        /* (port, Switch) split-screen co-op: player 2's camera is the active one moved by an offset (host/xd/coop.c
++         * colo_coop_cam2_offset); a model counts as near as it is to either camera, so the shadows (the only caller,
++         * modelShadowUpdate's off and blob distances) near player 2 are made too, not only those near player 1 */
++        int colo_coop_cam2_offset(f32* out);
++        static f32 off[3];   /* (game memory: the host writes it) */
++        if (colo_coop_cam2_offset(off)) {
++            GSvec cam2;
++            f32 d1, d2;
++            cam2.x = camera->position.x + off[0];
++            cam2.y = camera->position.y + off[1];
++            cam2.z = camera->position.z + off[2];
++            d1 = PSVECDistance(&pos, &camera->position);
++            d2 = PSVECDistance(&pos, &cam2);
++            return d2 < d1 ? d2 : d1;
++        }
++    }
++#endif
+     return PSVECDistance(&pos, &camera->position);
+ }
+ 

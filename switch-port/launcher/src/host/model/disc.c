@@ -16,10 +16,15 @@ typedef uint8_t u8;
 typedef uint32_t u32;
 
 /* seek + read in one step; 0 on a short read, so callers never see half a table */
+/* why: the Pokédex's models are read from the page's disc on its worker while the page reads sprites from it (2026-12-23):
+ * the seek and the read under the file's own lock, so two threads never split them */
 int disc_read(Disc* d, void* out, u32 offset, u32 size)
 {
-    if (!d->f || fseeko(d->f, (off_t)offset, SEEK_SET)) return 0;
-    return fread(out, 1, size, d->f) == size;
+    if (!d->f) return 0;
+    flockfile(d->f);
+    const int ok = !fseeko(d->f, (off_t)offset, SEEK_SET) && fread(out, 1, size, d->f) == size;
+    funlockfile(d->f);
+    return ok;
 }
 
 void disc_close(Disc* d)

@@ -1,15 +1,13 @@
 #!/bin/sh
-# Builds the Switch port from scratch, or again after a change. Needs git, podman and node (the launcher's own
-# files are read by launcher/gen.js, as the launcher reads them), and ImageMagick for the NRO's icon.
+# Builds the Switch port from scratch, or again after a change. Needs git, podman and node (pins.js).
 #
 #   ./setup.sh            all of it: fetch, image, mesa, build
-#   ./setup.sh fetch      pins.env moved to the newest stable release (pins.js), then the PC port and the decomp at those pins, into work/
+#   ./setup.sh fetch      the pins (pins.js: PORT_CHANNEL=switch keeps pins.env's own, stable moves them to the launcher's newest release), then the PC port and the decomp at those pins, into work/
 #   ./setup.sh image      the build container (localhost/colo-switch-build, or COLO_IMAGE) from games/Containerfile
 #   ./setup.sh mesa       Mesa 20.1 with the port's shader cache patch, into work/deps/mesa
-#   ./setup.sh build      the launcher's data (launcher/gen.js), then the port: games/work/colosseum/tree/build/colosseum.nro
+#   ./setup.sh build      the launcher's data (launcher/gen.js), then games/work/colosseum/tree/build/colosseum.nro
+#   ./setup.sh orre       the Orre Launcher -> launcher/orre/work/orre-launcher.nro (both games built first)
 #   COLO_GAME=xd ./setup.sh [step]   Pokémon XD instead: on work/pokemon-colosseum-xd -> games/work/xd/tree/build/xd-game/xd.nro
-#   ./setup.sh orre       the Orre Launcher (one Homebrew Menu entry for both games) -> launcher/orre/work/orre-launcher.nro;
-#                         both games built first
 #
 # work/pokemon-colosseum is the PC port, never changed; its switch/ folder is a link to games/ (XD's checkout too: one folder for both games), so what the
 # build or games/refresh-patches.py changes lands in this folder. Nothing here needs the game's files: the
@@ -18,10 +16,10 @@ set -e
 H=$(cd "$(dirname "$0")" && pwd)
 W=$H/work
 STEP=${1:-all}
-# the game pins follow the launcher's newest stable release (pins.js): written at fetch, checked at build
+# the game pins (pins.js): PORT_CHANNEL=switch = pins.env's own (the Switch's release schedule), stable = the launcher's newest release; checked at build
 case $STEP in
     all|fetch) node "$H/pins.js" ;;
-    build|orre) node "$H/pins.js" --check ;;
+    orre) node "$H/pins.js" --check ;;
 esac
 . "$H/pins.env"
 # Colosseum: the PC port at PORT_COMMIT; XD (COLO_GAME=xd): its own checkout at XD_PORT_COMMIT; games/ serves both
@@ -67,6 +65,9 @@ if [ "$STEP" = all ] || [ "$STEP" = mesa ]; then
     fi
 fi
 if [ "$STEP" = all ] || [ "$STEP" = build ]; then
+    # STOPS (set -e) when the pins aren't the newest stable release's, the checkout isn't at its pin or the battle version differs
+    echo "== the pins (pins.js --check)"
+    node "$H/pins.js" --check
     echo "== the launcher (from ../src, launcher/switch.json)"
     command -v node >/dev/null 2>&1 || { echo "setup.sh: node is needed: the launcher is built from its own files" >&2; exit 1; }
     # the launcher's sources at LAUNCHER_COMMIT (pins.env), else the repo's own as they are
@@ -87,6 +88,8 @@ if [ "$STEP" = all ] || [ "$STEP" = build ]; then
         if [ -n "$IM" ]; then $IM "$ICON_SRC" -resize 256x256 -background '#420d2b' -flatten -quality 92 "$ICON"
         else echo "setup.sh: no ImageMagick (magick or convert): the NRO keeps the default icon" >&2; fi
     fi
+    echo "== the launcher's language catalog"
+    LAUNCHER_REPO=$LREPO node "$H/launcher/lang-catalog.js" "$H/games/work/colosseum/launcher"
     echo "== the port"
     (cd "$PORT" && COLO_GAME=${COLO_GAME:-colosseum} ./switch/run-in-container.sh ./switch/build.sh)
     if [ "$COLO_GAME" = xd ]; then echo "built: $H/games/work/xd/tree/build/xd-game/xd.nro"
@@ -94,5 +97,7 @@ if [ "$STEP" = all ] || [ "$STEP" = build ]; then
 fi
 if [ "$STEP" = orre ] || { [ "$STEP" = all ] && [ -f "$H/games/work/colosseum/launcher/launcher_data.c" ] && [ -f "$H/games/work/xd/launcher/launcher_data.c" ]; }; then
     echo "== the Orre Launcher (both games' launcher data)"
-    (cd "$H/games" && ./run-in-container.sh "$H/launcher/orre/build.sh")
+    LREPO=$W/launcher-src; [ -f "$LREPO/src/language-packs.json" ] || LREPO=$(dirname "$H")
+    LAUNCHER_REPO=$LREPO node "$H/launcher/lang-catalog.js" "$H/games/work/colosseum/launcher"
+    (cd "$H/games" && ./run-in-container.sh "LAUNCHER_GL=${LAUNCHER_GL:-0} $H/launcher/orre/build.sh")   # (1: the OpenGL NRO)
 fi

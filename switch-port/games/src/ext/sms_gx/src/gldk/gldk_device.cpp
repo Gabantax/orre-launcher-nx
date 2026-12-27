@@ -4,12 +4,15 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <switch.h>
 
 #include <algorithm>
 
+#include "../../../../host/bottleneck.h"
 #include "gldk_impl.h"
 #include "gldk_gl.h"
 
@@ -31,10 +34,10 @@ int g_dkMsgs;
 std::string g_failure;
 Texture g_black;
 Mem g_qmem;
+Mem g_bnmem;  // COLO_BOTTLENECK: two 16-byte reports per segment (null: off)
 std::vector<uint32_t> g_qfree;
 std::map<std::string, int> g_smpIds;
-constexpr uint32_t kHeapMiB = 1024;  // why: the texture pack (SMS_TEXTURE_PACK_MB 640) + texture cache + render targets; 384 filled up after 5 minutes (HW log 2026-12-17: black textures)
-constexpr uint32_t kQueries = 4096;
+constexpr uint32_t kQueries = 8192;  // (99zn: SMS_GX_GPU_TIMES takes up to 2 x 2048 of them for one frame)
 constexpr uint32_t kSubmitDraws = 256;  // a segment is sent after this many draws or kMaxSplits full barriers (400 and 150 failed when uploads piled up gpfifo entries)
 
 void onDebug(void*, const char* ctx, DkResult r, const char* msg) {
@@ -55,22 +58,41 @@ void addCmdMem(void* user, DkCmdBuf cb, size_t need) {
     dkCmdBufAddMemory(cb, m.b, 0, m.size);
 }
 
-void waitFence(Segment& s) {
+void waitFence(Segment& s, int bnCounter) {
     if (!s.submitted) return;
     if (g_dead) {
         s.submitted = false;
         return;
     }
     const double t0 = nowSec();
+    const uint64_t bn0 = colo_bn_tick();
     if (dkFenceWait(&s.fence, -1) != DkResult_Success) gpuDied("a fence wait");
-    g_stats.waitSeconds += nowSec() - t0;
+    colo_bn_since(bnCounter, bn0);
+    const double waited = nowSec() - t0;
+    g_stats.waitSeconds += waited;
+    // why: the launcher's title had a 1 s frame that stood before its first draw (present times: 984 ms from a present
+    // to the next frame's first draw) with nothing to load: this names a long wait on the GPU when one is the cause
+    static int s_slowWaits;
+    if (waited > 0.05 && s_slowWaits < 32) {
+        s_slowWaits++;
+        logmsg("gldk: waited %.0f ms for the GPU (%s)", waited * 1000.0, bnCounter == BN_RING ? "a command list came round" : "a sync");
+    }
     D.completed = std::max(D.completed, s.serial);
     s.submitted = false;
 }
 
 void beginSegment(uint32_t i) {
     Segment& s = D.seg[i];
-    waitFence(s);
+    waitFence(s, BN_RING);
+    // the list's memory came round: the GPU is past both its timestamps, so reading them waits for nothing
+    if (s.bnArmed && !g_dead) {
+        dkMemBlockFlushCpuCache(g_bnmem.b, i * 32, 32);
+        uint64_t start, end;  // (a report is 16 bytes: a value, then the GPU timer)
+        memcpy(&start, g_bnmem.cpu + i * 32 + 8, 8);
+        memcpy(&end, g_bnmem.cpu + i * 32 + 24, 8);
+        colo_bn_gpu(s.bnTag, s.bnCpu, start, end);
+    }
+    s.bnArmed = false;
     dkCmdBufClear(s.cmd);
     for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
     s.uni.reset();
@@ -91,7 +113,14 @@ Mem newMem(uint64_t size, uint32_t flags) {
     DkMemBlockMaker mm;
     dkMemBlockMakerDefaults(&mm, D.dev, alignUp(uint32_t(size), DK_MEMBLOCK_ALIGNMENT));
     mm.flags = flags;
+    const double t0 = nowSec();
     m.b = dkMemBlockCreate(&mm);
+    // why: as at waitFence, a memory block taking long (the kernel maps it) would also stall a frame: logged by name
+    static int s_slowBlocks;
+    if (nowSec() - t0 > 0.05 && s_slowBlocks < 32) {
+        s_slowBlocks++;
+        logmsg("gldk: a memory block of %u KiB took %.0f ms", mm.size >> 10, (nowSec() - t0) * 1000.0);
+    }
     if (!m.b) {
         logmsg("gldk: no memory block of %u KiB", mm.size >> 10);
         return m;
@@ -151,12 +180,20 @@ DkGpuAddr stageTake(uint32_t n, uint32_t align, uint8_t*& cpu) { return D.seg[D.
 
 void deferDelete(std::function<void()> fn) { D.garbage.push_back({D.serialNext, std::move(fn)}); }
 
+// why: a frame of ~0.5 s behind the Orre Launcher's Pokédex (console 2026-12-23, "place: render 526") with no slow fence wait
+// logged: a large run of deferred frees (dkMemBlockDestroy) is named here when one is the cause. Log only.
 void collectGarbage() {
     if (D.garbage.empty()) return;
+    const double t0 = nowSec();
     std::vector<Garbage> keep, run;
     for (Garbage& g : D.garbage) (g.serial <= D.completed ? run : keep).push_back(std::move(g));
     D.garbage = std::move(keep);
     for (Garbage& g : run) g.fn();
+    static int s_slowRuns;
+    if (nowSec() - t0 > 0.02 && s_slowRuns < 32) {
+        s_slowRuns++;
+        logmsg("gldk: %u deferred frees took %.0f ms", unsigned(run.size()), (nowSec() - t0) * 1000.0);
+    }
 }
 
 uint64_t currentSerial() { return D.serialNext; }
@@ -176,7 +213,7 @@ void waitSerial(uint64_t serial) {
     Segment* best = nullptr;
     for (Segment& s : D.seg)
         if (s.submitted && s.serial >= serial && (!best || s.serial < best->serial)) best = &s;
-    if (best) waitFence(*best);
+    if (best) waitFence(*best, BN_SYNC);
     collectGarbage();
 }
 
@@ -208,15 +245,28 @@ void submit() {
         for (const Mem& m : s.cmdMem) dkCmdBufAddMemory(s.cmd, m.b, 0, m.size);
         s.uni.reset();
         s.stage.reset();
+        s.bnOpen = false;
         D.completed = D.serialNext;  // so that no wait and no garbage waits for it
         collectGarbage();
         startList();
         return;
     }
+    if (s.bnOpen) {
+        dkCmdBufReportCounter(s.cmd, DkCounter_Timestamp, g_bnmem.gpu + D.cur * 32 + 16);
+        s.bnArmed = true;
+        s.bnOpen = false;
+    }
     dkCmdBufSignalFence(s.cmd, &s.fence, true);
     const DkCmdList l = dkCmdBufFinishList(s.cmd);
+    const double q0 = nowSec();
     dkQueueSubmitCommands(D.queue, l);
     dkQueueFlush(D.queue);
+    // why: as at collectGarbage: a submit that blocks (the queue's ring full while the GPU is behind) named. Log only.
+    static int s_slowSubmits;
+    if (nowSec() - q0 > 0.02 && s_slowSubmits < 32) {
+        s_slowSubmits++;
+        logmsg("gldk: a submit took %.0f ms", (nowSec() - q0) * 1000.0);
+    }
     s.serial = D.serialNext++;
     s.submitted = true;
     g_stats.submits++;
@@ -235,7 +285,53 @@ void noteDraw() {
     if (++D.seg[D.cur].draws >= kSubmitDraws || D.seg[D.cur].splits >= kMaxSplits) submit();
 }
 
+// why (99zt, SMS_GX_DK_TILED=1 on, off by default until seen on the console): deko3d 0.5.0 sets the tiled cache up
+// (128x128 tiles, gpu_3d_base.cpp) but never turns it on. With it the GPU bins a pass's primitives by screen tile and
+// keeps a tile's colour and depth in the L2 while it draws all of them: the 5-8x overdraw of a battle frame (log
+// 2026-12-20) then costs ROP/depth bandwidth about once per tile instead of once per layer (fragment shading stays the
+// same). Every barrier flushes it first (barrier() in gldk_impl.h), deko3d itself at fences. SMS_GX_DK_TILE_SIZE=WxH
+// (powers of two, 16-16384; default 128x128) for a sweep. SwitchWakerHD has the same switch (WWHD_DK_TILED_CACHE), also
+// unmeasured.
+bool tiledCache() {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("SMS_GX_DK_TILED");
+        on = e && *e && atoi(e) != 0;
+        logmsg("gldk: tiled cache %s (SMS_GX_DK_TILED)", on ? "on" : "off");
+    }
+    return on != 0;
+}
+static void tiledCacheSetup() {
+    static int w = 0, h = 0;
+    if (!w) {
+        w = h = 128;
+        if (const char* e = getenv("SMS_GX_DK_TILE_SIZE")) {
+            int a = 0, b = 0;
+            const int n = sscanf(e, "%dx%d", &a, &b);
+            if (n == 1) b = a;
+            auto pow2 = [](int v) { return v >= 16 && v <= 16384 && !(v & (v - 1)); };
+            if (n >= 1 && pow2(a) && pow2(b)) { w = a; h = b; }
+            else logmsg("gldk: SMS_GX_DK_TILE_SIZE=%s left out (WxH, powers of two from 16 to 16384)", e);
+        }
+        if (tiledCache()) logmsg("gldk: tiled cache tiles %dx%d", w, h);
+    }
+    if (tiledCache()) {
+        if (w != 128 || h != 128) dkCmdBufSetTileSize(cmd(), uint32_t(w), uint32_t(h));
+        dkCmdBufTiledCacheOp(cmd(), DkTiledCacheOp_Enable);
+    }
+}
+
 void startList() {
+    Segment& bs = D.seg[D.cur];
+    // (made at the first list after the counter came on: the setting is read at the game's first frame, after the device)
+    if (colo_bn_on && !g_bnmem.b) g_bnmem = newMem(kSegments * 32, kCpuRead);
+    bs.bnOpen = colo_bn_on && g_bnmem.b && !g_dead;
+    if (bs.bnOpen) {
+        bs.bnTag = g_stats.frames;
+        bs.bnCpu = colo_bn_tick();
+        dkCmdBufReportCounter(bs.cmd, DkCounter_Timestamp, g_bnmem.gpu + D.cur * 32);
+    }
+    tiledCacheSetup();  // (99zt)
     dkCmdBufBindImageDescriptorSet(cmd(), D.desc.gpu, kImgDescs);
     dkCmdBufBindSamplerDescriptorSet(cmd(), D.desc.gpu + kImgDescs * sizeof(DkImageDescriptor), kSmpDescs);
     D.descDirty = true;
@@ -324,9 +420,11 @@ bool makeImage(Texture& t, DkImageFormat fmt, uint32_t w, uint32_t h, uint32_t l
     const uint32_t align = dkImageLayoutGetAlignment(&layout);
     uint32_t off;
     if (!heapAlloc(size, align, off)) {
+        static int s_fullWaits;  // why: this wait drains the GPU in the middle of a frame (see waitFence's slow-wait line)
+        if (s_fullWaits++ < 32) logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image: waiting for the GPU to free some", D.heapUsed >> 20, D.heapMiB, w, h);
         waitIdle();  // frees what the GPU was still using
         if (!heapAlloc(size, align, off)) {
-            logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, kHeapMiB, w, h);
+            logmsg("gldk: the image memory is full (%u MiB of %u in use) for a %ux%u image", D.heapUsed >> 20, D.heapMiB, w, h);
             return false;
         }
     }
@@ -369,6 +467,7 @@ uint32_t imageDescriptor(Texture& t) {
     DkImageView v = t.view;
     v.mipLevelOffset = uint8_t(base);
     v.mipLevelCount = uint8_t(count);
+    for (int c = 0; c < 4; c++) v.swizzle[c] = t.swz[c];  // (patch 127) only for sampling: render targets bind t.view
 
     dkImageDescriptorInitialize(&D.imgDesc[i], &v, false, false);
     D.descDirty = true;
@@ -528,7 +627,9 @@ bool acquireDefaultFramebuffer() {
     }
     // what is recorded goes first: the acquire sits between it and what follows in the queue
     submit();
+    const uint64_t bn0 = colo_bn_tick();
     D.swapSlot = dkQueueAcquireImage(D.queue, D.swapchain);
+    colo_bn_since(BN_PRESENT, bn0);
     g_fb0.img = D.swapImg[D.swapSlot];
     dkImageViewDefaults(&g_fb0.view, &g_fb0.img);
     g_fb0.w = D.winW;
@@ -552,7 +653,10 @@ void presentFrame() {
         return;
     }
     submit();
+    const uint64_t bn0 = colo_bn_tick();
     dkQueuePresentImage(D.queue, D.swapchain, D.swapSlot);
+    colo_bn_since(BN_PRESENT, bn0);
+    colo_bn_presented(g_stats.frames);
     D.swapFrameBegun = false;
     D.swapSlot = -1;
     g_rtDirty = true;
@@ -570,6 +674,74 @@ bool fail(const char* why) {
 
 }  // namespace
 
+// ------------------------------------------------------------------ SMS_GX_DK_CITRON (emulator only)
+
+// why: test aid for the emulator Citron (citron-neo 7040a2cf65), default off; the console never needs it.
+// deko3d uploads all its MME macros as one block (instruction pointer 0, MmeMacro_SetupCmds in
+// dkQueueCreate) and binds each macro's start inside it. Citron keeps uploaded code by the pointer
+// written before the upload (maxwell_3d.cpp:424-426), so the first call of every macro but the first
+// takes the "mid method" path of MacroEngine::Execute (src/video_core/macro.cpp:1655-1658): it keeps a
+// reference into uploaded_macro_code, an ankerl::unordered_dense::map (values in one std::vector),
+// then inserts the new key. The insert grows that vector, the reference dangles and code.resize() gets
+// a garbage size: std::length_error / std::bad_alloc on Citron's GPU thread ("Stopping GPU execution
+// after resource failure"), at the first macro setup3DEngine calls. Mesa uploads each macro at its own
+// pointer, so the GL path never goes there.
+// Workaround: the channel deko3d's queue makes gets one GPFIFO entry of ours in front of deko3d's
+// first one. It inserts keys 1..kCitronMacroKeys into that map (pointer k, one instruction word) and
+// erases them again (pointer k once more): erasing keeps the vector's capacity, so the inserts of the
+// later macro starts (at most 128, the start address table) never reallocate. deko3d then binds the
+// 3D class and uploads its macros over all of it, as without this entry.
+namespace {
+
+constexpr uint32_t kCitronMacroKeys = 256;
+thread_local bool t_primeChannel = false;  // set on our thread only while dkQueueCreate runs
+Mem g_citronMem;
+uint32_t g_citronWords = 0;
+bool g_citronPrimed = false;
+
+// the entry's words: Maxwell 3D on subchannel 0, then load_mme writes (method 0x45 instruction
+// pointer, 0x46 instruction), each as a one-word increasing-method header
+bool citronMakeEntry() {
+    if (g_citronMem.b) return true;
+    g_citronMem = newMem(4096 * 2, kCpuGpu);
+    if (!g_citronMem.b) return false;
+    uint32_t* w = reinterpret_cast<uint32_t*>(g_citronMem.cpu);
+    uint32_t n = 0;
+    auto put = [&](uint32_t method, uint32_t value) {
+        w[n++] = 0x20000000u | (1u << 16) | (0u << 13) | method;  // increasing, 1 word, subchannel 0
+        w[n++] = value;
+    };
+    put(0x0, 0xB197);  // bind object: MAXWELL_B (3D)
+    for (uint32_t k = 1; k <= kCitronMacroKeys; k++) {
+        put(0x45, k);  // instruction pointer k (Citron: ClearCode(k), nothing there)
+        put(0x46, 0);  // one word at k (Citron: AddCode(k): the map grows)
+    }
+    for (uint32_t k = 1; k <= kCitronMacroKeys; k++) put(0x45, k);  // ClearCode(k): erased, capacity kept
+    put(0x45, 0);
+    g_citronWords = n;
+    return n * 4 <= g_citronMem.size;
+}
+
+}  // namespace
+
+}  // namespace gldk
+
+extern "C" Result __real_nvGpuChannelCreate(NvGpuChannel* c, struct NvAddressSpace* as, NvChannelPriority prio);
+// (every __wrap_<name> in libsms_gx.a is linked with --wrap=<name>: tools/link_switch.py; deko3d's
+// Queue::initialize calls it, Mesa's channel is made before and never while t_primeChannel is set)
+extern "C" Result __wrap_nvGpuChannelCreate(NvGpuChannel* c, struct NvAddressSpace* as, NvChannelPriority prio) {
+    const Result rc = __real_nvGpuChannelCreate(c, as, prio);
+    if (R_SUCCEEDED(rc) && gldk::t_primeChannel) {
+        gldk::t_primeChannel = false;
+        const Result r2 = nvGpuChannelAppendEntry(c, gldk::g_citronMem.gpu, gldk::g_citronWords, 0, 0);
+        gldk::g_citronPrimed = R_SUCCEEDED(r2);
+        if (!gldk::g_citronPrimed) gldk::logmsg("gldk: SMS_GX_DK_CITRON: no GPFIFO entry (rc 0x%x)", unsigned(r2));
+    }
+    return rc;
+}
+
+namespace gldk {
+
 bool deviceInit(const InitInfo& info) {
     D = Device{};
     g_dkMsgs = 0;
@@ -581,6 +753,7 @@ bool deviceInit(const InitInfo& info) {
     D.vsync = info.vsync;
     D.winW = std::max<uint32_t>(info.width, 16);
     D.winH = std::max<uint32_t>(info.height, 16);
+    D.heapMiB = info.heapMiB ? info.heapMiB : 1024;
     DkDeviceMaker dm;
     dkDeviceMakerDefaults(&dm);
     dm.cbDebug = onDebug;
@@ -590,7 +763,18 @@ bool deviceInit(const InitInfo& info) {
     DkQueueMaker qm;
     dkQueueMakerDefaults(&qm, D.dev);
     qm.flags = DkQueueFlags_Graphics;
+    const char* citronEnv = getenv("SMS_GX_DK_CITRON");
+    const bool citron = citronEnv && *citronEnv && strcmp(citronEnv, "0");
+    if (citron) {  // (emulator only, see SMS_GX_DK_CITRON above)
+        g_citronPrimed = false;
+        if (citronMakeEntry()) t_primeChannel = true;
+        else logmsg("gldk: SMS_GX_DK_CITRON: no memory for the entry");
+    }
     D.queue = dkQueueCreate(&qm);
+    if (citron)
+        logmsg("gldk: SMS_GX_DK_CITRON: macro map primed (%u keys, %u words): %s", kCitronMacroKeys, g_citronWords,
+               g_citronPrimed ? "yes" : "no");
+    t_primeChannel = false;
     if (!D.queue) return fail("no queue");
     for (Segment& s : D.seg) {
         DkCmdBufMaker cm;
@@ -602,7 +786,7 @@ bool deviceInit(const InitInfo& info) {
         s.stage.slab = newMem(kStageSlab, kCpuGpu);
         if (!s.cmd || !s.uni.slab.b || !s.stage.slab.b) return fail("no command buffer memory");
     }
-    D.heap = newMem(uint64_t(kHeapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    D.heap = newMem(uint64_t(D.heapMiB) << 20, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (!D.heap.b) return fail("no image memory");
     D.heapFree[0] = D.heap.size;
     D.desc = newMem(kImgDescs * sizeof(DkImageDescriptor) + kSmpDescs * sizeof(DkSamplerDescriptor), kCpuGpu);
@@ -610,6 +794,7 @@ bool deviceInit(const InitInfo& info) {
     if (!D.desc.b || !g_qmem.b) return fail("no descriptor memory");
     D.imgDesc = reinterpret_cast<DkImageDescriptor*>(D.desc.cpu);
     D.smpDesc = reinterpret_cast<DkSamplerDescriptor*>(D.desc.cpu + kImgDescs * sizeof(DkImageDescriptor));
+    g_qfree.clear();  // (a second init in one process: the launcher makes its screen again on a dock change)
     for (uint32_t i = kQueries; i-- > 0;) g_qfree.push_back(i);
     snprintf(D.name, sizeof D.name, "NVIDIA Tegra X1 (deko3d)");
     D.cur = 0;
@@ -659,7 +844,9 @@ void deviceShutdown() {
     freeMem(D.heap);
     freeMem(D.desc);
     freeMem(g_qmem);
+    freeMem(g_bnmem);
     if (D.queue) dkQueueDestroy(D.queue);
+    freeMem(g_citronMem);  // (after the queue: its first entry read it)
     dkDeviceDestroy(D.dev);
     D = Device{};
 }

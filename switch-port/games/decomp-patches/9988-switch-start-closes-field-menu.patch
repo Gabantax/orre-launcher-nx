@@ -1,0 +1,19 @@
+# Port feature (Switch): START closes the field menu, as B does (user, 2026-12-26): it opens it. Only that menu (0x41, and 0x109), not the ones opened from it.
+diff --git a/src/game/menu_r50_80102014_prefix.c b/src/game/menu_r50_80102014_prefix.c
+index 5b59e69..88ebc1b 100644
+--- a/src/game/menu_r50_80102014_prefix.c
++++ b/src/game/menu_r50_80102014_prefix.c
+@@ -601,6 +601,13 @@ void menuDaemon(void) {
+                         node->close = 0;
+                     }
+ 
++                    /* (port, Switch: START closes the field menu as B does) */
++                    if ((node->id == 0x41 || node->id == 0x109) && node->close == 0 &&
++                        (windowGetKeyInfo()->pressedKeys & 0x800) != 0) {
++                        node->close = 1;
++                        node->back = 1;
++                    }
++
+                     if (node->close != 0) {
+                         system->cursorChanged = 0;
+                         system->activeId = node->id;

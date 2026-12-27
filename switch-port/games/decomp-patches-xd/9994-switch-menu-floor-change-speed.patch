@@ -1,0 +1,66 @@
+# Port feature (Switch): going to a menu floor and back is as fast as the menu itself (host/menuanim.c). At a PC the screen fades out in the room for half a second, the menu loads, and it fades in; leaving it the same again (user, 2026-12-26). menuDaemon says so from when a menu floor is asked for, and, with the room loading, the host keeps the speed until its fade is over. Fades between two places keep the game's speed.
+diff --git a/src/game/pxdvs/app/floor/floorManager.cpp b/src/game/pxdvs/app/floor/floorManager.cpp
+index 3b5409c..2599858 100644
+--- a/src/game/pxdvs/app/floor/floorManager.cpp
++++ b/src/game/pxdvs/app/floor/floorManager.cpp
+@@ -580,6 +580,18 @@ s32 floorGetCurrentFloorGroupID(void) {
+     return _floorManager->getCurrentFloorGroupID();
+ }
+ 
++/* (port, Switch, for host/menuanim.c: menu.cpp colo_menu_shown) the floor asked for on top of this one, while this one
++ * still fades out and is put aside, or -1; and whether the floor is being changed or loaded */
++s32 colo_floor_pushing(void) {
++    return _floorManager != 0 && _floorManager->getTaskMode() == FLOOR_TASK_4 ? (s32)_floorManager->getNextFloorID() : -1;
++}
++s32 colo_floor_busy(void) {
++    if (_floorManager == 0 || _floorManager->getTaskMode() == FLOOR_TASK_0) {
++        return 0;
++    }
++    return _floorManager->getTaskMode() != FLOOR_TASK_2 || (s32)_floorManager->getFloorState() < (s32)FLOOR_STATE_4;
++}
++
+ s32 floorGetNextChangeID(void) {
+     return _floorManager->getNextFloorID();
+ }
+diff --git a/src/game/pxdvs/app/menu/menu.cpp b/src/game/pxdvs/app/menu/menu.cpp
+index 4e476d0..5fd1c75 100644
+--- a/src/game/pxdvs/app/menu/menu.cpp
++++ b/src/game/pxdvs/app/menu/menu.cpp
+@@ -254,7 +254,10 @@ void menuButtonNormal(MenuWindow* window);
+ extern "C" int colo_online_closes_menu(void);
+ /* (port, Switch: a menu is on the screen: a menu floor (kind 5 or 6: bag, party, PC, summary) or the frozen picture
+  * behind a menu; its windows then open and close faster, host/menuanim.c) */
+-extern "C" void colo_menu_anim_frame(s32 menu);
++extern "C" void colo_menu_anim_frame(s32 menu, s32 busy);
++extern "C" s32 colo_floor_pushing(void);   /* floorManager.cpp */
++extern "C" s32 colo_floor_busy(void);
++extern "C" void* floorDataBiosGetPtr(u32 key);
+ extern "C" s32 colo_menu_anim_steps(s32 phase);
+ extern "C" u8 menuOffScreenIsDoing(void);
+ extern "C" void* floorDataBiosGetCurrentPtr(void);
+@@ -272,7 +275,15 @@ static s32 colo_menu_shown(void) {
+         return 0;
+     }
+     u8 kind = (u8)floorDataBiosGetFloorKind(floor);
+-    return kind == 5 || kind == 6;
++    if (kind == 5 || kind == 6) {
++        return 2;
++    }
++    s32 next = colo_floor_pushing();   /* a menu floor asked for: the room fades out first */
++    if (next != -1 && (floor = floorDataBiosGetPtr(next)) != 0) {
++        kind = (u8)floorDataBiosGetFloorKind(floor);
++        return kind == 5 || kind == 6 ? 2 : 0;
++    }
++    return 0;
+ }
+ #endif
+ void menuCursorNormal(MenuWindow* window, u8 useSub);
+@@ -533,7 +544,7 @@ void menuDaemon(void) {
+     GSgfxLayerSetActive(7);
+     active = windowSearchID(windowGetActiveID());
+     _menuUpdateKeyInfo(&winSysWork, &winSysWork2);
+-    colo_menu_anim_frame(colo_menu_shown());   /* (port, Switch: host/menuanim.c) */
++    colo_menu_anim_frame(colo_menu_shown(), colo_floor_busy());   /* (port, Switch: host/menuanim.c) */
+     menuOffScreenDraw();
+     _currentTime = _gettLastTime();
+     total = _currentAddTime + _currentTime;

@@ -1,0 +1,208 @@
+# why: the warp menu (- while the performance panel is open) in the Orre Launcher's look: the launcher's list over the veiled game, eight rows, the Switch's buttons in the foot line (games/src/host/orrepanel.c); the menus' sounds (cursor, open, back), as the Settings screen's; taps on the touch screen kept from the game
+diff --git a/ext/sms_gx/src/gx_warp_menu.cpp b/ext/sms_gx/src/gx_warp_menu.cpp
+--- a/ext/sms_gx/src/gx_warp_menu.cpp
++++ b/ext/sms_gx/src/gx_warp_menu.cpp
+@@ -2,6 +2,9 @@
+ #include "gx_internal.h"
+ 
+ #include "port_include/port_warp.h"
++#ifdef __SWITCH__
++#include "../../../host/orrepanel.h"   // (the menu in the Orre Launcher's look)
++#endif
+ 
+ #include <SDL.h>
+ 
+@@ -16,7 +19,11 @@ namespace {
+ // Layout units, except kCapH: stb_easy_font's capitals are 7 font pixels high.
+ const int kCapH = 7;
+ const int kPad = 6, kTitleH = 17, kRowH = 14, kFooterH = 18, kNoteH = 14;
++#ifdef __SWITCH__
++const int kRows = ORRE_LIST_ROWS;  // rows shown at once (the Orre Launcher's list, warpMenuRender); the list scrolls
++#else
+ const int kRows = 14;  // rows shown at once; the list scrolls
++#endif
+ const int kColumnGap = 16, kMinWidth = 200, kMaxWidth = 340;
+ const float kSizeScale = 1.20f;  // as the cheat menu's
+ 
+@@ -91,10 +98,16 @@ void move(int delta, bool wrap) {
+     if (s_worlds.empty()) return;
+     const int n = rowCount();
+     int& sel = selected();
++#ifdef __SWITCH__
++    const int was = sel;
++#endif
+     if (wrap) sel = ((sel + delta) % n + n) % n;
+     else sel = std::clamp(sel + delta, 0, n - 1);
+     s_notReady = false;
+     keepInView();
++#ifdef __SWITCH__
++    if (sel != was) orre_sound(ORRE_SE_MOVE);   // (the menus' sounds: the pump's thread, the game's)
++#endif
+ }
+ 
+ void open() {
+@@ -119,6 +132,9 @@ void enterLevel(int level) {
+ 
+ void activate() {
+     if (s_worlds.empty()) return;
++#ifdef __SWITCH__
++    orre_sound(s_level == 0 || port_warp_ready() ? ORRE_SE_OK : ORRE_SE_BACK);
++#endif
+     if (s_level == 0) {
+         enterLevel(1);
+         return;
+@@ -133,6 +149,9 @@ void activate() {
+ }
+ 
+ void back() {
++#ifdef __SWITCH__
++    orre_sound(ORRE_SE_BACK);
++#endif
+     if (s_level == 1) {
+         enterLevel(0);
+         return;
+@@ -140,6 +159,7 @@ void back() {
+     close();
+ }
+ 
++#ifndef __SWITCH__   // (the Switch draws orreWarp)
+ // str cut to fit maxPx font pixels, with "..." where it was cut.
+ std::string fit(const char* str, int maxPx) {
+     std::string s = str;
+@@ -147,6 +167,7 @@ std::string fit(const char* str, int maxPx) {
+     while (!s.empty() && gx::overlayTextWidth((s + "...").c_str()) > maxPx) s.pop_back();
+     return s + "...";
+ }
++#endif
+ 
+ struct Rect {
+     int x0, y0, x1, y1;
+@@ -202,6 +223,7 @@ Layout layoutFor(int winW, int winH) {
+     return l;
+ }
+ 
++#ifndef __SWITCH__
+ void rasterize(const Layout& l) {
+     const int w = l.width, h = l.height, g = l.glyph;
+     s_pixels.resize(size_t(w) * h * 4);
+@@ -263,6 +285,7 @@ void rasterize(const Layout& l) {
+     fill(Rect{0, 0, t, h}, kLine);
+     fill(Rect{w - t, 0, w, h}, kLine);
+ }
++#endif
+ 
+ Shown shownState(int winW, int winH) {
+     return Shown{winW, winH, s_level, s_world, s_episode, s_scroll, int(s_entries.size()), s_notReady,
+@@ -351,7 +374,11 @@ bool onButton(const SDL_ControllerButtonEvent& ev) {
+     case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: activate(); break;
+     case SDL_CONTROLLER_BUTTON_B:
+     case SDL_CONTROLLER_BUTTON_DPAD_LEFT: back(); break;
++#ifdef __SWITCH__
++    case SDL_CONTROLLER_BUTTON_START: orre_sound(ORRE_SE_BACK); close(); break;
++#else
+     case SDL_CONTROLLER_BUTTON_START: close(); break;
++#endif
+     default: break;
+     }
+     return true;
+@@ -369,6 +396,9 @@ void onAxis(const SDL_ControllerAxisEvent& ev) {
+ 
+ bool onMouse(const SDL_Event& ev) {
+     if (!s_visible) return false;
++#ifdef __SWITCH__
++    return true;   // (the touch screen's taps, as mouse events: kept from the game, no place of the old panel's to hit)
++#endif
+     const bool motion = ev.type == SDL_MOUSEMOTION;
+     const bool wheel = ev.type == SDL_MOUSEWHEEL;
+     const Uint32 windowID = motion ? ev.motion.windowID : wheel ? ev.wheel.windowID : ev.button.windowID;
+@@ -411,6 +441,9 @@ namespace gx {
+ bool warpMenuVisible() { return s_visible; }
+ 
+ void warpMenuToggle() {
++#ifdef __SWITCH__
++    orre_sound(s_visible ? ORRE_SE_BACK : ORRE_SE_OK);
++#endif
+     if (s_visible) close();
+     else open();
+ }
+@@ -449,11 +482,72 @@ void warpMenuTick() {
+     }
+ }
+ 
++#ifdef __SWITCH__
++// The menu in the Orre Launcher's look (games/src/host/orrepanel.c), as its Settings page: the whole window veiled, the
++// world's name at the top left, the launcher's rows (a place's scene at the right end), the gold line under the chosen
++// one, the buttons in the foot line. Drawn when something on it changes.
++static void orreWarp(int winW, int winH) {
++    static OrreCanvas c = {nullptr, 0, 0};
++    if (!orre_canvas(&c, winW, winH)) return;
++    for (size_t i = 0; i < size_t(winW) * winH * 4; i += 4) c.px[i + 3] = ORRE_VEIL & 0xFF;   // (black at the veil's alpha)
++    const OrreScreen s = orre_screen(&c);
++    orre_shades(&s);
++    const bool ready = !s_worlds.empty();
++    orre_header(&s, s_level == 1 ? "Warp" : "", s_level == 1 && ready ? s_worlds[s_world].name.c_str() : "Warp");
++    const int n = rowCount();
++    for (int i = 0; i < kRows && s_scroll + i < n; i++) {
++        const int index = s_scroll + i;
++        const float y = ORRE_LIST_Y + i * ORRE_LIST_ROW;
++        if (!ready) {
++            orre_text(&s, ORRE_LIST_X, y + ORRE_LIST_ROW / 2, ORRE_F_LABEL, ORRE_GREY, 255, ORRE_LEFT, "Loading...");
++            break;
++        }
++        const bool on = index == selected();
++        if (s_level == 0) {
++            const float mid = orre_row(&s, ORRE_LIST_X, ORRE_LIST_W, y, ORRE_LIST_ROW, s_worlds[index].name.c_str(), nullptr, on, 0, 0);
++            orre_chevron(&s, ORRE_LIST_X + ORRE_LIST_W - 6, mid, 1, on ? ORRE_WHITE : ORRE_DIM, 255);
++        } else {
++            const PortWarpEntry& e = s_entries[s_worlds[s_world].first + index];
++            orre_row(&s, ORRE_LIST_X, ORRE_LIST_W, y, ORRE_LIST_ROW, e.name, e.scene, on, 0, 0);
++        }
++    }
++    orre_scroll(&s, ORRE_LIST_X + ORRE_LIST_W + 24, ORRE_LIST_Y + 8, kRows * ORRE_LIST_ROW - 16, s_scroll, kRows, n);
++    if (ready && n > kRows) {
++        char at[32];
++        snprintf(at, sizeof at, "%d / %d", selected() + 1, n);
++        orre_text_raw(&s, ORRE_LIST_X + ORRE_LIST_W, ORRE_CAPTION_MID, ORRE_F_BODY, ORRE_DIM, 255, ORRE_RIGHT, at);
++    }
++    if (s_notReady || !port_warp_ready())
++        orre_text(&s, ORRE_LIST_X, ORRE_WHERE_Y, ORRE_F_BODY, s_notReady ? ORRE_GOLD_LIGHT : ORRE_HELP, 255, ORRE_LEFT,
++                  "Warps work while you can walk around");
++    // (this menu reads the controller itself: the Switch's own buttons, 105-sms-gx-switch-warp-menu-buttons)
++    // (A, B, L, R, + are SDL's by place here, the Switch's own: 105-sms-gx-switch-warp-menu-buttons; "Select", not
++    // "Open": the language file's Open is the co-op room's state)
++    orre_hints_switch(&s, s_level == 0 ? (n > kRows ? "A  Select   B  Close   L / R  Pages" : "A  Select   B  Close")
++                                       : (n > kRows ? "A  Warp   B  Back   L / R  Pages" : "A  Warp   B  Back"));
++    s_pixels.assign(c.px, c.px + size_t(c.w) * c.h * 4);
++}
++#endif
++
+ void warpMenuRender(int winW, int winH) {
+     if (!s_visible || winW <= 0 || winH <= 0) {
+         s_shownValid = false;
+         return;
+     }
++#ifdef __SWITCH__
++    {
++        const Shown state = shownState(winW, winH);
++        const bool changed = !s_shownValid || state != s_shown;
++        if (changed) {
++            orreWarp(winW, winH);
++            s_shown = state;
++            s_shownValid = true;
++        }
++        if (s_pixels.size() == size_t(winW) * winH * 4)
++            drawOverlayPanel(OVERLAY_WARP_MENU, changed ? s_pixels.data() : nullptr, winW, winH, 0, 0, 1, winW, winH);
++        return;
++    }
++#else
+     const Layout l = layoutFor(winW, winH);
+     const Shown state = shownState(winW, winH);
+     const bool changed = !s_shownValid || state != s_shown;
+@@ -463,6 +557,7 @@ void warpMenuRender(int winW, int winH) {
+         s_shownValid = true;
+     }
+     drawOverlayPanel(OVERLAY_WARP_MENU, changed ? s_pixels.data() : nullptr, l.width, l.height, l.x, l.y, 1, winW, winH);
++#endif
+ }
+ 
+ }  // namespace gx

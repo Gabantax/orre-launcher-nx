@@ -1,0 +1,22 @@
+# why: the in-game Quit screen in the Orre Launcher's look (games/src/host/orrequit.h draws it in place of draw): the launcher's rows and its question
+diff --git a/host/quitmenu.c b/host/quitmenu.c
+--- a/host/quitmenu.c
++++ b/host/quitmenu.c
+@@ -136,6 +136,7 @@
+     return w;
+ }
+ 
++#ifndef __SWITCH__
+ static void draw(int pic_w, int pic_h)
+ {
+     static Canvas c;
+@@ -234,6 +235,9 @@
+     GXPC_GamePanelTop(-1);
+     GXPC_GamePanel(c.px, c.w, c.h, DIM_COLOUR);
+ }
++#else
++#include "orrequit.h"   /* the Orre Launcher's look (games/src/host) */
++#endif
+ 
+ static void close_popup(int res)
+ {

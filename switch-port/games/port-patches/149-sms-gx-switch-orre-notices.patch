@@ -1,0 +1,92 @@
+# why: the notices over the game (HD textures on/off, the status line, co-op's, the banner) in the Orre Launcher's look (its toast: Inter on a dark band, the gold line under it; games/src/host/orrepanel.c)
+diff --git a/ext/sms_gx/src/gx_ext_overlay.cpp b/ext/sms_gx/src/gx_ext_overlay.cpp
+--- a/ext/sms_gx/src/gx_ext_overlay.cpp
++++ b/ext/sms_gx/src/gx_ext_overlay.cpp
+@@ -8,6 +8,9 @@
+ #include "gx_internal.h"
+ 
+ #include "sms_gx/gx_pc.h"
++#ifdef __SWITCH__
++#include "../../../host/orrepanel.h"   // (the notices in the Orre Launcher's look)
++#endif
+ 
+ #include <math.h>
+ #include <stdio.h>
+@@ -117,6 +120,60 @@ void drawBar(std::vector<uint8_t>& px, int w, int h, int x, int y, int width, in
+         }
+ }
+ 
++#ifdef __SWITCH__
++// A notice in the Orre Launcher's look (games/src/host/orrepanel.c, its ui_toast_draw): Inter on a dark band with a gold
++// line under it, the banner larger and its line in its colour; "#rrggbb " colours a text or a line as before, a replay's
++// bar is the launcher's progress line.
++void orrePanel(Panel& p, const std::string& text, bool banner, int winW, int winH) {
++    const float u = winH / 720.0f, size = banner ? ORRE_F_H1 : ORRE_F_LABEL, lh = size * 1.38f, pad = banner ? 26.0f : 18.0f;
++    static OrreCanvas measure = {nullptr, 0, 0};
++    const OrreScreen m = orre_screen_u(&measure, u);
++    uint8_t colour[4] = {kText[0], kText[1], kText[2], kText[3]};
++    std::string body = text;
++    lineColour(body, colour);
++    struct Row { std::string text; unsigned rgb; bool bar; };
++    std::vector<Row> rows;
++    for (size_t start = 0;;) {
++        const size_t nl = body.find('\n', start);
++        std::string line = body.substr(start, nl == std::string::npos ? std::string::npos : nl - start);
++        uint8_t own[4] = {colour[0], colour[1], colour[2], colour[3]};
++        lineColour(line, own);
++        const unsigned rgb = unsigned(own[0]) << 16 | unsigned(own[1]) << 8 | own[2];
++        if (isBar(line)) rows.push_back({line, rgb, true});
++        else {
++            char wrapped[6][256];
++            const int n = orre_wrap(&m, size, winW * (banner ? 0.9f : 0.7f) / u, line.c_str(), wrapped, 6);
++            for (int i = 0; i < n; i++) rows.push_back({wrapped[i], rgb, false});
++        }
++        if (nl == std::string::npos) break;
++        start = nl + 1;
++    }
++    float width = 0;
++    for (const Row& r : rows) width = std::max(width, r.bar ? 240.0f : orre_text_width_raw(&m, size, r.text.c_str()));
++    const float w = width + 2 * pad, h = lh * float(rows.size()) + 2 * pad * 0.6f;
++    OrreCanvas c = {nullptr, 0, 0};
++    if (!orre_canvas(&c, int(w * u + 1), int(h * u + 1))) { p.w = p.h = 0; return; }
++    const OrreScreen s = orre_screen_u(&c, u);
++    orre_fill(&s, 0, 0, w, h, ORRE_BLACK, 225);
++    const unsigned line = banner ? (unsigned(colour[0]) << 16 | unsigned(colour[1]) << 8 | colour[2]) : ORRE_GOLD;
++    orre_fill(&s, banner ? 0 : pad, h - (banner ? 2 : 1), banner ? w : w - 2 * pad, banner ? 2 : 1, line, 255);
++    for (size_t i = 0; i < rows.size(); i++) {
++        const float mid = pad * 0.6f + lh * (float(i) + 0.5f);
++        if (rows[i].bar) {
++            int at = 0, of = 0;
++            if (sscanf(rows[i].text.c_str() + 5, "%d %d", &at, &of) != 2 || of <= 0) of = 1, at = 0;
++            orre_progress(&s, pad, mid, width, double(std::max(0, std::min(at, of))) / of);
++            continue;
++        }
++        orre_text_raw(&s, banner ? w / 2 : pad, mid, size, rows[i].rgb, 255, banner ? ORRE_CENTER : ORRE_LEFT, rows[i].text.c_str());
++    }
++    p.pixels.assign(c.px, c.px + size_t(c.w) * c.h * 4);
++    p.w = c.w;
++    p.h = c.h;
++    free(c.px);
++}
++#endif
++
+ void renderPanel(int index, gx::OverlaySlot slot, int winW, int winH) {
+     Panel& p = s_panels[index];
+     std::string text;
+@@ -131,7 +188,16 @@ void renderPanel(int index, gx::OverlaySlot slot, int winW, int winH) {
+     const bool banner = index == GXPC_EXT_OVERLAY_BANNER;
+     const int glyph = banner ? std::max(4, winH / 110) : std::max(2, (winH + 360) / 720);
+     const bool changed = text != p.shown || glyph != p.glyph;
++#ifdef __SWITCH__
++    if (changed) {
++        p.shown = text;
++        p.glyph = glyph;
++        orrePanel(p, text, banner, winW, winH);
++    }
++    if (changed && false) {
++#else
+     if (changed) {
++#endif
+         p.shown = text;
+         p.glyph = glyph;
+         // "#rrggbb ": the text's colour, and a line's own

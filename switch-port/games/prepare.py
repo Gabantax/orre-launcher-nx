@@ -3,20 +3,21 @@
 the Switch port's changes on it. The port's own files are never changed, so `git pull` brings its updates in
 without conflicts; the Switch port's changes are all in this folder:
 
-  switch/port-patches/NN-name.patch   changes to the port's files, applied in name order (patch -p1)
+  switch/port-patches/NN-name.patch   changes to the port's files, applied in number order (patch_key; patch -p1)
   switch/src/<path>                   files only the Switch port has, at the path they take in the tree
   switch/decomp-patches/NN-name.patch the Switch port's changes to the game's code, put after the port's own
                                       patches/series (tools/decomp_patch.py applies them to build/mirror)
   switch/*                            the scripts and data (build-impl.sh, build-host.sh, seeds, bindings ...)
 
-A patch that no longer applies after a pull is named, and nothing is built: only that patch needs redoing.
+Patches that no longer apply after a pull (or apply only with fuzz) are all named at once, and nothing is built: only those need redoing.
 The tree is updated in place, and only files whose contents changed are written, so the build (in
 switch/work/<game>/tree/build) stays incremental. Files the last run put there and this one does not are removed."""
+import re
 import os, shutil, subprocess, sys, filecmp
 
 S = os.path.dirname(os.path.abspath(__file__))
 R = os.path.dirname(S)
-SRCS = [os.path.join(S, 'src'), os.path.join(os.path.dirname(os.path.realpath(S)), 'launcher', 'src')]
+SRCS = [os.path.join(S, 'src')]   # Switch-only files (the launcher is its own NRO: launcher/orre)
 # one folder for both games: the game is the checkout this switch/ link sits in, or COLO_GAME
 GAME = 'xd' if os.environ.get('COLO_GAME') == 'xd' or os.path.basename(R) == 'pokemon-colosseum-xd' else 'colosseum'
 # (run as switch-port/games/<script> in the launcher repo, where the port is fetched to switch-port/work)
@@ -31,6 +32,13 @@ LIST = os.path.join(W, '.switch-files')
 SKIP_TOP = {'work', 'build.sh', 'prepare.py', '__pycache__'}
 
 
+def patch_key(name):
+    """port-patches' order: by number, then by the letters after it (58 < 58a < 58b < 59 < 100), then by name.
+    Plain name order would put 100 before 20."""
+    m = re.match(r'(\d+)([a-z]*)', name)
+    return (int(m.group(1)), m.group(2), name) if m else (1 << 30, '', name)
+
+
 def copy(src, dst):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.copyfile(src, dst)   # (a new mtime, so that ninja sees the change)
@@ -43,29 +51,37 @@ def main():
     if os.path.isdir(STAGE): shutil.rmtree(STAGE)
     for f in files:
         if os.path.isfile(os.path.join(R, f)): copy(os.path.join(R, f), os.path.join(STAGE, f))
-    # the Switch port's own files: this game's, then the launcher's both games share (switch-port/launcher/src)
+    # the Switch port's own files
     for src in SRCS:
         for root, _, names in os.walk(src):
             for n in names:
                 p = os.path.join(root, n)
                 copy(p, os.path.join(STAGE, os.path.relpath(p, src)))
-    # the launcher, built from the launcher's own files by switch-port/launcher/gen.js (setup.sh runs it first)
-    for n in ('launcher_data.c', 'launcher_text.h', 'launcher_tables.h', 'launcher_langs.h'):
-        gen = os.path.join(WORK, 'launcher', n)
-        if os.path.isfile(gen): copy(gen, os.path.join(STAGE, 'host', n))
-        else: sys.exit('prepare.py: no %s: run ./setup.sh build (it makes it with node launcher/gen.js). Nothing was built.' % gen)
-    colors = os.path.join(WORK, 'launcher', 'hero-colors-data.h')
-    if os.path.isfile(colors): copy(colors, os.path.join(STAGE, 'host', 'hero-colors-data.h'))
-    else: sys.exit('prepare.py: no %s: run ./setup.sh build (it makes it with node launcher/gen.js). Nothing was built.' % colors)
     # its changes to the port's files
     pdir = os.path.join(S, 'port-patches')
-    for n in sorted(os.listdir(pdir)) if os.path.isdir(pdir) else []:
+    # ALL patches are tried and every one that does not fit is named at once (a pull may break several). A hunk that only fits with
+    # fuzz (the port's lines around it changed) is named too, loudly: the patch applied to code it was not made against. COLO_STRICT_PATCHES=1
+    # makes fuzz a stop like a failed patch (for a release build). Nothing is built when a patch failed.
+    failed, fuzzed = [], []
+    for n in sorted(os.listdir(pdir), key=patch_key) if os.path.isdir(pdir) else []:
         if not n.endswith('.patch'): continue
-        r = subprocess.run(['patch', '-p1', '-s', '-N', '--no-backup-if-mismatch', '-r', '-', '-d', STAGE,
+        r = subprocess.run(['patch', '-p1', '-N', '--no-backup-if-mismatch', '-r', '-', '-d', STAGE,
                             '-i', os.path.join(pdir, n)], capture_output=True, text=True)
         if r.returncode:
-            sys.exit('prepare.py: switch/port-patches/%s no longer applies to the port (after a pull?): redo it '
-                     'against the port as it is now. Nothing was built.\n%s%s' % (n, r.stdout, r.stderr))
+            failed.append((n, r.stdout + r.stderr))
+        elif 'fuzz' in r.stdout:
+            fuzzed.append((n, [l for l in r.stdout.splitlines() if 'fuzz' in l]))
+    strict = os.environ.get('COLO_STRICT_PATCHES') == '1'
+    if fuzzed:
+        print('prepare.py: WARNING: applied only with fuzz (not to the lines they were made against), refresh them (games/refresh-patches.py):', file=sys.stderr)
+        for n, lines in fuzzed: print('  %s: %s' % (n, '; '.join(l.strip() for l in lines[:3])), file=sys.stderr)
+    if failed or (fuzzed and strict):
+        msg = ['prepare.py: switch/port-patches that no longer fit the port (after a pull?): redo them against the port as it is now (README.md). Nothing was built.']
+        for n, out in failed:
+            msg.append('  DOES NOT APPLY: %s\n%s' % (n, ''.join('      ' + l + '\n' for l in out.strip().splitlines()[:12])))
+        if strict:
+            for n, lines in fuzzed: msg.append('  FUZZ (COLO_STRICT_PATCHES=1): %s' % n)
+        sys.exit('\n'.join(msg).rstrip())
     # its changes to the game's code, after the port's own
     ddir = os.path.join(S, 'decomp-patches')
     for n in sorted(os.listdir(ddir)) if os.path.isdir(ddir) else []:

@@ -1,0 +1,88 @@
+# why: with Colosseum's 2D laid out on 848 columns (patch 201; now also the P*DA: user, 2026-12-23, console) two things
+# still stood in the 4:3 middle. The game's faders between the P*DA's pages are 640 columns wide and covered only the
+# left three quarters of the frame (the old picture stayed beside them: "the whole picture is 4:3 for a moment"), and
+# the 3D room behind the Strategy Memo's detail page, drawn through a 4:3 camera, was cut to the 4:3 middle with black
+# sides. While the 848-column sprite camera is in use (seen by its 848/480 shape, the frame before): a draw through it
+# that is only a colour and reaches from the left edge to column 640 goes across the frame, and a full-frame 4:3
+# camera's 3D is widened as the field's is, not cut. Switch only (__SWITCH__); nothing changes without the 848 layout.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3051,6 +3051,12 @@
+ void setReplay(bool on);   // gx_fifo.cpp
+ void splitNoteWidened(float p00, float p11) { if (!widenedByGame(p00, p11)) GXPC_NoteWidenedProjection(p00, p11); }
+ 
++// (Switch, patch 203) Colosseum's 2D laid out on 848 columns (host/ws848.c): its sprite camera is 848/480 wide then and
++// fills the frame. Seen in the frame before (the 3D of a frame is drawn before its sprites): the frame's other cameras
++// and its faders are treated as a 16:9 game's.
++static bool s_wide848 = false, s_wide848Now = false;
++static bool drawHasArtwork();
++
+ static XMap drawXMapExact() {
+     XMap m;
+     if (s_efbW == EFB_W) return m;
+@@ -3088,6 +3094,21 @@
+         float wideAspect = kCamAspect * sqrtf(s_wide);
+         if (s_split.on) wideAspect *= s_split.sx / s_split.sy;  // a split view's camera is narrower or wider
+         const bool narrow = s_widenedNoted ? !widenedByGame(p00, p11) : aspect < wideAspect;
++#ifdef __SWITCH__
++        if (fabsf(aspect - 848.0f / 480.0f) < 0.01f) {  // (patch 203) the 848-column sprite camera
++            s_wide848Now = true;
++            // A fader of the game's is still 640 columns wide (the P*DA's between its pages, the black before the
++            // field comes back): it covered the left three quarters, the rest of the old picture beside it. Nothing
++            // but a colour, from the left edge to column 640: across the frame.
++            float lo, hi;
++            screenExtent(sx, cx, &lo, &hi);
++            if (lo <= 2.0f && fabsf(hi - float(EFB_W) * 640.0f / 848.0f) <= 3.0f && !drawHasArtwork()) m.a = s_stretch * 848.0f / 640.0f;
++            return m;
++        }
++        // A 3D room behind the 848-column 2D (the Strategy Memo's detail page) through a 4:3 camera: widened as the
++        // field's cameras are, not cut to the 4:3 middle (it stood there as a block with black sides).
++        if (narrow && s_wide848 && !s_edgeAnchor2D) return m;
++#endif
+         if (narrow) m.clip = 1.0f / s_stretch;  // not widened by the game
+         if (narrow && s_edgeAnchor2D == 2 && !s_split.on) {
+             m.b = float(s_ox);
+@@ -3108,6 +3129,18 @@
+     // from an image) stays centred; fades, masks and passes over the frame
+     // (untextured, a tiny utility texture, alpha only, or drawing screen
+     // copies back) are stretched
++    bool artwork = drawHasArtwork();
++    float lo, hi;
++    screenExtent(sx, cx, &lo, &hi);
++    bool spans = lo <= 2.0f && hi >= float(EFB_W) - 2.0f;
++    if (spans && !artwork) m.a = s_stretch;
++    else m.b = spans ? float(s_ox) : centredOffset((lo + hi) / 2);
++    return m;
++}
++
++// whether the draw shows an image (a texture of 32 pixels or more that is not a screen copy), not just a colour, a
++// mask or a pass over the frame
++static bool drawHasArtwork() {
+     bool artwork = false;
+     // an image that is depth tested and written (Colosseum's backdrops behind its 3D scenes) is
+     // part of the scene: stretched with it
+@@ -3125,12 +3158,7 @@
+         int cw, ch;
+         if (ptr && tw >= 32 && th >= 32 && !efbCopyLookup(ptr, &cw, &ch)) artwork = true;
+     }
+-    float lo, hi;
+-    screenExtent(sx, cx, &lo, &hi);
+-    bool spans = lo <= 2.0f && hi >= float(EFB_W) - 2.0f;
+-    if (spans && !artwork) m.a = s_stretch;
+-    else m.b = spans ? float(s_ox) : centredOffset((lo + hi) / 2);
+-    return m;
++    return artwork;
+ }
+ 
+ static XMap drawXMap() {
+@@ -5062,6 +5090,9 @@
+ #ifdef __SWITCH__
+     gputimeCopy(disp);
+ #endif
++#ifdef __SWITCH__
++    if (disp) { s_wide848 = s_wide848Now; s_wide848Now = false; }   // (patch 203) the frame's end
++#endif
+     if (disp) pixMetricFrameShown();
+     // presenting (the hook) is timed apart from sms_gx: GXPC_GetTimes
+     if (disp) {

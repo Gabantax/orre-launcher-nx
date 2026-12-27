@@ -6,7 +6,7 @@
 
 /* a choice: the launcher's value, its label, and what it sets for the game (KEY=VALUE lines) */
 typedef struct { const char* value; const char* label; const char* env; } LOpt;
-enum { LK_SWITCH, LK_SELECT, LK_RANGE };
+enum { LK_SWITCH, LK_SELECT, LK_RANGE, LK_TEXT, LK_BUTTON };   /* (LK_TEXT: a text the keyboard sets, the randomizer's seed; LK_BUTTON: an action, New seed; both one empty option) */
 typedef struct {
     const char* id;       /* the launcher's setting (port.js normalizeSettings) */
     const char* label;
@@ -21,7 +21,6 @@ typedef struct {
     unsigned dep_mask;    /* that row's options that enable it */
 } LRow;
 typedef struct { const char* name; short first, n; } LTab;
-typedef struct { const char* version; const char* date; const char* title; const char* game_version; const char* launcher; const char* game; } LRelease;
 typedef struct { const char* id; const char* label; } LReason;
 /* a part of the randomizer's run (src/randomizer.js): a row that sets an option bit (generation 0), one of the game's own
  * generations (1), or a later one (4, 6 or 7: the generation whose Pokémon row it needs in the game; the fifth's is 6) */
@@ -29,8 +28,8 @@ typedef struct { const char* id; unsigned bit; int generation; } LRandBit;
 /* a game of the launcher's (src/games.js), its picker tab's lines (src/index.html) and its NRO on the SD card (switch.json) */
 typedef struct { const char *id, *name, *short_name, *title, *disc_id, *tab_small, *tab_strong, *tab_subtitle, *nro; } LGame;
 typedef struct {
-    const char *launcher_version, *shown_version, *game_pin, *decomp_pin, *colosseum_commit, *xd_commit, *eyebrow, *home_title, *ready, *play, *settings, *saves_title, *saves_intro,
-        *saved_games, *backup_saves, *restore_saves, *restore_pick, *changelog_title, *changelog_subtitle, *brand, *about;
+    const char *game_pin, *decomp_pin, *eyebrow, *home_title, *ready, *play, *settings, *saves_title, *saves_intro,
+        *saved_games, *backup_saves, *restore_saves, *restore_pick, *brand, *about;
 } LStrings;
 typedef struct { unsigned sheet, group, group_line, row_line, text, label, muted, title, tab, tab_active, tab_active_bg, nav, toggle_on, toggle_off, focus; } LColors;
 typedef struct { unsigned backdrop, topbar, launch_from, launch_to, play, play_text, play_shadow; LColors light, dark; } LPalette;
@@ -41,8 +40,6 @@ extern const int lnc_ntabs, lnc_nrows;
 extern const char* const lnc_override_id;   /* the row that frees the held ones */
 extern const char* const lnc_locked_note;
 extern const short lnc_env_order[];   /* the order the rows' variables are written in: the one that wins last */
-extern const LRelease lnc_releases[];
-extern const int lnc_nreleases;
 extern const LStrings lnc_str;
 extern const LPalette lnc_pal;
 extern const char* const lnc_autobackup_label;

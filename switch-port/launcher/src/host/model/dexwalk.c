@@ -10,6 +10,7 @@
  * Only the two tables are kept in RAM; a blob is read from the file when its Pokémon is shown (the page's thread only). */
 #include "dexwalk.h"
 #include "bytes.h"
+#include "words.h"   /* (its messages in the menu language) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -90,7 +91,7 @@ float* dexwalk_values(const DexWalk* w, int national, int run, int joints, int* 
     float* out = NULL;
     if (!f || fseek(f, (long)at, SEEK_SET) || fread(p, 1, size, f) != size) { snprintf(why, ws, "walks.bin can't be read"); goto done; }
     const int nj = (int)le16(p), wf = (int)le16(p + 2), rf = (int)le16(p + 4);
-    if (nj != joints) { snprintf(why, ws, "its walk is for a model of %d joints, not %d", nj, joints); goto done; }
+    if (nj != joints) { snprintf(why, ws, words("its walk is for a model of %d joints, not %d"), nj, joints); goto done; }
     if (wf < 1 || nj < 1) { snprintf(why, ws, "walks.bin is damaged"); goto done; }
     const size_t per = (size_t)nj * 9;
     const int have_run = rf > 0, take = run && have_run ? rf : wf;

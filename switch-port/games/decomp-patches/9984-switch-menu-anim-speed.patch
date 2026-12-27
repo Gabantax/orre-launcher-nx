@@ -1,0 +1,96 @@
+# Port feature (Switch): the menus' windows, fades and the frozen picture behind them run faster than the game plays them (host/menuanim.c, COLO_MENU_ANIM, 2.5 times; 1: the game's). The wait between two menus is the game's own: the old window slides out to its end before the next opens, the screen fades out and in for 0.3-0.5 s each and is waited for, and unpacking a menu's files faster changed nothing (console, 2026-12-26: the bag opens in 33 frames, 34 with it). Only while a menu is on the screen and never in a battle; an open window's own animations keep their speed.
+diff --git a/src/game/effect/fade.c b/src/game/effect/fade.c
+index 77e6824..a5b3a71 100644
+--- a/src/game/effect/fade.c
++++ b/src/game/effect/fade.c
+@@ -225,7 +225,10 @@ void fadeDaemon(void) {
+         case 2:
+         case 3:
+             fps = fn_800D37CC();
+-            lbl_80466E30.elapsed += GSgetFrameStepF() / fps;
++            {   /* (port, Switch: in a menu faster, host/menuanim.c) */
++                extern s32 colo_menu_anim_tenths(void);
++                lbl_80466E30.elapsed += GSgetFrameStepF() / fps * ((f32)colo_menu_anim_tenths() / 10.0f);
++            }
+             if (lbl_80466E30.elapsed >= lbl_80466E30.duration) {
+                 lbl_80466E30.elapsed = lbl_80466E30.duration;
+                 lbl_80466E30.pending = 0;
+diff --git a/src/game/menu_offscreen.c b/src/game/menu_offscreen.c
+index 1cb11a0..d35c707 100644
+--- a/src/game/menu_offscreen.c
++++ b/src/game/menu_offscreen.c
+@@ -298,7 +298,10 @@ void menuOffScreenDraw(void) {
+     f32 progress;
+ 
+     if (lbl_8047AD24 != 0) {
+-        lbl_8047AD3C += GSgetFrameStepF() / (f32)fn_800D37CC();
++        {   /* (port, Switch: in a menu faster, host/menuanim.c) */
++            extern s32 colo_menu_anim_tenths(void);
++            lbl_8047AD3C += GSgetFrameStepF() / (f32)fn_800D37CC() * ((f32)colo_menu_anim_tenths() / 10.0f);
++        }
+         if (lbl_8047AD3C >= lbl_8047AD38) {
+             lbl_8047AD3C = lbl_8047AD38;
+             lbl_8047AD24 = 0;
+diff --git a/src/game/menu_r50_80102014_prefix.c b/src/game/menu_r50_80102014_prefix.c
+index 3fe03bb..1122e4e 100644
+--- a/src/game/menu_r50_80102014_prefix.c
++++ b/src/game/menu_r50_80102014_prefix.c
+@@ -457,6 +457,32 @@ void menuSetPosition(u32 id, s16 x, s16 y) {
+     } while (0)
+ 
+ /* 0x801028B0 | 0x624 */
++/* (port, Switch: a menu is on the screen: a menu floor (kind 5 or 6: bag, party, PC, summary) or the frozen picture
++ * behind a menu; its windows then open and close faster, host/menuanim.c) */
++static s32 colo_menu_shown(void)
++{
++    extern u8 menuOffScreenIsDoing(void);
++    extern void* floorDataBiosGetCurrentPtr(void);
++    extern u8 floorDataBiosGetFloorKind(void* floor);
++    extern u32 lbl_80478FB8;   /* the floor table's count, NULL until the table is loaded: the game starts without */
++    extern void** lbl_8047ACC8;   /* the current floor, its first word its table entry */
++    void* floor;
++    u8 kind;
++
++    if (menuOffScreenIsDoing()) {
++        return 1;
++    }
++    if (lbl_80478FB8 == 0 || lbl_8047ACC8 == NULL || *lbl_8047ACC8 == NULL) {
++        return 0;
++    }
++    floor = floorDataBiosGetCurrentPtr();
++    if (floor == NULL) {
++        return 0;
++    }
++    kind = floorDataBiosGetFloorKind(floor);
++    return kind == 5 || kind == 6;
++}
++
+ void menuDaemon(void) {
+     MenuSystem* system;
+     MenuWindow* active;
+@@ -471,6 +497,10 @@ void menuDaemon(void) {
+     active = windowSearchID(windowGetActiveID());
+     _menuUpdateKeyInfo__FP15WINDOW_SYS_WORK(&lbl_80404ACC);
+     fn_800D9E4C(0);
++    {   /* (port, Switch: host/menuanim.c) */
++        extern void colo_menu_anim_frame(s32 menu);
++        colo_menu_anim_frame(colo_menu_shown());
++    }
+     menuOffScreenDraw();
+     fn_800D9ED8(1);
+     system = &lbl_80404ACC;
+@@ -612,7 +642,13 @@ void menuDaemon(void) {
+         }
+ 
+         if ((node->flags & 4) != 0) {
+-            winSeqMoveMenu(node);
++            {   /* (port, Switch: an opening or closing window faster in a menu, host/menuanim.c) */
++                extern s32 colo_menu_anim_steps(s32 phase);
++                s32 n;
++                for (n = colo_menu_anim_steps(node->phase == 2 && *(void**)((u8*)node + 0x24) != NULL ? 1 : node->phase); n > 0; n--) {   /* (+0x24: its own sequence; the field menu counts as open while it still slides in) */
++                    winSeqMoveMenu(node);
++                }
++            }
+             if (data->tickCallback != NULL) {
+                 for (i = 0; i < GSgetFrameStep(); i++) {
+                     data->tickCallback(node);

@@ -1203,6 +1203,9 @@ static const double REVERB_PRESETS[12][2] = { {1.8, 0.02}, {1.8, 0.02}, {2.0, 0.
 /* A song to PCM: look up its song-table row in common_rel, load the sound group's instruments (bank), read the song, turn its events
  * into voices (macros, envelopes), mix them with pan and reverb, then limit. `most` > 0 stops after that many seconds (the first part
  * of a long song, so it can start playing while the rest is made). */
+#ifndef JB_CANCELLED   /* (titlejuke.c: the start screen's copy stops a render when the launcher goes) */
+#define JB_CANCELLED() 0
+#endif
 static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws)
 {
     if (sound < 1 || sound >= C_SOUNDS_N) { snprintf(why, ws, "that song is not on the disc"); return 0; }
@@ -1306,6 +1309,7 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
             continue;
         }
         const double start = e->time;
+        if (JB_CANCELLED()) break;
         if (start >= seconds) continue;
         double length = clock_at(song, (double)e->tick + e->length) - clock_at(song, e->tick);
         /* a note ending under the sustain pedal rings on until the pedal comes up */

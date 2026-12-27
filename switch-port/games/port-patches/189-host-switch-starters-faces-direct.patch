@@ -1,0 +1,193 @@
+# why (Switch): the starter picker's faces "take a moment": the game's face loader reads one face at a time, each in a
+# frame or two through the disc queue, so a page the cursor jumped to stayed grey and all ~400 faces took many seconds.
+# Colosseum now reads them itself: poke_face.fsys's table of contents once (after colo_pokemon_packs_open, so with the
+# packs' faces), then each frame from the question on up to 4 ms of faces in the picker's order (the page shown first),
+# each entry read, unpacked (LZSS) and GStextureLoad'ed into the same copies the loader's faces went into. A face whose
+# entry can't be read still goes to the game's loader; COLO_STARTERS_DIRECT=0 is the loader alone. XD keeps its loader
+# (its faces live in a few slots of the game's heap). The PC unchanged (__SWITCH__).
+diff --git a/host/starters.c b/host/starters.c
+--- a/host/starters.c
++++ b/host/starters.c
+@@ -542,18 +542,25 @@
+     memset(in_flight, 0, sizeof in_flight);
+ }
+ #else
+-/* the loader's texture for a face, copied: its offsets back as the disc has them, then loaded again */
+-static gptr copy_face(u16 key)
++/* room for one more face's copy: the block has room for every face of the pool */
++static gptr face_slot(void)
+ {
+-    gptr res = _menuFaceBiosGetPtr__FUs(key), tex = res ? GSresFindById(res) : 0;
+-    if (!tex) return 0;
+     if (!face_block) {
+         face_block = colo_low_alloc(pool_n * FACE_BYTES + 32);
+         if (!face_block) return 0;
+         face_block = (face_block + 31) & ~31u;
+     }
+     if (faces_made >= pool_n) return 0;
+-    gptr t = face_block + faces_made++ * FACE_BYTES;
++    return face_block + faces_made++ * FACE_BYTES;
++}
++
++/* the loader's texture for a face, copied: its offsets back as the disc has them, then loaded again */
++static gptr copy_face(u16 key)
++{
++    gptr res = _menuFaceBiosGetPtr__FUs(key), tex = res ? GSresFindById(res) : 0;
++    if (!tex) return 0;
++    gptr t = face_slot();
++    if (!t) return 0;
+     memcpy(G(t), G(tex), FACE_BYTES);
+     u32 levels = rd8(t + TEX_LEVELS);
+     for (u32 i = 0; i < levels && i < 8; i++) wr32(t + TEX_MIPS + i * 4, rd32(t + TEX_MIPS + i * 4) - tex);
+@@ -561,6 +568,7 @@
+     FLUSH_FACE(t);
+     return GStextureLoad(t);
+ }
++
+ #endif
+ 
+ /* Each frame while the picker may be needed: faces asked for are copied once loaded, and the next ones
+@@ -581,6 +589,123 @@
+     } \
+     for (s32 d = ROWS + 1; d < rows; d++) { order[n++] = pick.top - d; order[n++] = pick.top + ROWS - 1 + d; }
+ 
++#if defined(__SWITCH__) && !COLO_XD
++/* (Switch) Faces read straight from poke_face.fsys. The game's loader reads one face at a time, each in a frame or
++ * two through the disc's queue, so the picker's ~400 faces took many seconds and a page the cursor jumped to stayed
++ * grey for a while (player report). Here, from the question on, each frame reads and unpacks faces itself for up to
++ * DIRECT_MS (the first one always), in the picker's order (FACE_ORDER), into the same copies, as the loader would make
++ * them: the archive's entry (LZSS, or stored as the packs' faces are), GStextureLoad'ed. The archive is made ready as
++ * the game's open makes it (colo_pokemon_packs_open: with the packs' faces). A face whose entry can't be read goes to
++ * the game's loader as before (direct_failed); without the archive every face does. COLO_STARTERS_DIRECT=0 is the
++ * loader alone. */
++#include <time.h>
++enum { DIRECT_MS = 4 };
++typedef struct { u32 id, off, raw, stored, flags; } FaceRec;
++static FaceRec* recs;
++static u32 nrecs, arch_off;
++static int recs_state;   /* 0 not read yet, 1 read, -1 none (the loader alone) */
++static u8 direct_failed[MAX_SPECIES];
++static u32 fs_be32(const u8* p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
++static int rec_cmp(const void* a, const void* b)
++{
++    u32 x = ((const FaceRec*)a)->id, y = ((const FaceRec*)b)->id;
++    return x < y ? -1 : x > y;
++}
++static double direct_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++
++/* poke_face.fsys's records, by resource id */
++static int direct_on(void)
++{
++    if (recs_state) return recs_state > 0;
++    recs_state = -1;
++    const char* e = getenv("COLO_STARTERS_DIRECT");
++    if (e && !strcmp(e, "0")) return 0;
++    extern void colo_pokemon_packs_open(int entry);
++    u32 off, n;
++    int dir, entry = colo_fst_find("/poke_face.fsys", &off, &n);
++    if (entry < 0) return 0;
++    colo_pokemon_packs_open(entry);   /* (as DVDFastOpen: the packs' faces added) */
++    colo_hd_models_open(entry);
++    u8 h[0x40];
++    if (!colo_fst_entry(entry, &off, &n, &dir) || dir || n < 0x60 || colo_disc_read(h, off, 0x40) != 0x40 || memcmp(h, "FSYS", 4))
++        return 0;
++    u32 toc_n = fs_be32(h + 0x1C), count = fs_be32(h + 0xC);
++    if (toc_n < 0x60 || toc_n > n || !count || count > 0x10000) return 0;
++    u8* t = malloc(toc_n);
++    if (!t || colo_disc_read(t, off, toc_n) != (s64)toc_n) { free(t); return 0; }
++    u32 table = fs_be32(t + 0x18), list = table + 4 <= toc_n ? fs_be32(t + table) : toc_n;
++    recs = malloc(count * sizeof *recs);
++    for (u32 k = 0; recs && list + (k + 1) * 4 <= toc_n && k < count; k++) {
++        u32 r = fs_be32(t + list + k * 4);
++        if (r + 0x18 > toc_n) continue;
++        FaceRec* f = &recs[nrecs];
++        f->id = fs_be32(t + r); f->off = fs_be32(t + r + 4); f->raw = fs_be32(t + r + 8);
++        f->flags = fs_be32(t + r + 0xC); f->stored = fs_be32(t + r + 0x14);
++        if (f->off < n && f->stored <= n - f->off && f->raw && f->raw <= FACE_BYTES) nrecs++;
++    }
++    free(t);
++    if (!nrecs) { free(recs); recs = NULL; return 0; }
++    qsort(recs, nrecs, sizeof *recs, rec_cmp);
++    arch_off = off;
++    recs_state = 1;
++    if (logging()) colo_log("starters: faces read straight from poke_face.fsys (%u entries)\n", nrecs);
++    return 1;
++}
++
++/* a face's copy made from its entry: the texture, or 0 (the loader's then) */
++static gptr direct_face(u16 key)
++{
++    FaceRec probe = { (u32)_menuFaceBiosGetPtr__FUs(key), 0, 0, 0, 0 };
++    const FaceRec* f = probe.id ? bsearch(&probe, recs, nrecs, sizeof *recs, rec_cmp) : NULL;
++    if (!f) return 0;
++    u8* stored = malloc(f->stored);
++    if (!stored || colo_disc_read(stored, arch_off + f->off, f->stored) != (s64)f->stored) { free(stored); return 0; }
++    u8* raw = stored;
++    u32 raw_n = f->stored;
++    if (f->flags & 0x80000000u) { raw = colo_lzss_read(stored, f->stored, &raw_n); free(stored); }
++    if (!raw || raw_n < TEX_TLUT + 4 || raw_n > FACE_BYTES) { free(raw); return 0; }
++    gptr t = face_slot();
++    if (t) {
++        memcpy(G(t), raw, raw_n);
++        memset(G(t + raw_n), 0, FACE_BYTES - raw_n);
++        wr8(t + 7, 0);   /* (as the loader clears it) */
++        FLUSH_FACE(t);
++    }
++    free(raw);
++    return t ? GStextureLoad(t) : 0;
++}
++
++/* this frame's faces, nearest first, for up to DIRECT_MS */
++static void direct_faces(void)
++{
++    FACE_ORDER()
++    const double t0 = direct_now();
++    int made = 0;
++    for (u32 o = 0; o < n; o++) {
++        s32 row = order[o];
++        if (row < 0 || row >= rows) continue;
++        for (s32 c = 0; c < COLS; c++) {
++            u32 i = (u32)(row * COLS + c);
++            if (i >= pool_n) break;
++            u16 s = pool[i];
++            if (faces[s] || direct_failed[s]) continue;
++            u16 key = face_key(s);
++            if (!key || !OWN_FACE(s)) { faces[s] = 1; continue; }
++            if (made && direct_now() - t0 >= DIRECT_MS) return;
++            gptr tex = direct_face(key);
++            if (tex) faces[s] = tex;
++            else { direct_failed[s] = 1; if (logging()) colo_log("starters: species %u's face (key %u) goes to the game's loader\n", s, key); }
++            made++;
++        }
++    }
++}
++#define DIRECT_FACES() do { if (direct_on()) direct_faces(); } while (0)
++#define LOADER_TAKES(s) (recs_state <= 0 || direct_failed[s])
++#else
++#define DIRECT_FACES() ((void)0)
++#define LOADER_TAKES(s) 1
++#endif
++
+ static void load_faces(void)
+ {
+ #if COLO_XD
+@@ -601,6 +726,9 @@
+         }
+     }
+ #endif
++#if !COLO_XD
++    DIRECT_FACES();
++#endif
+     u32 wanted = 0;
+     for (u32 k = 0; k < IN_FLIGHT; k++) {
+         u16 s = in_flight[k];
+@@ -628,6 +756,9 @@
+             u16 s = pool[i], key = face_key(s);
+             if (faces[s]) continue;
+             if (!key || !OWN_FACE(s)) { faces[s] = 1; continue; }
++#if !COLO_XD
++            if (!LOADER_TAKES(s)) continue;   /* (read straight from the archive) */
++#endif
+ #if COLO_XD
+             if (!menuFaceGetTexID(key)) { faces[s] = 1; continue; }
+             if (keep_stamp[s] != stamp) { wanted = IN_FLIGHT; break; }   /* past the faces kept */

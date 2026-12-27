@@ -1,0 +1,29 @@
+# why (Switch): with port patch 198 a pack Pokemon's model is read from the SD card as the game opens its file:
+# a send-out waited for it (~6 ms a model at the SD card's ~70 MB/s, plus making it). When a battle makes its trainers
+# (fightTrainerCreate: Colosseum's wrapped here, XD's wrap is host/coopbattle.c's), host/packsd.c's thread reads the
+# models of that trainer's party and the player's ahead (normal and shiny, and a species' forms when it has at most 6);
+# the archive is still made on the game thread when the file is opened, from what was read. Not on the PC.
+diff --git a/host/coopbattle.c b/host/coopbattle.c
+--- a/host/coopbattle.c
++++ b/host/coopbattle.c
+@@ -345,6 +345,9 @@ void __wrap_fightTrainerCreate(gptr trainer, gptr hero, u16 id, u32 controller,
+ {
+     __real_fightTrainerCreate(trainer, hero, id, controller, seq);
+     if (trainer && fightTrainerIsGcHero(trainer) == 1) gc_trainer = trainer;
++#ifdef __SWITCH__
++    { extern void colo_packsd_battle_trainer(gptr hero); colo_packsd_battle_trainer(hero); }   /* (its party's models read ahead: host/packsd.c) */
++#endif
+ }
+ 
+ static void forget(void) { partner = hero_seq = 0; partner_failed = 0; have_last = 0; }
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -549,6 +549,7 @@
+     # (host/showcase.c, the Switch's shader-key collector, hooks each game's move animations)
+     WRAP += ',--wrap=fightWazaDoEffectFunc'
+     WRAP += ',--wrap=HSD_MtxScaledAdd'   # skinning with NEON (host/mtx.c, host/mtxneon.h)
++    if not game.XD: WRAP += ',--wrap=fightTrainerCreate'   # a battle's parties' models read ahead (host/packsd.c; XD's wrap is host/coopbattle.c's)
+     GX_LIBS = [S + '/sms_gx/libsms_gx.a']
+     sys.path.insert(0, P + '/tools')
+     import link_switch

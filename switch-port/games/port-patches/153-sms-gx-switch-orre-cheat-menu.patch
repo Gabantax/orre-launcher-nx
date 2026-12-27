@@ -1,0 +1,188 @@
+# why: the cheat menu (L3 + R3, the PC's F9) in the Orre Launcher's look, as the warp menu: the launcher's list over the veiled game (eight rows, it scrolls), the chosen row's group over the title, the note in gold, the Switch's buttons in the foot line (no F9), the menus' sounds; its rows, values and notes through the menu language (games/src/host/orrepanel.c)
+diff --git a/ext/sms_gx/src/gx_cheat_menu.cpp b/ext/sms_gx/src/gx_cheat_menu.cpp
+--- a/ext/sms_gx/src/gx_cheat_menu.cpp
++++ b/ext/sms_gx/src/gx_cheat_menu.cpp
+@@ -2,6 +2,9 @@
+ #include "gx_internal.h"
+ 
+ #include "port_include/port_cheats.h"
++#ifdef __SWITCH__
++#include "../../../host/orrepanel.h"   // (the menu in the Orre Launcher's look)
++#endif
+ 
+ #include <SDL.h>
+ 
+@@ -42,6 +45,17 @@ const uint8_t kBoxOn[4] = {41, 98, 180, 255};
+ bool s_visible = false;
+ int s_selected = 0;
+ bool s_heldByMenu[SDL_NUM_SCANCODES];
++#ifdef __SWITCH__
++// The Orre Launcher's list shows ORRE_LIST_ROWS rows at once (orreCheat): it scrolls
++const int kRows = ORRE_LIST_ROWS;
++int s_scroll = 0;
++void keepInView() {
++    const int n = rowCount();
++    if (s_selected < s_scroll) s_scroll = s_selected;
++    if (s_selected >= s_scroll + kRows) s_scroll = s_selected - kRows + 1;
++    s_scroll = std::clamp(s_scroll, 0, std::max(0, n - kRows));
++}
++#endif
+ 
+ // GL thread: the bitmap last uploaded and what it shows
+ typedef std::vector<int> Shown;
+@@ -149,6 +163,7 @@ Hit hitTest(const Layout& l, int px, int py) {
+     return hit;
+ }
+ 
++#ifndef __SWITCH__   // (the Switch draws orreCheat)
+ void rasterize(const Layout& l) {
+     const int w = l.width, h = l.height, g = l.glyph;
+     s_pixels.resize(size_t(w) * h * 4);
+@@ -205,18 +220,84 @@ void rasterize(const Layout& l) {
+     fill(Rect{0, 0, t, h}, kLine);
+     fill(Rect{w - t, 0, w, h}, kLine);
+ }
++#endif
+ 
+ Shown shownState(int winW, int winH) {
+     Shown state{winW, winH, s_selected, port_cheat_note_serial()};
+     for (int i = 0; i < rowCount(); i++) state.push_back(indexOf(i) * 2 + (port_cheat_usable(i) != 0));
++#ifdef __SWITCH__
++    state.push_back(s_scroll);
++#endif
+     return state;
+ }
+ 
++#ifdef __SWITCH__
++// The menu in the Orre Launcher's look (games/src/host/orrepanel.c), as the warp menu: the whole window veiled, the
++// chosen row's group at the top left over "Cheats", the launcher's rows (a value at the right end, thin arrows around
++// a choice's when chosen), the gold line under the chosen one, a note in gold under the list, the Switch's buttons in
++// the foot line. Every text goes through the menu language (orre_row, orre_text: host/cheats.c's rows and notes).
++// Drawn when something on it changes.
++void orreCheat(int winW, int winH) {
++    static OrreCanvas c = {nullptr, 0, 0};
++    if (!orre_canvas(&c, winW, winH)) return;
++    for (size_t i = 0; i < size_t(winW) * winH * 4; i += 4) c.px[i + 3] = ORRE_VEIL & 0xFF;   // (black at the veil's alpha)
++    const OrreScreen s = orre_screen(&c);
++    orre_shades(&s);
++    const int n = rowCount();
++    const char* group = "";
++    for (int i = s_selected; i >= 0 && !group[0]; i--)
++        if (rowAt(i).section) group = rowAt(i).section;
++    orre_header(&s, group, "Cheats");
++    for (int i = 0; i < kRows && s_scroll + i < n; i++) {
++        const int index = s_scroll + i;
++        const PortCheatRow& o = rowAt(index);
++        const bool usable = port_cheat_usable(index) != 0;
++        orre_row(&s, ORRE_LIST_X, ORRE_LIST_W, ORRE_LIST_Y + i * ORRE_LIST_ROW, ORRE_LIST_ROW, o.label, o.names[indexOf(index)],
++                 index == s_selected, !usable, !isButton(index));
++    }
++    orre_scroll(&s, ORRE_LIST_X + ORRE_LIST_W + 24, ORRE_LIST_Y + 8, kRows * ORRE_LIST_ROW - 16, s_scroll, kRows, n);
++    if (n > kRows) {
++        char at[32];
++        snprintf(at, sizeof at, "%d / %d", s_selected + 1, n);
++        orre_text_raw(&s, ORRE_LIST_X + ORRE_LIST_W, ORRE_CAPTION_MID, ORRE_F_BODY, ORRE_DIM, 255, ORRE_RIGHT, at);
++    }
++    if (const char* note = port_cheat_note()) orre_text(&s, ORRE_LIST_X, ORRE_WHERE_Y, ORRE_F_BODY, ORRE_GOLD_LIGHT, 255, ORRE_LEFT, note);
++    // (the pad drives this menu as keys: horizon.c pad_shortcuts_main turns the Switch's own D-pad, A and B into them,
++    // and L3 + R3 closes it again)
++    orre_hints_switch(&s, isButton(s_selected) ? "A  Select   B  Close" : "A  Change   B  Close");
++    s_pixels.assign(c.px, c.px + size_t(c.w) * c.h * 4);
++}
++#endif
++
+ bool isArrow(SDL_Scancode key) {
+     return key == SDL_SCANCODE_UP || key == SDL_SCANCODE_DOWN || key == SDL_SCANCODE_LEFT || key == SDL_SCANCODE_RIGHT;
+ }
+ 
+ // False for keys that are not the menu's.
++#ifdef __SWITCH__
++// The Switch: the same keys (horizon.c pushes them from the D-pad, A and B), with the menus' sounds (cursor; a value
++// changed; a button pressed; closed) and the list kept in view
++bool menuKey(SDL_Scancode key) {
++    const int n = rowCount(), was = s_selected, before = indexOf(s_selected);
++    switch (key) {
++    case SDL_SCANCODE_UP: s_selected = (s_selected + n - 1) % n; break;
++    case SDL_SCANCODE_DOWN: s_selected = (s_selected + 1) % n; break;
++    case SDL_SCANCODE_LEFT: if (!isButton(s_selected)) step(s_selected, -1, false); break;
++    case SDL_SCANCODE_RIGHT: if (!isButton(s_selected)) step(s_selected, 1, false); break;
++    case SDL_SCANCODE_RETURN:
++    case SDL_SCANCODE_KP_ENTER:
++    case SDL_SCANCODE_SPACE:
++        if (isButton(s_selected) && port_cheat_usable(s_selected)) orre_sound(ORRE_SE_OK);
++        step(s_selected, 1, true);
++        break;
++    case SDL_SCANCODE_ESCAPE: orre_sound(ORRE_SE_BACK); s_visible = false; return true;
++    default: return false;
++    }
++    if (s_selected != was || indexOf(s_selected) != before) orre_sound(ORRE_SE_MOVE);
++    keepInView();
++    return true;
++}
++#else
+ bool menuKey(SDL_Scancode key) {
+     const int n = rowCount();
+     switch (key) {
+@@ -231,6 +312,7 @@ bool menuKey(SDL_Scancode key) {
+     default: return false;
+     }
+ }
++#endif
+ 
+ bool onKey(const SDL_KeyboardEvent& ev) {
+     const SDL_Scancode key = ev.keysym.scancode;
+@@ -251,6 +333,9 @@ bool onKey(const SDL_KeyboardEvent& ev) {
+ 
+ bool onMouse(const SDL_Event& ev) {
+     if (!s_visible) return false;
++#ifdef __SWITCH__
++    return true;   // (the touch screen's taps, as mouse events: kept from the game, no place of the old panel's to hit)
++#endif
+     const bool motion = ev.type == SDL_MOUSEMOTION;
+     int winW = 0, winH = 0, drawW = 0, drawH = 0;
+     if (SDL_Window* window = SDL_GetWindowFromID(motion ? ev.motion.windowID : ev.button.windowID)) {
+@@ -279,8 +364,15 @@ namespace gx {
+ bool cheatMenuVisible() { return s_visible; }
+ 
+ void cheatMenuToggle() {
++#ifdef __SWITCH__
++    const bool was = s_visible;
++#endif
+     s_visible = !s_visible && rowCount() > 0;
+     if (s_visible) s_selected = std::clamp(s_selected, 0, rowCount() - 1);
++#ifdef __SWITCH__
++    if (s_visible) keepInView();
++    if (s_visible != was) orre_sound(s_visible ? ORRE_SE_OK : ORRE_SE_BACK);   // (L3 + R3: game thread, the pump)
++#endif
+ }
+ 
+ bool cheatMenuHandleEvent(const SDL_Event& ev) {
+@@ -302,6 +394,20 @@ void cheatMenuRender(int winW, int winH) {
+         s_shownValid = false;
+         return;
+     }
++#ifdef __SWITCH__
++    {
++        const Shown state = shownState(winW, winH);
++        const bool changed = !s_shownValid || state != s_shown;
++        if (changed) {
++            orreCheat(winW, winH);
++            s_shown = state;
++            s_shownValid = true;
++        }
++        if (s_pixels.size() == size_t(winW) * winH * 4)
++            drawOverlayPanel(OVERLAY_CHEAT_MENU, changed ? s_pixels.data() : nullptr, winW, winH, 0, 0, 1, winW, winH);
++        return;
++    }
++#else
+     const Layout l = layoutFor(winW, winH);
+     const Shown state = shownState(winW, winH);
+     const bool changed = !s_shownValid || state != s_shown;
+@@ -311,6 +417,7 @@ void cheatMenuRender(int winW, int winH) {
+         s_shownValid = true;
+     }
+     drawOverlayPanel(OVERLAY_CHEAT_MENU, changed ? s_pixels.data() : nullptr, l.width, l.height, l.x, l.y, 1, winW, winH);
++#endif
+ }
+ 
+ }  // namespace gx

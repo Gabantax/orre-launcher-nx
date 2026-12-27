@@ -1,0 +1,85 @@
+# why (Switch): each texture read divides its coordinate by z (a quarter-rate reciprocal, a compare, two multiplies),
+# also where the vertex shader writes z as the constant 1.0 (2x4 texgens, colour texgens, unused ones: 1806 of XD's
+# 2218 programs). SMS_GX_TEX_AFFINE=1 leaves those divisions out. Not bit for bit: the interpolated 1.0 can be off by an
+# ulp, so a coordinate's last bit can differ (a filter weight moves by 1/256 at a texel boundary at most). Off by
+# default, so Colosseum is unchanged; XD turns it on (horizon.c). uam, XD's programs, weighted cost with patch 167/v:
+# 384023 -> 349789 (-8.9 %).
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -527,6 +527,33 @@
+     return on != 0;
+ }
+ #endif
++#ifdef __SWITCH__
++// why (patch 170, SMS_GX_TEX_AFFINE=1 on, off by default): every texture read divides its coordinate by z (proj: one
++// reciprocal, a quarter-rate MUFU on Maxwell, a compare and two multiplies), also for the coordinates whose z the
++// vertex shader writes as the constant 1.0 (a 2x4 texgen, a colour texgen, an unused one). Their division is left out.
++// Not bit-identical: the interpolated z of 1.0 can be 1.0 +- an ulp, so the old coordinate could differ in its last
++// bit (a texel's filter weight then moves by 1/256 at most at a boundary). Off by default (Colosseum unchanged); XD
++// turns it on (horizon.c).
++static bool texAffineOn() {
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("SMS_GX_TEX_AFFINE");
++        on = e && e[0] == '1';
++    }
++    return on != 0;
++}
++// coordinate i's z is 1.0 at every vertex (genVS's texgen)
++static bool tcAffine(const ShaderKey& k, uint32_t i, int depth = 0) {
++    if (i >= k.numTexGens) return true;
++    const uint32_t tg = k.texgen[i], proj = (tg >> 1) & 1, type = (tg >> 4) & 7;
++    if (type == 0) return !proj;  // the post matrix keeps z at 1.0 for a 2x4 texgen too
++    if (type == 1) {               // emboss: the source coordinate's
++        const uint32_t src = (tg >> 12) & 7;
++        return src < i && depth < 8 && tcAffine(k, src, depth + 1);
++    }
++    return true;  // a colour texgen: vec3(col.rg, 1.0)
++}
++#endif
+ static std::string genFS(const ShaderKey& k) {
+     std::string s = kFsHeader;
+ #ifdef __SWITCH__
+@@ -541,6 +568,14 @@
+     }
+     if (k.depthOnly) return s + "void main() { o_color = vec4(0.0); }\n";
+     char buf[2048];
++    // a coordinate's 2D texture position: proj(v_tcN), or (patch 170) v_tcN.xy when its z is 1.0 anyway
++    char tcb[8][24];
++    for (uint32_t i = 0; i < 8; i++) {
++#ifdef __SWITCH__
++        if (texAffineOn() && tcAffine(k, i)) { snprintf(tcb[i], sizeof tcb[i], "v_tc%u.xy", i); continue; }
++#endif
++        snprintf(tcb[i], sizeof tcb[i], "proj(v_tc%u)", i);
++    }
+     s += "void main() {\n"
+          "  ivec4 cprev = u_tevreg[0], creg0 = u_tevreg[1], creg1 = u_tevreg[2], creg2 = u_tevreg[3];\n"
+          "  ivec4 ras0 = texi(v_c0), ras1 = texi(v_c1);\n"
+@@ -552,7 +587,7 @@
+         uint32_t map = (k.iref >> (6 * i)) & 7, coord = (k.iref >> (6 * i + 3)) & 7;
+         uint32_t ss = (g.bp[i < 2 ? BP_RAS1_SS0 : BP_RAS1_SS1] >> ((i & 1) * 8)) & 0xFF;
+         snprintf(buf, sizeof buf,
+-                 "  ivec3 ind%u = %s(texture(u_tex[%u], proj(v_tc%u) / vec2(%d.0, %d.0))).abg;\n", i, TEXI, map, coord,
++                 "  ivec3 ind%u = %s(texture(u_tex[%u], %s / vec2(%d.0, %d.0))).abg;\n", i, TEXI, map, tcb[coord & 7],
+                  1 << (ss & 15), 1 << ((ss >> 4) & 15));
+         s += buf;
+     }
+@@ -626,7 +661,7 @@
+                     snprintf(buf, sizeof buf, "    vec2 off = vec2(0.0);\n");
+                 }
+                 s += buf;
+-                snprintf(buf, sizeof buf, "    vec2 tcx = proj(v_tc%u) * u_texscale[%u] * u_texsize[%u];\n", coord, coord, map);
++                snprintf(buf, sizeof buf, "    vec2 tcx = %s * u_texscale[%u] * u_texsize[%u];\n", tcb[coord], coord, map);
+                 s += buf;
+                 static const int wrapSize[8] = {0, 256, 128, 64, 32, 16, 0, 0};
+                 if (sw == 6) s += "    tcx.x = 0.0;\n";
+@@ -638,7 +673,7 @@
+                 snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], tcx / u_texsize[%u])).%s;\n", TEXI, map, map, swizzle(texSwap).c_str());
+                 if (testFlat() >= 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             } else {
+-                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], proj(v_tc%u) * u_texscale[%u])).%s;\n", TEXI, map, coord,
++                snprintf(buf, sizeof buf, "    tex = %s(texture(u_tex[%u], %s * u_texscale[%u])).%s;\n", TEXI, map, tcb[coord],
+                          coord, swizzle(texSwap).c_str());
+                 if (testFlat() >= 2) { s += buf; snprintf(buf, sizeof buf, "    tacc += tex;\n"); }
+             }

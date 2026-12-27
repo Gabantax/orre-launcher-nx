@@ -12,8 +12,10 @@
 #endif
 #include "dexhsd.h"
 #include "bytes.h"
+#include "words.h"   /* (its messages in the menu language) */
 #include "vec3.h"
-#include "heroretarget.h"   /* (Customize: Wes's motions on another hero's model, at the end of this file) */
+#include "heroretarget.h"
+#include "dexhr.h"   /* (Customize: Wes's motions on another hero's model, at the end of this file) */
 
 #include <math.h>
 #include <stdint.h>
@@ -277,7 +279,7 @@ typedef struct {
     float hlen, hturn;
 } Joint;
 
-typedef struct { int w, h; u8* rgba; u32 wrapS, wrapT, mipmap; uint64_t hash; u32 pixels; } Tex;
+typedef struct { int w, h; u8* rgba; u32 wrapS, wrapT, mipmap; uint64_t hash; u32 pixels; int paletted; } Tex;
 typedef struct { u32 key[4]; int index; } TexKey;
 
 typedef struct {
@@ -337,9 +339,10 @@ static void matrix_at(const Dat* t, u32 at, double* m)
 
 static int walk_joints(Model* m, u32 start, int parent, int depth)
 {
-    if (depth > 256) return 0;
+    if (depth > (dexhsd_force_clip == DEXHSD_MAP ? 4096 : 256)) return 0;   /* (a map's pieces can hang one under the other) */
     for (u32 at = start; at; at = d_ptr(&m->dat, at + 0x0c)) {
-        if (m->nj >= 4096) return 0;
+        if (m->nj >= (dexhsd_force_clip == DEXHSD_MAP ? 16384 : 4096)) return 0;   /* (a map: a joint per piece) */
+        if (dexhsd_force_clip == DEXHSD_MAP && joint_at(m, at) >= 0) break;   /* (XD's lab: a list that runs back into itself) */
         Joint* nj = realloc(m->joints, sizeof *nj * (size_t)(m->nj + 1));
         if (!nj) return 0;
         m->joints = nj;
@@ -427,13 +430,21 @@ static int read_texture(Model* m, u32 at)
         if (table <= t->n) { pal = t->d + table; np = t->n - table < count * 2 ? t->n - table : count * 2; }
     }
     const size_t want = texture_size((int)format, (int)w, (int)h), have = pixels <= t->n ? t->n - pixels : 0;
+    /* another image header over the same texels (a map's ground: 66 headers, 2 pictures, 250 MB decoded): that texture */
+    for (int i = 0; dexhsd_force_clip == DEXHSD_MAP && !tlut && i < m->ntex; i++)
+        if (m->tex[i].pixels == pixels && m->tex[i].w == (int)w && m->tex[i].h == (int)h && m->tex[i].wrapS == key[2] && m->tex[i].wrapT == key[3]
+            && m->tex[i].mipmap == (d_u32(t, image + 0x0c) != 0) && !m->tex[i].paletted) {
+            TexKey* nk = realloc(m->keys, sizeof *nk * (size_t)(m->nkeys + 1));
+            if (nk) { m->keys = nk; memcpy(m->keys[m->nkeys].key, key, sizeof key); m->keys[m->nkeys++].index = i; }
+            return i;
+        }
     u8* rgba = format <= 14 ? dexgx_decode((int)format, (int)w, (int)h, t->d + (pixels <= t->n ? pixels : t->n), want < have ? want : have, pal, np, pf) : NULL;
     int index = -1;
     if (rgba) {
         Tex* nt = realloc(m->tex, sizeof *nt * (size_t)(m->ntex + 1));
         if (!nt) { free(rgba); return -1; }
         m->tex = nt;
-        m->tex[m->ntex] = (Tex){ (int)w, (int)h, rgba, key[2], key[3], d_u32(t, image + 0x0c) != 0, want <= have ? xxh64(t->d + pixels, want) : 0, pixels };
+        m->tex[m->ntex] = (Tex){ (int)w, (int)h, rgba, key[2], key[3], d_u32(t, image + 0x0c) != 0, want <= have ? xxh64(t->d + pixels, want) : 0, pixels, tlut != 0 };
         index = m->ntex++;
     }
     TexKey* nk = realloc(m->keys, sizeof *nk * (size_t)(m->nkeys + 1));
@@ -1054,6 +1065,7 @@ static void tex_anim_walk(TWalk* w, u32 start, u32 jstart, int depth)
     }
 }
 
+static __thread int frame_limit = FRAME_LIMIT;   /* (MAX_FRAMES for dexhsd_hr_clip, which needs a clip whole) */
 static int bake_clip(Model* m, int index, Clip* c)
 {
     memset(c, 0, sizeof *c);
@@ -1062,7 +1074,7 @@ static int bake_clip(Model* m, int index, Clip* c)
     int full = m->lengths[index];
     if (full > MAX_FRAMES) full = MAX_FRAMES;
     if (full < 1) full = 1;
-    const int frames = full < FRAME_LIMIT ? full : FRAME_LIMIT, nj = m->nj;
+    const int frames = full < frame_limit ? full : frame_limit, nj = m->nj;
     c->frames = frames;
     c->values = malloc(sizeof(float) * (size_t)frames * (size_t)nj * 9);
     float* current = malloc(sizeof(float) * (size_t)nj * 9);
@@ -1618,6 +1630,9 @@ static void model_free(Model* m)
     memset(m, 0, sizeof *m);
 }
 
+__thread int dexhsd_scene_set, dexhsd_scene_sets;
+__thread int dexhsd_map_motion = -1;   /* (dexhsd.h: a map's scene holds many model sets) */
+
 /* hsd-model.js open, readJoints, readShapes and the animations' lengths */
 static int model_read(Model* m, const u8* pkx, size_t n, char* why, size_t ws)
 {
@@ -1642,9 +1657,11 @@ static int model_read(Model* m, const u8* pkx, size_t n, char* why, size_t ws)
         if (name < size && !strncmp((const char*)f + name, "scene_data", size - name) && memchr(f + name, 0, size - name)) { scene = be32_at(f, size, table + i * 8); found = 1; }
     }
     if (!found) { snprintf(why, ws, "its model file has no scene"); return 0; }
-    u32 sets[8];
-    if (!d_list(&m->dat, d_ptr(&m->dat, scene), sets, 1)) { snprintf(why, ws, "its model file has no model"); return 0; }
-    m->set = sets[0];
+    u32 sets[256];
+    const int nsets = d_list(&m->dat, d_ptr(&m->dat, scene), sets, 256);
+    dexhsd_scene_sets = nsets;
+    if (dexhsd_scene_set < 0 || dexhsd_scene_set >= nsets) { snprintf(why, ws, "its model file has no model"); return 0; }
+    m->set = sets[dexhsd_scene_set];
     m->first_joint = d_ptr(&m->dat, m->set);
     if (!walk_joints(m, m->first_joint, -1, 0)) { snprintf(why, ws, "its model's joints can't be read"); return 0; }
     read_constraints(m);
@@ -1713,7 +1730,8 @@ static void write_uniform(Out* o, const char* name, int kind, const double* v, i
 
 /* Customize's motions: the clip each battle motion slot plays first (hero-look.js slotClips), -1 for none, of the model made last; and the
  * clip to bake in place of the model's opening motion (-1: the opening motion) */
-int dexhsd_slot_clip[32], dexhsd_slot_count, dexhsd_force_clip = -1;
+__thread int dexhsd_slot_clip[32], dexhsd_slot_count, dexhsd_force_clip = -1;
+__thread uint64_t dexhsd_keep_textures;
 static void note_slots(const Model* m)
 {
     const u8* p = m->pkx; const size_t n = m->npkx;
@@ -1743,10 +1761,30 @@ int dexhsd_joint_count(const unsigned char* pkx, size_t n, int* joints)
     return 1;
 }
 
-static const float* given_values; static int given_frames, given_nj;   /* (heroretarget: set around a dexhsd_payload call) */
+static __thread const float* given_values; static __thread int given_frames, given_nj;   /* (heroretarget: set around a dexhsd_payload call) */
+/* hero-look.js previewTextures: the meshes drawn only with textures in dexhsd_keep_textures, moved to the front */
+static void keep_shapes(Model* m)
+{
+    int kept = 0;
+    for (int i = 0; i < m->nshape; i++) {
+        const Material* mt = &m->mats[m->shapes[i].material];
+        int ok = mt->nlayers > 0;
+        for (int l = 0; l < mt->nlayers; l++) {
+            const int t = mt->layers[l].texture;
+            ok &= t >= 0 && t < 64 && (dexhsd_keep_textures >> t & 1);
+        }
+        if (!ok) continue;
+        const Shape s = m->shapes[kept]; m->shapes[kept] = m->shapes[i]; m->shapes[i] = s;
+        kept++;
+    }
+    m->nshape = kept;
+}
+
+extern __thread int dexhsd_map_motion;
 unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, char* why, size_t ws)
 {
     Model m;
+    int nshape_all = 0;
     Program* progs = NULL; int nprog = 0;
     int* mesh_prog = NULL;
     double* matrices = NULL;
@@ -1755,18 +1793,25 @@ unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, 
     Out o = {0};
     u8* result = NULL;
     if (!model_read(&m, pkx, n, why, ws)) goto done;
+    nshape_all = m.nshape;
+    if (dexhsd_keep_textures) keep_shapes(&m);
     note_slots(&m);
     if (dexhsd_force_clip >= 0 && dexhsd_force_clip < m.nclips) m.motion = dexhsd_force_clip;
+    if (dexhsd_force_clip == DEXHSD_MAP) m.motion = dexhsd_map_motion < m.nclips ? dexhsd_map_motion : -1;   /* (a map: held still unless asked) */
 
     /* its opening motion */
     int have_clip;
     if (given_values) {   /* (heroretarget: a retargeted clip in place of a baked one) */
-        if (given_nj && given_nj != m.nj) { snprintf(why, ws, "this motion is for a model of %d joints, not %d", given_nj, m.nj); goto done; }
+        if (given_nj && given_nj != m.nj) { snprintf(why, ws, words("this motion is for a model of %d joints, not %d"), given_nj, m.nj); goto done; }
         const size_t count = (size_t)given_frames * (size_t)m.nj * 9;
         clip.values = malloc(sizeof(float) * count);
         if (clip.values) { memcpy(clip.values, given_values, sizeof(float) * count); clip.frames = given_frames; }
         have_clip = clip.values != NULL;
-    } else have_clip = m.motion >= 0 && bake_clip(&m, m.motion, &clip);
+    } else {
+        if (dexhsd_force_clip == DEXHSD_MAP) frame_limit = MAX_FRAMES;   /* (the lab's ball loops after 8 s, whole) */
+        have_clip = m.motion >= 0 && bake_clip(&m, m.motion, &clip);
+        frame_limit = FRAME_LIMIT;
+    }
     const int frames = have_clip ? clip.frames : 1;
 
     /* the materials as programs: one for each kind of mesh a material is drawn on */
@@ -1926,13 +1971,14 @@ unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, 
 done:
     for (int p = 0; p < nprog; p++) { free(progs[p].vertex); free(progs[p].fragment); }
     free(progs); free(mesh_prog); free(matrices);
+    if (nshape_all) m.nshape = nshape_all;   /* (the hidden meshes are freed with the rest) */
     clip_free(&clip); rig_free(&rig); model_free(&m);
     return result;
 }
 
 /* the images a model's texture animations swap in (a face as it blinks: hsd-model.js readAnimatedImages), each once by
  * its texels, after the model's own */
-static void anim_images(const Dat* t, u32 start, uint64_t* out, u32* pix, int* count, int max, int depth)
+static void anim_images(const Dat* t, u32 start, DexTexture* out, u32* pix, int* count, int max, int depth)
 {
     if (depth > 256) return;
     for (u32 anim = start; anim; anim = d_ptr(t, anim + 4)) {
@@ -1950,16 +1996,15 @@ static void anim_images(const Dat* t, u32 start, uint64_t* out, u32* pix, int* c
                     if (known || pixels > t->n || size > t->n - pixels) continue;
                     u8* rgba = format <= 14 ? dexgx_decode(format, w, h, t->d + pixels, size, NULL, 0, 0) : NULL;
                     if (!rgba) continue;
-                    free(rgba);
                     pix[*count] = pixels;
-                    out[(*count)++] = xxh64(t->d + pixels, size);
+                    out[(*count)++] = (DexTexture){ w, h, xxh64(t->d + pixels, size), rgba };
                 }
             }
         anim_images(t, d_ptr(t, anim), out, pix, count, max, depth + 1);
     }
 }
 
-int dexhsd_texture_hashes(const unsigned char* pkx, size_t n, uint64_t* out, int max)
+int dexhsd_textures(const unsigned char* pkx, size_t n, DexTexture* out, int max)
 {
     Model m;
     char why[8];
@@ -1968,7 +2013,10 @@ int dexhsd_texture_hashes(const unsigned char* pkx, size_t n, uint64_t* out, int
     if (!pix) return -1;
     if (model_read(&m, pkx, n, why, sizeof why)) {
         count = m.ntex < max ? m.ntex : max;
-        for (int i = 0; i < count; i++) { out[i] = m.tex[i].hash; pix[i] = m.tex[i].pixels; }
+        for (int i = 0; i < count; i++) {
+            out[i] = (DexTexture){ m.tex[i].w, m.tex[i].h, m.tex[i].hash, m.tex[i].rgba }; pix[i] = m.tex[i].pixels;
+            m.tex[i].rgba = NULL;   /* (the caller's now) */
+        }
         u32 roots[512];
         const int nr = d_list(&m.dat, d_ptr(&m.dat, m.set + 8), roots, 512);
         for (int r = 0; r < nr; r++) anim_images(&m.dat, roots[r], out, pix, &count, max, 0);
@@ -2048,4 +2096,35 @@ unsigned char* dexhsd_payload_with_values_nj(const unsigned char* hero, size_t h
 unsigned char* dexhsd_payload_with_values(const unsigned char* hero, size_t hn, const float* values, int frames, size_t* size, char* why, size_t ws)
 {
     return dexhsd_payload_with_values_nj(hero, hn, values, frames, 0, size, why, ws);
+}
+
+/* ---- herofiles.c (dexhr.h) */
+struct DexHr { Model m; HrModel v; unsigned char* pkx; };
+DexHr* dexhsd_hr_open(const unsigned char* pkx, size_t n, char* why, size_t ws)
+{
+    DexHr* h = calloc(1, sizeof *h);
+    if (!h || !(h->pkx = malloc(n ? n : 1))) { free(h); snprintf(why, ws, "out of memory"); return NULL; }
+    memcpy(h->pkx, pkx, n);
+    if (!model_read(&h->m, h->pkx, n, why, ws)) { dexhsd_hr_close(h); return NULL; }
+    if (!hr_view(&h->m, &h->v)) { dexhsd_hr_close(h); snprintf(why, ws, "out of memory"); return NULL; }
+    return h;
+}
+void dexhsd_hr_close(DexHr* h)
+{
+    if (!h) return;
+    hr_view_free(&h->v); model_free(&h->m); free(h->pkx); free(h);
+}
+const HrModel* dexhsd_hr_model(const DexHr* h) { return &h->v; }
+int dexhsd_hr_clips(const DexHr* h) { return h->m.nclips; }
+float* dexhsd_hr_clip(DexHr* h, int index, int* frames)
+{
+    Clip clip; memset(&clip, 0, sizeof clip);
+    if (index < 0 || index >= h->m.nclips) return NULL;
+    frame_limit = MAX_FRAMES;
+    const int ok = bake_clip(&h->m, index, &clip);
+    frame_limit = FRAME_LIMIT;
+    float* values = NULL;
+    if (ok) { values = clip.values; clip.values = NULL; *frames = clip.frames; }
+    clip_free(&clip);
+    return values;
 }

@@ -1,0 +1,168 @@
+# why (Switch): player report "when choosing my starters the name of the pokemon and picture dont match, like turtwig
+# had a treecko picture". A generations file made without the 3DS models (sd-extras.js without --models, every shipped
+# pokemon4*.bin) has no faces: such a Pokemon's row keeps its base's face key (Turtwig's base is Treecko, Grotle's
+# Grovyle ...), so the picker drew the base's face under the right name. The picker now asks the packs once per
+# species (make_pool) whether it has a face of its own (colo_pokemon_packs_own_face, both games) and draws "?" for one
+# that hasn't, without loading its base's face. Only the picker: the party, summary, PC and battle still show the
+# base's face for such a Pokemon. Also: a face's copy is flushed to the renderer (DCFlushRange, as the game's face
+# loader does): XD puts a face into a slot another face had, and sms_gx drew the old face there for up to 8 frames.
+# The PC unchanged (__SWITCH__).
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -136,6 +136,15 @@
+     return NULL;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) Whether a species has a face of its own: 0 for a pack's Pokemon whose generations file has no faces (made
++ * without the 3DS models): its row keeps its base's face (Turtwig Treecko's), which the starter picker leaves out */
++int colo_pokemon_packs_own_face(u32 id)
++{
++    Packed* p = pack_of(id);
++    return !p || p->face[0] != 0;
++}
++#endif
+ /* A species of a pack, for the randomizer: its choices stay among the game's own */
+ int colo_pokemon_packs_species(u32 id) { return pack_of(id) != NULL; }
+ /* A later generation's Pokemon (not a player's pack): the launcher puts each at its National Pokedex number + 26, from
+diff --git a/host/xd/packs.c b/host/xd/packs.c
+--- a/host/xd/packs.c
++++ b/host/xd/packs.c
+@@ -858,6 +858,19 @@
+     return 0;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) Whether a species has a face of its own: 0 for a pack's Pokemon whose generations file has no faces (made
++ * without the 3DS models), or whose faces poke_face can't have (faces_ready): its row keeps its base's face, which the
++ * starter picker leaves out */
++int colo_pokemon_packs_own_face(u32 id)
++{
++    Packed* p = pack_of(id);
++    if (!p) return 1;
++    faces_ready();
++    return p->face[0] != 0;
++}
++#endif
++
+ /* The game is opening a file (host/dvd.c): the ones that get our entries are made ready first */
+ void colo_pokemon_packs_open(int entry)
+ {
+diff --git a/host/starters.c b/host/starters.c
+--- a/host/starters.c
++++ b/host/starters.c
+@@ -61,6 +61,7 @@
+     MSG_GROUP = 0x7C8,
+     M_ASK = 1, M_FIRST, M_SECOND, M_HINT, M_CONFIRM, M_INFO, M_LEVEL, M_COUNT, DYNAMIC_FIRST = M_CONFIRM, TEXT_ROOM = 160,
+     M_LETTER = 0x100,   /* A to Z, 26 of them */
++    M_NONE = 0x180,     /* (Switch) a Pokemon with no face of its own: "?" */
+     LETTERS = 26,
+     /* a species' row of common_rel */
+ #if COLO_XD
+@@ -218,6 +219,9 @@
+     { M_SECOND, "Choose your second POKéMON." },
+ #endif
+     { M_HINT, "A: Choose   B: Back   L/R: Letter" },
++#ifdef __SWITCH__
++    { M_NONE, "?" },
++#endif
+ };
+ enum { FIXED = sizeof texts / sizeof texts[0], MADE = M_COUNT - DYNAMIC_FIRST, ENTRIES = FIXED + LETTERS + MADE };
+ static gptr msg_group, dynamic[M_COUNT];
+@@ -312,6 +316,13 @@
+ 
+ static u16 pool[MAX_SPECIES];
+ static u32 pool_n;
++#ifdef __SWITCH__
++static u8 own_face[MAX_SPECIES];   /* (Switch) by species: a face of its own (colo_pokemon_packs_own_face), asked once here */
++extern int colo_pokemon_packs_own_face(u32 species);
++#define OWN_FACE_ASK(id) (own_face[id] = (u8)(colo_pokemon_packs_own_face(id) != 0))
++#else
++#define OWN_FACE_ASK(id) ((void)0)
++#endif
+ static u16 sort_key[MAX_SPECIES][NAME_LEN];   /* a name to sort by: capitals, É as E, no spaces or marks */
+ static s32 letter_first[LETTERS];             /* the first index of each letter, -1 for none */
+ 
+@@ -351,6 +362,7 @@
+     for (u32 id = 1; id < count; id++) {
+         if (!national(id)) continue;
+         make_sort_key(id, sort_key[id]);
++        OWN_FACE_ASK(id);
+         u32 at = pool_n++;
+         while (at && before((u16)id, pool[at - 1])) { pool[at] = pool[at - 1]; at--; }
+         pool[at] = (u16)id;
+@@ -400,10 +412,25 @@
+ /* ---- faces: the game loads them, the picker keeps a copy of each ---- */
+ 
+ static gptr faces[MAX_SPECIES];   /* a texture of the port's, by species */
++#ifdef __SWITCH__
++/* (Switch) a copy's bytes are new to the renderer (as the face loader's own copies are, DCFlushRange): XD puts a face
++ * into a slot another face had, and sms_gx kept drawing that one until it looked at the bytes again */
++extern void DCFlushRange(gptr a, u32 n);
++#define FLUSH_FACE(t) DCFlushRange((t), FACE_BYTES)
++#else
++#define FLUSH_FACE(t) ((void)0)
++#endif
+ static u16 in_flight[IN_FLIGHT];  /* species asked for and not yet copied */
+ static gptr face_block;           /* room for every face of the pool */
+ static u32 faces_made;
+ 
++#ifdef __SWITCH__
++/* (Switch) A pack's Pokemon without a face of its own (its generations file has none) has its base's face in its row:
++ * Turtwig would show Treecko's. Such a one shows "?" (host/pokemonpacks.c, host/xd/packs.c). */
++#define OWN_FACE(s) own_face[s]   /* (asked once in make_pool: the packs find a species by scanning) */
++#else
++#define OWN_FACE(s) 1
++#endif
+ static u16 face_key(u32 species)
+ {
+ #if COLO_XD
+@@ -500,6 +527,7 @@
+     u32 levels = rd8(t + TEX_LEVELS);
+     for (u32 i = 0; i < levels && i < 8; i++) wr32(t + TEX_MIPS + i * 4, rd32(t + TEX_MIPS + i * 4) - tex);
+     if (rd32(t + TEX_TLUT)) wr32(t + TEX_TLUT, rd32(t + TEX_TLUT) - tex);
++    FLUSH_FACE(t);
+     return GStextureLoad(t);
+ }
+ 
+@@ -530,6 +558,7 @@
+     u32 levels = rd8(t + TEX_LEVELS);
+     for (u32 i = 0; i < levels && i < 8; i++) wr32(t + TEX_MIPS + i * 4, rd32(t + TEX_MIPS + i * 4) - tex);
+     if (rd32(t + TEX_TLUT)) wr32(t + TEX_TLUT, rd32(t + TEX_TLUT) - tex);
++    FLUSH_FACE(t);
+     return GStextureLoad(t);
+ }
+ #endif
+@@ -568,7 +597,7 @@
+             u32 i = (u32)(row * COLS + c);
+             if (i >= pool_n) break;
+             u16 s = pool[i];
+-            if (keep_stamp[s] != stamp && faces[s] != 1 && face_key(s)) { keep_stamp[s] = stamp; kept++; }
++            if (keep_stamp[s] != stamp && faces[s] != 1 && OWN_FACE(s) && face_key(s)) { keep_stamp[s] = stamp; kept++; }
+         }
+     }
+ #endif
+@@ -598,7 +627,7 @@
+             if (i >= pool_n) break;
+             u16 s = pool[i], key = face_key(s);
+             if (faces[s]) continue;
+-            if (!key) { faces[s] = 1; continue; }
++            if (!key || !OWN_FACE(s)) { faces[s] = 1; continue; }
+ #if COLO_XD
+             if (!menuFaceGetTexID(key)) { faces[s] = 1; continue; }
+             if (keep_stamp[s] != stamp) { wanted = IN_FLIGHT; break; }   /* past the faces kept */
+@@ -806,6 +835,13 @@
+             }
+             if (N_PICKS > 1 && pick.step == 1 && pool[i] == pick.chosen[0]) outline(x + 6, y + 6, CELL - 12, CELL - 12, 1, 0xFFFFFF00u | (a / 2));
+             s32 fx = x + (CELL - FACE) / 2, fy = y + (CELL - FACE) / 2;
++#ifdef __SWITCH__
++            if (faces[pool[i]] == 1) {   /* no face of its own: "?" */
++                quad(fx, fy, FACE, FACE, a * 0x40 / 255, a * 0x40 / 255);
++                PRINT(fx + (FACE - (GSmsgGetRect(MSG(M_NONE)) >> 16)) / 2, fy + FACE / 2 - 10, 0xFFFFFF00u | (a * 0xB0 / 255), MSG(M_NONE));
++                continue;
++            }
++#endif
+             if (!draw_face_texture(faces[pool[i]], fx, fy, FACE, a, 0)) quad(fx, fy, FACE, FACE, a * 0x70 / 255, a * 0x70 / 255);   /* not loaded yet */
+         }
+ 

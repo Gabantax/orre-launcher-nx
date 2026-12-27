@@ -1,0 +1,11 @@
+# why: Close Game started from the Homebrew menu ended on HOME; it returns to the Orre Launcher (horizon.c colo_switch_close_game)
+--- a/host/quitmenu.c	2026-12-20 02:06:21.974056531 +0100
++++ b/host/quitmenu.c	2026-12-20 02:06:21.989730943 +0100
+@@ -413,6 +413,7 @@
+     fflush(NULL);
+ #ifdef __SWITCH__
+     { extern void colo_gba_shutdown(void); colo_gba_shutdown(); }   /* the GBA saves: all that needs doing */
++    { extern void colo_switch_close_game(void); colo_switch_close_game(); }   /* (returns: to HOME) */
+     _exit(0);
+ #endif
+     GXPC_Shutdown();

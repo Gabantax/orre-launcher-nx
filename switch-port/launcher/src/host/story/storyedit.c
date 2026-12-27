@@ -2,6 +2,7 @@
  * src/story-editor-page.js, line for line where the game sees the result (se_compile is compileEdits). */
 #include "storyedit.h"
 #include "bytes.h"
+#include "words.h"   /* (its messages in the menu language) */
 #include "fsutil.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,7 +115,7 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
     d->extras = SE_GAME_EXTRAS;
     size_t len = 0;
     char* all = fs_read_all(path, &len);
-    if (!all) { snprintf(why, why_n, "There's no Story editor data on the SD card (%s): make it with switch-port/sd-extras.js on a PC from your disc.", path); return 0; }
+    if (!all) { snprintf(why, why_n, words("There's no Story editor data on the SD card (%s): make it with switch-port/sd-extras.js on a PC from your disc."), path); return 0; }
     int cs = 0, cl = 0, cm = 0, ci = 0, ct = 0, ch = 0, cw = 0, ca = 0, cr = 0, cc = 0, cg = 0, cv = 0, cx = 0, ck = 0, cp = 0;
     size_t blob_at = 0;
     d->blob = malloc(len / 2 + 1);
@@ -129,7 +130,7 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
         char* f[12];
         int n = fields(line, f, 12);
         const char* t = f[0];
-        if (!strcmp(t, "storydata")) { if (n < 3) break; copy(d->game, sizeof d->game, f[2]); d->xd = !strcmp(f[2], "xd"); }
+        if (!strcmp(t, "storydata")) { if (n < 3) break; copy(d->game, sizeof d->game, f[2]); d->xd = !strcmp(f[2], "xd"); d->extras = d->xd ? SE_XD_GAME_EXTRAS : SE_GAME_EXTRAS; }
         else if (!strcmp(t, "F") && n >= 4) { d->iv_random = atoi(f[1]); d->ability_random = atoi(f[2]); d->ev_max = atoi(f[3]); }
         else if (!strcmp(t, "S") && n >= 9) {
             GROW(d->species, d->nspecies, cs);
@@ -262,7 +263,7 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
     for (int i = 0; i < d->nitems; i++) if (d->items[i].id > 0 && d->items[i].id < 65536 && d->item_index[d->items[i].id] < 0) d->item_index[d->items[i].id] = (int16_t)i;
     for (int i = 0; i < d->ntrainers; i++) d->pair[i] = -1;
     for (int i = 0; i < d->nstages; i++) if (d->stages[i].t[1] >= 0) { d->pair[d->stages[i].t[0]] = (int16_t)d->stages[i].t[1]; d->pair[d->stages[i].t[1]] = (int16_t)d->stages[i].t[0]; }
-    if (!d->game[0] || !d->ntrainers || !d->nspecies) { snprintf(why, why_n, "The Story editor's data on the SD card (%s) is damaged: make it again with switch-port/sd-extras.js.", path); se_free(d); return 0; }
+    if (!d->game[0] || !d->ntrainers || !d->nspecies) { snprintf(why, why_n, words("The Story editor's data on the SD card (%s) is damaged: make it again with switch-port/sd-extras.js."), path); se_free(d); return 0; }
     return 1;
 nomem:
     free(all);
@@ -384,7 +385,54 @@ void se_unique_name(const SeStore* s, const char* base, char* out, size_t n)
     }
 }
 
-/* the versions in a file (versions.txt, import.txt) added to s: those whose id s hasn't; active: the file's, when s has none */
+/* A PC version (import.txt) against what s has: the version its lines go into (new, or put in a place's stead), or NULL
+ * when there is nothing to take. Places in turn: its id, then <id>-pc, <id>-pc-pc ... A place that has it already (the
+ * PC's `updated` no newer than the one it took, `imported`) ends it. One the PC changed since and the Switch didn't (its
+ * `updated` still the one taken) is replaced. One both changed keeps the Switch's edits, notes the PC's as taken, and the
+ * PC's go to the next place, a copy named "<name> (PC)". A version taken before `imported` was kept (0) counts as the
+ * Switch's changed when it is newer than the PC's, and as taken when the two are equal. */
+static SeVersion* merge_place(const SeData* d, SeStore* s, const char* id, long long created, long long updated, const char* name)
+{
+    char want[44];
+    copy(want, sizeof want, id);
+    /* the places both changed: marked as having taken the PC's only once it is beside them (a full store, or no room for
+     * another -pc, leaves them unmarked, so the next import tries again) */
+    SeVersion* kept[16];
+    int nkept = 0;
+#define TAKEN() do { for (int k = 0; k < nkept; k++) kept[k]->imported = updated; } while (0)
+    for (int depth = 0;; depth++) {
+        int at = -1;
+        for (int i = 0; i < s->n; i++) if (!strcmp(s->v[i]->id, want)) at = i;
+        SeVersion* old = at >= 0 ? s->v[at] : NULL;
+        if (old) {
+            const long long taken = old->imported;
+            if (taken ? updated <= taken : updated == old->updated) { if (!taken) old->imported = updated; TAKEN(); return NULL; }
+            const int switch_edited = taken ? old->updated != taken : old->updated > updated;
+            if (switch_edited) {
+                if (strlen(want) + 3 >= sizeof want || nkept >= 16) return NULL;   /* (no room for another -pc: the Switch's stays) */
+                kept[nkept++] = old;
+                strcat(want, "-pc");
+                continue;
+            }
+        } else if (s->n >= SE_MAX_VERSIONS) return NULL;
+        char nm[SE_NAME], base[SE_NAME];
+        if (old && depth) copy(nm, sizeof nm, old->name);   /* (a copy keeps its name) */
+        else if (depth) { snprintf(base, sizeof base, "%.*s (PC)", SE_NAME - 6, name); se_unique_name(s, base, nm, sizeof nm); }
+        else copy(nm, sizeof nm, name);
+        SeVersion* v = se_version_new(d, nm);
+        if (!v) return NULL;
+        copy(v->id, sizeof v->id, want);
+        v->created = created; v->updated = updated; v->imported = updated;
+        if (old) { se_version_free(old); s->v[at] = v; }
+        else s->v[s->n++] = v;
+        TAKEN();
+        return v;
+    }
+#undef TAKEN
+}
+
+/* the versions in a file added to s: versions.txt's (load: those whose id s hasn't), import.txt's (merge: merge_place);
+ * active: the file's, when s has none */
 static int store_read(const SeData* d, SeStore* s, const char* path, int merge)
 {
     char* all = fs_read_all(path, NULL);
@@ -402,6 +450,10 @@ static int store_read(const SeData* d, SeStore* s, const char* path, int merge)
         if (!strcmp(f[0], "active") && n >= 2) copy(file_active, sizeof file_active, strcmp(f[1], "-") ? f[1] : "");
         else if (!strcmp(f[0], "V") && n >= 5) {
             v = NULL;
+            if (merge) {
+                if ((v = merge_place(d, s, f[1], atoll(f[2]), atoll(f[3]), f[4]))) added++;
+                continue;
+            }
             int have = 0;
             for (int i = 0; i < s->n; i++) have |= !strcmp(s->v[i]->id, f[1]);
             if (have || s->n >= SE_MAX_VERSIONS) continue;
@@ -412,6 +464,7 @@ static int store_read(const SeData* d, SeStore* s, const char* path, int merge)
             s->v[s->n++] = v;
             added++;
         } else if (!v) continue;
+        else if (!strcmp(f[0], "i") && n >= 2) { if (!merge) v->imported = atoll(f[1]); }   /* i stamp: the PC's updated last taken */
         else if (!strcmp(f[0], "t") && n >= 4) {
             int t = se_trainer(d, f[1]), k = atoi(f[2]);
             if (t < 0 || k < 0 || k >= SE_TEAM) continue;
@@ -476,6 +529,7 @@ int se_store_save(const SeData* d, const SeStore* s, const char* path)
     for (int i = 0; i < s->n; i++) {
         const SeVersion* v = s->v[i];
         fprintf(f, "V\t%s\t%lld\t%lld\t%s\n", v->id, v->created, v->updated, v->name);
+        if (v->imported) fprintf(f, "i\t%lld\n", v->imported);
         for (int t = 0; t < d->ntrainers; t++) if (v->has_team[t])
             for (int k = 0; k < SE_TEAM; k++) { member_text(&v->teams[t][k], m, sizeof m); fprintf(f, "t\t%s\t%d\t%s\n", d->trainers[t].key, k, m); }
         for (int id = 1; id < SE_MAX_SHADOW_ID; id++) if (v->has_shadow[id]) { member_text(&v->shadows[id], m, sizeof m); fprintf(f, "s\t%d\t%s\n", id, m); }

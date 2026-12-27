@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the launcher (../../src) for the Switch: its pages, settings, labels, help texts and options (src/index.html),
-// what each choice sets for the game (src/port.js buildEnvironment, run here as the launcher runs it), its changelog,
+// what each choice sets for the game (src/port.js buildEnvironment, run here as the launcher runs it), its
 // versions and pictures, written as C data (launcher_data.c) for the Switch's screen (launcher/src/host/launcher.c).
 // switch.json says what differs on the console. A setting whose variables the pinned game does not read is left out.
 //   node launcher/gen.js [out-dir [game checkout]]   (setup.sh runs it before each build; default out: games/work/colosseum/launcher,
@@ -9,6 +9,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const os = require('node:os');
 
 const HERE = __dirname;
 const SP = path.dirname(HERE);                 // switch-port
@@ -50,7 +51,6 @@ function layoutPanes() {
 }
 const rendererJs = fs.readFileSync(path.join(SRC, 'renderer.js'), 'utf8');
 const pkg = JSON.parse(fs.readFileSync(path.join(REPO, 'package.json'), 'utf8'));
-const changelog = JSON.parse(fs.readFileSync(path.join(REPO, 'changelog.json'), 'utf8'));
 const pins = Object.fromEntries(fs.readFileSync(path.join(SP, 'pins.env'), 'utf8').split('\n')
   .filter(l => /^[A-Z_]+=/.test(l)).map(l => l.split('=')));
 
@@ -100,10 +100,6 @@ function textHeader() {
     if (!texts.get(u)) die(`the launcher uses T_${u}, but index.html has no text under the id ${u.replace(/_/g, '-')}`);
     out.push(`#define T_${u} ${JSON.stringify(texts.get(u))}`);
   }
-  // the room server's protocol of this launcher (src/online.js PROTOCOL): swonline.c says it, so a room lets the Switch in
-  const protocol = /^const PROTOCOL = (\d+);/m.exec(fs.readFileSync(path.join(SRC, 'online.js'), 'utf8'));
-  if (!protocol) die('src/online.js has no `const PROTOCOL = <n>;` any more: swonline.c needs the room protocol');
-  out.push(`#define LNC_ONLINE_PROTOCOL ${protocol[1]}`);
   const defines = gameDefines();
   for (const [name] of src.matchAll(/\bLNC_GAME_[A-Z0-9_]+/g))
     if (!defines.some(d => d.startsWith(`#define ${name} `))) die(`the launcher uses ${name}, but gen.js makes no such define (gameDefines)`);
@@ -128,23 +124,12 @@ function gameDefines() {
   const flags = {};
   for (const m of body.matchAll(/^\s*(\w+): bytes\.includes\('((?:\\.|[^'\\])*)'\)/gm))
     flags[m[1]] = src.includes(m[2].replace(/\\(.)/g, '$1')) ? 1 : 0;
-  for (const k of ['pickTime', 'storyExtras']) if (!(k in flags)) die(`src/main.js onlineFeatures has no ${k} marker any more`);
+  for (const k of ['storyExtras']) if (!(k in flags)) die(`src/main.js onlineFeatures has no ${k} marker any more`);
   const num = (re, what) => Number((src.match(re) || die(`the game has no ${what}`))[1]);
   battleVersion = num(/#define COLO_BATTLE_VERSION (\d+)/, 'COLO_BATTLE_VERSION (host/battleversion.h)');
   return [...Object.entries(flags).map(([k, v]) => `#define LNC_GAME_${k.toUpperCase()} ${v}`),
-    `#define LNC_GAME_BALLS ${num(/\bBALLS = (\d+),/, 'BALLS (host/crossplay.c)')}`,
-    `#define LNC_GAME_MOVECOMBOS ${stableHas('src/formats.js', 'moveSourceProblems')}`];
+    `#define LNC_GAME_BALLS ${num(/\bBALLS = (\d+),/, 'BALLS (host/crossplay.c)')}`];
 }
-// whether the stable release's launcher has a rule of its own (not the game's): where the sources are ahead of it, the Switch
-// enforces a rule only once stable players have it too. 0 when its source can't be read.
-function stableHas(file, marker) {
-  try {
-    return require('node:child_process').execFileSync('git', ['-C', path.dirname(SP), 'show', `${pins.STABLE_COMMIT}:${file}`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).includes(marker) ? 1 : 0;
-  } catch { return 0; }
-}
-// the launcher's version as shown: with its commit when its sources are ahead of the stable release's
-const aheadOfStable = () => pins.LAUNCHER_COMMIT && pins.LAUNCHER_COMMIT !== pins.STABLE_COMMIT ? pins.LAUNCHER_COMMIT.slice(0, 7) : '';
 
 // Ids index.html has that launcher/pc-ids.txt doesn't: new on the PC since the Switch was last brought up to it, to
 // port or leave out. The list as it is now goes to OUT/pc-ids.txt: copied over launcher/pc-ids.txt, it's taken as seen.
@@ -176,12 +161,19 @@ function settingsPanes(html = PINNED_HTML) {
     // (and a bare label round a checkbox and its text: the randomizer's generations, under the field before them)
     // (the feature a row needs, as the launcher marks it: data-feature on its label, its group's heading or its
     // settings-group; launcher.js shows it only for a game that has the feature, games.js)
-    const re = /<h2 class="group-title"([^>]*)>([\s\S]*?)<\/h2>|<label\b([^>]*)>([\s\S]*?)<\/label>|<div class="field[^"]*"><span>([^<]*)<small>([^<]*)<\/small>|<div class="settings-group" data-feature="([^"]*)"/g;
+    const re = /<h2 class="group-title"([^>]*)>([\s\S]*?)<\/h2>|<label\b([^>]*)>([\s\S]*?)<\/label>|<div class="field[^"]*"><span>([^<]*)<small>([^<]*)<\/small>|<div class="settings-group" data-feature="([^"]*)"|<input id="([\w-]+)" type="text"[^>]*>(?:<button id="([\w-]+)"[^>]*>([\s\S]*?)<\/button>)?/g;
     let field = null, groupFeature = '';
     const featureOf = a => ((a || '').match(/\bdata-feature="([^"]*)"/) || [])[1] || '';
     for (const mm of body.matchAll(re)) {
       const m = [mm[0], mm[2], ((mm[3] || '').match(/\bclass="([^"]*)"/) || [])[1], mm[4], mm[5], mm[6]];
       if (mm[7] !== undefined) { groupFeature = mm[7]; continue; }
+      // (a text box in a field, and the button beside it: the randomizer's Seed and New seed, randomizerRow)
+      if (mm[8] !== undefined) {
+        if (!field) die(`${mm[8]}: a text box outside a field`);
+        pane.rows.push({ id: mm[8], label: field.name, help: field.help, group, kind: 'text', feature: groupFeature,
+                         button: mm[9] ? { id: mm[9], label: clean(mm[10]) } : null });
+        continue;
+      }
       if (mm[2] !== undefined) { group = clean(mm[2]); groupFeature = featureOf(mm[1]); continue; }
       if (m[4] !== undefined) { field = { name: clean(m[4]), help: clean(m[5]) }; continue; }
       const cls = m[2] || '', inner = m[3];
@@ -215,7 +207,17 @@ function settingsPanes(html = PINNED_HTML) {
 }
 
 function heroColorHeader() {
-  const heroes = heroColors.HEROES.filter(hero => hero.playable !== false && !hero.imported && hero.regions?.length);
+  // (Rui and the motorcycle too: recoloured like the heroes, but never played as; herocolor.c sorts them as the PC does)
+  const heroes = heroColors.HEROES.filter(hero => !hero.imported && hero.regions?.length);
+  for (const hero of heroes) if (hero.playable === false && hero.regions.some(region => region.follows || region.strays || region.part))
+    die(`${hero.id} has a region that follows, strays or is a part: herocolor.c doesn't do that yet`);
+  // (switch.json heroColorLabels: a part named by what it repaints, where the PC's name says less; checked against the PC's parts)
+  const labels = cfg.heroColorLabels || {};
+  for (const [heroId, regions] of Object.entries(labels)) {
+    const hero = heroes.find(each => each.id === heroId) || die(`switch.json heroColorLabels: no hero ${heroId} in hero-colors.js`);
+    for (const id of Object.keys(regions)) if (!hero.regions.some(region => region.id === id)) die(`switch.json heroColorLabels: ${heroId} has no part ${id}`);
+  }
+  const labelOf = (hero, region) => (labels[hero.id] || {})[region.id] || region.label;
   const previewModel = (hero, game) => {
     const found = { ...hero, ...(hero[game] || {}) };
     const kind = found.stand ? 'stand' : 'battle';
@@ -233,10 +235,10 @@ function heroColorHeader() {
     '#include <stddef.h>',
     '#include <stdint.h>',
     'typedef struct { const char* file; uint32_t entry; int has_entry; } ColoHeroColorModel;',
-    'typedef struct { const char* id; const char* label; const char* part; const uint8_t (*seeds)[3]; size_t nseeds; const uint8_t (*keep)[3]; size_t nkeep; } ColoHeroColorRegion;',
+    'typedef struct { const char* id; const char* label; const char* part; const uint8_t (*seeds)[3]; size_t nseeds; const uint8_t (*keep)[3]; size_t nkeep; int face, body, one_patch; const double (*at)[4]; size_t nat; } ColoHeroColorRegion;',
     // (story[0] Colosseum's, story[1] XD's: hero-story.js STORY_MODELS, the models whose textures the game repaints)
     'typedef struct { const char* file; uint32_t entry; int has_entry; const uint8_t* indices; size_t nindices; } ColoHeroStoryModel;',
-    'typedef struct { const char* id; const char* label; unsigned games; const ColoHeroColorRegion* regions; size_t nregions; const uint8_t (*keep)[3]; size_t nkeep; ColoHeroColorModel preview_colosseum, preview_xd, stand_colosseum, stand_xd; const ColoHeroStoryModel* story[2]; size_t nstory[2]; } ColoHeroColorHero;',
+    'typedef struct { const char* id; const char* label; unsigned games; const ColoHeroColorRegion* regions; size_t nregions; const uint8_t (*keep)[3]; size_t nkeep; ColoHeroColorModel preview_colosseum, preview_xd, stand_colosseum, stand_xd; const ColoHeroStoryModel* story[2]; size_t nstory[2]; int companion, vehicle; const uint8_t (*keep_body)[3]; size_t nkeep_body; uint64_t preview_textures; } ColoHeroColorHero;',
   ];
   const storyText = (h, game) => {
     const list = STORY_MODELS[game]?.[h.id] || [];
@@ -258,6 +260,9 @@ function heroColorHeader() {
       seedArray(`colo_hero_${h}_${ident(region.id)}_keep`, region.keep || []);
     }
     seedArray(`colo_hero_${h}_keep`, hero.keep || []);
+    seedArray(`colo_hero_${h}_keep_body`, hero.keepBody || hero.keep || []);
+    for (const region of hero.regions) if (region.at)
+      lines.push(`static const double colo_hero_${h}_${ident(region.id)}_at[][4] = {${region.at.map(e => `{${e.join(',')}}`).join(',')}};`);
     // (Colosseum's preview is XD's model too: Wes's battle .pkx, which moves and reads quickly, where Colosseum's own
     // choice was his field model in field_common.fsys, with no motions; every model XD's preview picks is on both discs)
     lines.push(`static const ColoHeroColorModel colo_hero_${h}_preview_colosseum = ${modelText(previewModel(hero, 'xd'))};`);
@@ -268,7 +273,7 @@ function heroColorHeader() {
     for (const region of hero.regions) {
       const seeds = region.seeds || [];
       const keep = region.keep || [];
-      lines.push(`  {"${region.id}","${region.label}","${region.part || ''}",colo_hero_${h}_${ident(region.id)}_seeds,${seeds.length},colo_hero_${h}_${ident(region.id)}_keep,${keep.length}},`);
+      lines.push(`  {"${region.id}","${labelOf(hero, region)}","${region.part || ''}",colo_hero_${h}_${ident(region.id)}_seeds,${seeds.length},colo_hero_${h}_${ident(region.id)}_keep,${keep.length},${region.face ? 1 : 0},${region.body === false ? 0 : 1},${region.onePatch ? 1 : 0},${region.at ? `colo_hero_${h}_${ident(region.id)}_at,${region.at.length}` : 'NULL,0'}},`);
     }
     lines.push('};');
   }
@@ -277,7 +282,7 @@ function heroColorHeader() {
   for (const hero of heroes) {
     const [sc, sx] = story.get(hero.id);
     const games = !hero.games ? 3 : hero.games.reduce((mask, game) => mask | (game === 'xd' ? 2 : 1), 0);
-    lines.push(`  {"${hero.id}","${hero.label}",${games},colo_hero_${ident(hero.id)}_regions,${hero.regions.length},colo_hero_${ident(hero.id)}_keep,${(hero.keep || []).length},colo_hero_${ident(hero.id)}_preview_colosseum,colo_hero_${ident(hero.id)}_preview_xd,colo_hero_${ident(hero.id)}_stand_colosseum,colo_hero_${ident(hero.id)}_stand_xd,{${sc.name},${sx.name}},{${sc.n},${sx.n}}},`);
+    lines.push(`  {"${hero.id}","${hero.label}",${games},colo_hero_${ident(hero.id)}_regions,${hero.regions.length},colo_hero_${ident(hero.id)}_keep,${(hero.keep || []).length},colo_hero_${ident(hero.id)}_preview_colosseum,colo_hero_${ident(hero.id)}_preview_xd,colo_hero_${ident(hero.id)}_stand_colosseum,colo_hero_${ident(hero.id)}_stand_xd,{${sc.name},${sx.name}},{${sc.n},${sx.n}},${hero.companion ? 1 : 0},${hero.vehicle ? 1 : 0},colo_hero_${ident(hero.id)}_keep_body,${(hero.keepBody || hero.keep || []).length},0x${(hero.previewTextures || []).reduce((mask, i) => mask | 1n << BigInt(i), 0n).toString(16)}ull},`);
   }
   const walk = heroColors.MOTIONS.find(motion => motion.id === 'walk').field, run = heroColors.MOTIONS.find(motion => motion.id === 'run').field;
   // (heroretarget.c: the models Wes's motions are moved from, raw as hero-look.js fromWes reads them (not the drawn ones), and each hero's battle model as drawn)
@@ -338,6 +343,12 @@ function randomizerRow(r, base, read) {
     if (!read.has('COLO_RANDOMIZER')) return 'the pinned game does not read COLO_RANDOMIZER';
     return { kind: 'switch', launcherOnly: false, keys: ['COLO_RANDOMIZER'], opts: [
       { value: 'false', raw: false, label: 'Off', env: '' }, { value: 'true', raw: true, label: 'On', env: 'COLO_RANDOMIZER=@RANDOMIZER@' }] };
+  }
+  // the seed (launcher.txt randomizerSeed, launcher.c rand_seed): shown, typed with the keyboard (LK_TEXT), and the
+  // button beside it (New seed, LK_BUTTON) makes a new one; switch.json textRows adds what the Switch says to them
+  if (r.id === 'randomizerSeed') {
+    if (!read.has('COLO_RANDOMIZER')) return 'the pinned game does not read COLO_RANDOMIZER';
+    return { kind: 'text', launcherOnly: true, keys: [], opts: [{ value: '', raw: '', label: '', env: '' }] };
   }
   const opt = RZ.OPTIONS[r.id], gen = RZ.GENERATIONS[r.id];
   if (opt === undefined && gen === undefined) return undefined;   // not one of the randomizer's
@@ -440,10 +451,18 @@ function build() {
       if (r.feature && !GAMES.supports(GAME_ID, r.feature)) { left.push(`${r.id} (${GAME_ID} has no ${r.feature})`); continue; }
       const rz = sdRow(r, read) ?? randomizerRow(r, base, read);
       if (typeof rz === 'string') { left.push(`${r.id} (${rz})`); continue; }
+      if (!rz && r.kind === 'text') { left.push(`${r.id} (a text box the Switch has no use for yet)`); continue; }
       if (rz) {
         const later = /^generation(\d)Pokemon$/.exec(r.id);
         const dv = later ? String((base.generationPokemon || []).includes(Number(later[1]))) : String(cfg.defaults[r.id] ?? base[r.id]);
         const d = rz.opts.findIndex(o => o.value === dv);
+        if (rz.kind === 'text') {
+          const more = (cfg.textRows || {})[r.id] || die(`${r.id}: a text box with no switch.json textRows entry`);
+          const plus = (h, after) => after ? (h ? `${h} ${after}` : after) : h;
+          tab.rows.push({ id: r.id, label: r.label, help: plus(r.help, more.helpAfter), group: r.group, kind: 'text', opts: rz.opts, def: 0, launcherOnly: true, keys: [] });
+          if (r.button) tab.rows.push({ id: r.button.id, label: r.button.label, help: plus('', more.buttonHelp), group: r.group, kind: 'button', opts: rz.opts, def: 0, launcherOnly: true, keys: [] });
+          continue;
+        }
         tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: rz.kind, opts: rz.opts, def: d < 0 ? 0 : d, launcherOnly: rz.launcherOnly, keys: rz.keys });
         continue;
       }
@@ -624,6 +643,45 @@ function scaled(img, w, h) {
   return { w, h, px: out };
 }
 
+// A PNG of 8-bit RGB, every line filter 0 (none): what the Jukebox's reader takes (jukeboxpage.h jb_png)
+function writePng(img) {
+  const raw = Buffer.alloc((img.w * 3 + 1) * img.h);
+  for (let y = 0; y < img.h; y++) for (let x = 0; x < img.w; x++)
+    for (let c = 0; c < 3; c++) raw[y * (img.w * 3 + 1) + 1 + x * 3 + c] = img.px[(y * img.w + x) * 4 + c];
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8); head.writeUInt32BE(data.length, 0); head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
+    return Buffer.concat([head, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(img.w, 0); ihdr.writeUInt32BE(img.h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw, { level: 9 })), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// The Jukebox's two game tiles (352x96 on the 1280x720 screen, kept at 2x for docked): bands of the launcher's own
+// backdrops, written to the SD folder (orre-launcher/art/), not into the NRO. y: the band's top in the 1672x941 painting
+// (Colosseum: the locomotive's body and stacks; XD: the Libra's name, its funnels and the moon).
+function tileArt() {
+  const W = 704, H = 192;
+  const files = [['colosseum', 'launcher-bg.png', 210], ['xd', 'xd-launcher-bg.png', 64]].map(([id, name, top]) => {
+    const img = readPng(path.join(SRC, 'assets', name));
+    const bh = Math.round(img.w * H / W), y0 = Math.min(Math.max(0, top), img.h - bh);
+    const band = { w: img.w, h: bh, px: img.px.subarray(y0 * img.w * 4, (y0 + bh) * img.w * 4) };
+    return [`${id}-tile.png`, writePng(scaled(band, W, H))];
+  });
+  const po = path.dirname(path.dirname(SP));
+  const dirs = [path.join(SP, 'sd-card', 'switch', 'orre-launcher', 'art')];
+  for (const root of [path.join(po, 'switch-sd', 'switch', 'orre-launcher'), path.join(os.homedir(), '.local', 'share', 'citron', 'sdmc', 'switch', 'orre-launcher')])
+    if (fs.existsSync(root)) dirs.push(path.join(root, 'art'));
+  for (const dir of dirs) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const [name, data] of files) {
+      const file = path.join(dir, name);
+      if (!fs.existsSync(file) || !fs.readFileSync(file).equals(data)) fs.writeFileSync(file, data);
+    }
+  }
+  console.log(`gen.js: Jukebox tiles (${W}x${H}) in ${dirs.join(', ')}`);
+}
+
 // ---------------------------------------------------------------- C
 const used = new Set([0x2605, 0x2606, 0x2640, 0x2642, 0x25B6, 0x2190, 0x2192, 0x2191, 0x2193, 0x2713, 0x00B7,
   0x25B8, 0x25BE, 0x203A, 0x20BD, 0x2014]);   /* (the screen's own signs; ▸ ▾ › ₽ —: the Story editor's, storypage.h) */
@@ -650,17 +708,12 @@ function main() {
   });
   fs.rmSync(path.join(OUT, 'launcher-bg.rgba'), { force: true });
   fs.writeFileSync(path.join(OUT, 'brand-mark.rgba'), mark.px);
-  // the language packs the launcher offers (src/language-packs.json, XD's src/xd-language-packs.json), for launcher.c's own download
-  const langTable = (name, game) => `static const LangPack ${name}[] = {\n` + LP.catalogFor(game).packs.map(k =>
-    `  { ${[k.code, k.name, k.url, k.sha256].map(x => JSON.stringify(x)).join(', ')}, ${k.size} },\n`).join('') + '  { 0, 0, 0, 0, 0 }\n};\n';
-  fs.writeFileSync(path.join(OUT, 'launcher_langs.h'), '/* generated by switch-port/launcher/gen.js from the language pack catalogs: do not edit */\n' +
-    'typedef struct { const char *code, *name, *url, *sha256; unsigned size; } LangPack;\n' + langTable('LANG_PACKS', 'colosseum') + langTable('LANG_PACKS_XD', 'xd'));
-  require('./shadow-story-gen.js')();   // (src/host/shadowtrade_story.h: it is part of the source, so it is made again in place)
+  tileArt();
   fs.writeFileSync(path.join(OUT, 'launcher_tables.h'), require('./tables.js')(SRC));   // (teambuild.c's lists from formats.js and crossplay.js)
   const hash = require('node:crypto').createHash('sha1').update(mark.px).digest('hex').slice(0, 12);
 
   const c = [];
-  c.push('/* generated by switch-port/launcher/gen.js from the launcher (src/index.html, src/port.js, changelog.json, package.json,');
+  c.push('/* generated by switch-port/launcher/gen.js from the launcher (src/index.html, src/port.js, package.json,');
   c.push(' * src/assets) and switch-port/launcher/switch.json: do not edit, change those instead */');
   c.push('#ifdef __SWITCH__', '#include "launcher.h"', '');
   for (const t of tabs) t.rows.forEach(r => { r.sym = 'o_' + r.id.replace(/\W/g, '_'); });
@@ -668,7 +721,7 @@ function main() {
     c.push(`static const LOpt ${r.sym}[] = {\n` + r.opts.map(o => `    {${q(o.value)}, ${q(o.label)}, ${q(o.env)}},`).join('\n') + '\n};');
   c.push('const LRow lnc_rows[] = {');
   for (const t of tabs) for (const r of t.rows)
-    c.push(`    {${q(r.id)}, ${q(r.label)}, ${q(r.help)}, ${q(r.group)}, ${{ switch: 'LK_SWITCH', select: 'LK_SELECT', range: 'LK_RANGE' }[r.kind]}, ${r.launcherOnly ? 1 : 0}, ${r.opts.length}, ${r.def}, ${r.lock ?? -1}, ${r.sym}, ${r.dep ?? -1}, ${r.depMask ?? 0}u},`);
+    c.push(`    {${q(r.id)}, ${q(r.label)}, ${q(r.help)}, ${q(r.group)}, ${{ switch: 'LK_SWITCH', select: 'LK_SELECT', range: 'LK_RANGE', text: 'LK_TEXT', button: 'LK_BUTTON' }[r.kind]}, ${r.launcherOnly ? 1 : 0}, ${r.opts.length}, ${r.def}, ${r.lock ?? -1}, ${r.sym}, ${r.dep ?? -1}, ${r.depMask ?? 0}u},`);
   c.push('};');
   let first = 0;
   c.push('const LTab lnc_tabs[] = {');
@@ -677,17 +730,6 @@ function main() {
   c.push(`const char* const lnc_override_id = ${q(cfg.locked ? cfg.locked.override.id : '')};`);
   c.push(`const char* const lnc_locked_note = ${q(cfg.locked ? cfg.locked.override.lockedNote : '')};`);
   c.push(`const short lnc_env_order[] = {${order.join(', ')}};`, '');
-
-  // what's new: the releases, newest first, as the launcher's changelog shows them
-  const rel = [];
-  const beta = changelog.beta || {};
-  if ((beta.launcher || []).length || (beta.game || []).length)
-    rel.push({ v: 'Beta', d: 'Not released yet', l: beta.launcher || [], g: beta.game || [], gv: '' });
-  for (const r of changelog.releases || []) rel.push({ v: 'v' + r.version, d: r.date || '', l: r.launcher || [], g: (r.game && r.game.changes) || [], gv: (r.game && r.game.version) || '', title: r.title || '' });
-  c.push('const LRelease lnc_releases[] = {');
-  for (const r of rel.slice(0, 40))
-    c.push(`    {${q(r.v)}, ${q(r.d)}, ${q(r.title || '')}, ${q(r.gv)}, ${q(r.l.join('\n'))}, ${q(r.g.join('\n'))}},`);
-  c.push('};', `const int lnc_nreleases = ${Math.min(40, rel.length)};`, '');
 
   // the games (src/games.js), as the Play page's picker shows them (src/index.html's game tabs, style.css's "Switch" pill)
   const games = require(path.join(SRC, 'games.js'));
@@ -755,15 +797,10 @@ function main() {
   const eyebrow = require(path.join(SRC, 'games.js')).GAMES.colosseum.title;   /* (launcher.c shows the game's own) */
   const header = textHeader();   // (first: it reads the game's battle version)
   const s = {
-    launcher_version: 'v' + pkg.version,   /* (sent to rooms: as the PC sends it) */
-    shown_version: 'v' + pkg.version + (aheadOfStable() && ` +git ${aheadOfStable()}`), game_pin: `${(pins.PORT_COMMIT || '').slice(0, 7)} (battle ${battleVersion})`, decomp_pin: (pins.DECOMP_COMMIT || '').slice(0, 7),
-    // the games' commits as co-op matches them (src/together.js coopBuild: the game's id and 16 of its commit)
-    colosseum_commit: (pins.PORT_COMMIT || '').slice(0, 16), xd_commit: (pins.XD_PORT_COMMIT || pins.PORT_COMMIT || '').slice(0, 16),
     eyebrow: clean(eyebrow), home_title: homeTitle, ready, play,
     settings: 'Settings', saves_title: byId('saves-title') || 'Saves', saves_intro: clean((html.match(/<h1 id="saves-title">[^<]*<\/h1><p>([^<]*)<\/p>/) || [])[1]),
     saved_games: 'Saved games', backup_saves: byId('backup-saves', 'button') || 'Back up saves', restore_saves: byId('restore-saves', 'button') || 'Restore backup',
     restore_pick: clean((html.match(/<label class="backup-picker"><span>([^<]*)<\/span>/) || [])[1]) || 'Restore a backup',
-    changelog_title: byId('changelog-title') || "What's new", changelog_subtitle: byId('changelog-subtitle') || '',
     // the top bar's name (Orre Launcher) and its tag (Colosseum + XD) apart, as the launcher shows them
     brand: [clean(((html.match(/<span class="brand-name">([\s\S]*?)<\/span>/) || [])[1] || '').replace(/<small[\s\S]*?<\/small>/, '')),
             clean((html.match(/<small class="brand-games">([\s\S]*?)<\/small>/) || [])[1])].filter(Boolean).join(' · ')
@@ -786,31 +823,6 @@ function main() {
   const reasons = Function('return ' + (rendererJs.match(/return \((\{[^}]*'before-play'[^}]*\})\)/) || die('no backup reasons in renderer.js'))[1])();
   c.push('const LReason lnc_reasons[] = {' + Object.entries(reasons).map(([k, v]) => `{${q(k)}, ${q(v)}}`).join(', ') + '};');
   c.push(`const int lnc_nreasons = ${Object.keys(reasons).length};`);
-  // the same data for the JS launcher (switch-port/js-test): its pages are built from this, so a new PC setting, game or release
-  // shows up there without code
-  fs.writeFileSync(path.join(OUT, 'launcher-data.json'), JSON.stringify({
-    games: gameIds.map(id => ({ id, name: games.GAMES[id].name, shortName: games.GAMES[id].shortName, discId: games.GAMES[id].discId,
-      dir: (cfg.roots || {})[id], nro: cfg.games[id],
-      saves: id === 'xd' ? '/data/colo-port/xd/card-a' : '/data/colo-port/card-a' })),   // (as launcher.c's gctx)
-    tabs: tabs.map(t => ({ name: t.name, rows: t.rows.map(r => ({ id: r.id, label: r.label, help: r.help, group: r.group, kind: r.kind,
-      launcherOnly: !!r.launcherOnly, def: r.def, lock: r.lock ?? -1, dep: r.dep ?? -1, depMask: r.depMask ?? 0, opts: r.opts })) })),
-    order,
-    releases: rel.slice(0, 40),
-    // the PC launcher's top bar, in its order, for the games that have each page's feature (src/games.js)
-    pages: [...html.matchAll(/<button id="(nav-[a-z]+|settings-cog)" class="nav-tab[^"]*"([^>]*)>([\s\S]*?)<\/button>/g)].map(m => ({
-      id: m[1].replace(/^nav-/, '').replace('settings-cog', 'settings'), feature: (m[2].match(/data-feature="(\w+)"/) || [])[1] || '',
-      label: clean((m[3].match(/<span>([^<]*)<\/span>/) || [])[1]) || (m[2].match(/aria-label="([^"]+)"/) || [])[1] || m[1] }))
-      .filter(p => !p.feature || games.GAMES[GAME_ID].features.includes(p.feature)),
-    texts: Object.fromEntries(indexTexts()),
-    server: (fs.readFileSync(path.join(SRC, 'telemetry.js'), 'utf8').match(/const TELEMETRY_URL = '([^']+)'/) || die('no TELEMETRY_URL in src/telemetry.js'))[1],
-    coopBuild: `${GAME_ID}-${(GAME_ID === 'xd' ? s.xd_commit : s.colosseum_commit)}`,   // (src/together.js coopBuild)
-    // what launcher.c puts together at Play besides the rows' lines (randomizer bits, the later generations' file, the Move Relearner's)
-    rand: { bits: randBits.map(b => ({ id: b.id, bit: b.bit, generation: b.gen })), parts, gameGens: Object.values(RZ.GENERATIONS).filter(g => g <= 4).reduce((a, b) => a | b, 0) },
-    generations: gameVariables().has('COLO_POKEMON_PACKS'),
-    relearner: Buffer.from(relBin).toString('base64'),
-    str: s, autoBackup: { label: clean(ab[1]) || 'Back up automatically', help: clean(ab[2]) }, reasons,
-    override: cfg.locked ? { id: cfg.locked.override.id, note: cfg.locked.override.lockedNote } : null,
-  }));
   c.push(`const int lnc_extra_cp[] = {${[...used].sort((a, b) => a - b).join(', ')}};`, `const int lnc_nextra = ${used.size};`);
   c.push('', `/* the launcher's mark (${hash}): RGBA */`);
   c.push(`__asm__(".section .rodata\\n.balign 16\\n.globl lnc_mark_rgba\\nlnc_mark_rgba:\\n.incbin \\"${path.join(OUT, 'brand-mark.rgba')}\\"\\n.text\\n");`);
@@ -823,8 +835,8 @@ function main() {
     c.push(`const int lnc_bg_${id}_w = ${image.w}, lnc_bg_${id}_h = ${image.h};`);
   }
   c.push('#endif', '');
-  // the NRO's version, as the launcher's (link_switch.py reads it)
-  fs.writeFileSync(path.join(OUT, 'version.txt'), pkg.version + (aheadOfStable() && `+${aheadOfStable()}`) + '\n');   // (15 letters at most)
+  // the NROs show no version (link_switch.py reads it)
+  fs.writeFileSync(path.join(OUT, 'version.txt'), '\n');
   const text = c.join('\n');
   const file = path.join(OUT, 'launcher_data.c');
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
@@ -836,7 +848,7 @@ function main() {
   const colorsFile = path.join(OUT, 'hero-colors-data.h');
   const colorsText = heroColorHeader();
   if (!fs.existsSync(colorsFile) || fs.readFileSync(colorsFile, 'utf8') !== colorsText) fs.writeFileSync(colorsFile, colorsText);
-  console.log(`gen.js: ${tabs.map(t => `${t.name} ${t.rows.length}`).join(', ')}; ${rel.length} releases`);
+  console.log(`gen.js: ${tabs.map(t => `${t.name} ${t.rows.length}`).join(', ')}`);
   console.log('gen.js: left out on the Switch: ' + left.join('; '));
 }
 main();

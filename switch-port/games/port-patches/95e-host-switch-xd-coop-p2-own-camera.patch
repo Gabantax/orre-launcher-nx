@@ -1,0 +1,255 @@
+# why (Switch, XD split-screen co-op): player 2's camera moved when only the hero walked (console 2026-12-22): player 2's
+# view was the hero's camera moved by player 2's offset, and the floor's field cameras set that camera's height,
+# distance and turn by the hero's place. Player 2 now has a camera of their own, made the field camera's way from their
+# place (decomp patch 99e), for the replay, the DObj cull, the bound test, the shadow distance and player 2's stick.
+# COLO_COOP_P2_CAMERA=0: the hero's camera moved, as before.
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -104,6 +104,10 @@
+ static f32 p2_push;   /* how far player 2's stick asked them to step last frame (0: it didn't) */
+ static int logging(void) { static int l = -1; if (l < 0) l = getenv("COLO_COOP_DEBUG") != NULL; return l; }
+ static gptr vec(int i) { if (!scratch) scratch = colo_low_alloc(0x200); return scratch + (u32)i * 16; }
++#ifdef __SWITCH__
++static void p2_cam_step(void);
++static f32 p2_cam_turn(void);
++#endif
+ static void getv(gptr v, f32* o) { o[0] = rdf32(v); o[1] = rdf32(v + 4); o[2] = rdf32(v + 8); }
+ static void setv(gptr v, const f32* o) { wrf32(v, o[0]); wrf32(v + 4, o[1]); wrf32(v + 8, o[2]); }
+ 
+@@ -400,9 +404,14 @@
+         const f32 fx = fabsf((f32)x) / 28.0f, fy = fabsf((f32)y) / 28.0f;
+         f32 speed = sqrtf(fx * fx + fy * fy);
+         if (speed > 2.0f) speed = 2.0f;
+-        peopleRotateToAngle(P2_GROUP, P2_ID, cameraGetRotY() + atan2f((f32)x, (f32)y), speed);
+ #ifdef __SWITCH__
+-        p2_turn(cameraGetRotY() + atan2f((f32)x, (f32)y), speed);
++        const f32 cam_turn = p2_cam_turn();   /* (the stick along player 2's own camera) */
++#else
++        const f32 cam_turn = cameraGetRotY();
++#endif
++        peopleRotateToAngle(P2_GROUP, P2_ID, cam_turn + atan2f((f32)x, (f32)y), speed);
++#ifdef __SWITCH__
++        p2_turn(cam_turn + atan2f((f32)x, (f32)y), speed);
+ #endif
+         const f32 walk = rdf32(work + 0x20), run = rdf32(work + 0x24);
+         f32 dist;
+@@ -669,6 +678,9 @@
+     open_p2();
+     if (!p2_open()) return;
+     if (free && cameraGetType() == 0) field_stamp = VIGetRetraceCount();
++#ifdef __SWITCH__
++    if (free && cameraGetType() == 0) p2_cam_step();
++#endif
+ 
+     if (drive_end(free) && free) { p2_stand(); return; }
+     static int was_free;
+@@ -971,9 +983,15 @@
+     nkept++;
+ }
+ 
++#ifdef __SWITCH__
++static int p2_view(f32* c, f32* w, f32* off, int fresh);
++#endif
+ /* C: from the hero's view space to player 2's, their camera being the hero's moved by d (world) */
+ static void view_fix(f32* c)
+ {
++#ifdef __SWITCH__
++    if (p2_view(c, NULL, NULL, 1)) return;   /* (Switch) player 2's own camera */
++#endif
+     f32 p1[3], p2[3];
+     GSmodelGetPosition(hero_model(), vec(14)); getv(vec(14), p1);
+     GSmodelGetPosition(p2_model(), vec(15)); getv(vec(15), p2);
+@@ -1044,22 +1062,20 @@
+ {
+     static u32 at = 0xFFFFFFFFu;
+     static int on;
+-    static f32 v[4];
++    static f32 v[13];
+     const u32 now = VIGetRetraceCount();
+     if (now != at) {
+         at = now;
+         on = splitting();
+         if (on) {
+-            f32 c[12];
+             float r[4];
+-            view_fix(c);
+-            v[0] = c[3]; v[1] = c[7]; v[2] = c[11];
++            view_fix(v);   /* (95e: the rows from the hero's view space to player 2's) */
+             view_rect(1, r);
+             const f32 s = r[2] > 0.0f ? r[3] / r[2] : 1.0f;
+-            v[3] = s > 0.0f && s < 1.0f ? 1.0f / s : 1.0f;
++            v[12] = s > 0.0f && s < 1.0f ? 1.0f / s : 1.0f;
+         }
+     }
+-    if (on) for (int i = 0; i < 4; i++) wrf32(out + 4 * (u32)i, v[i]);
++    if (on) for (int i = 0; i < 13; i++) wrf32(out + 4 * (u32)i, v[i]);
+     return on;
+ }
+ #endif
+@@ -1077,7 +1093,7 @@
+     if (now != at) {
+         at = now;
+         on = splitting();
+-        if (on) {
++        if (on && !p2_view(NULL, NULL, d, 0)) {
+             f32 p1[3], p2[3];
+             GSmodelGetPosition(hero_model(), vec(14)); getv(vec(14), p1);
+             GSmodelGetPosition(p2_model(), vec(15)); getv(vec(15), p2);
+@@ -1093,8 +1109,7 @@
+ /* (Switch) the bound test of a split screen, for both views: retail leaves a model out of view unanimated and undrawn
+  * (GSmodel.cpp _modelPreUpdate, flag 0x4000000), and shadow volumes and particle bounds the same way. Upstream counts
+  * every bound as in view while split, so every model of the floor was animated and drawn each frame. Here a bound is
+- * in view if the hero's view (its x room widened as GXPC_SetSplitProj widens it) or player 2's (the hero's camera moved
+- * by colo_coop_cam2_offset) sees it, in GSboundIsInViewFast's own way (GSbound.cpp). COLO_COOP_BOUND_VIEWS=0: all in
++ * in view if the hero's view (its x room widened as GXPC_SetSplitProj widens it) or player 2's (p2_view) sees it, in GSboundIsInViewFast's own way (GSbound.cpp). COLO_COOP_BOUND_VIEWS=0: all in
+  * view, as upstream. */
+ extern void GSboundGetMinMax(gptr b, gptr mn, gptr mx, u8 scale, u8 rot, u8 trans, u8 ignore_root);
+ extern s32 GSgfxProjectFastList(gptr points, gptr screen, u32 count);
+@@ -1110,9 +1125,8 @@
+     if (!on) return 1;
+     if (!buf) buf = colo_low_alloc(0x100);   /* 8 points +0, 8 screen points +0x60, min +0xC0, max +0xCC, offset +0xD8 */
+     if (!buf) return 1;
+-    f32 d[3], mm[6];
+-    if (!colo_coop_cam2_offset(buf + 0xD8)) return 1;
+-    for (int i = 0; i < 3; i++) d[i] = rdf32(buf + 0xD8 + 4 * (u32)i);
++    f32 mm[6], wm[12];
++    if (!p2_view(NULL, wm, NULL, 0)) return 1;   /* (95e) a world point as the hero's camera would show it for player 2's */
+     float r[4];
+     view_rect(1, r);
+     const f32 s = r[2] > 0.0f ? r[3] / r[2] : 1.0f;
+@@ -1120,9 +1134,11 @@
+     GSboundGetMinMax(bound, buf + 0xC0, buf + 0xCC, 1, 1, 1, 0);
+     for (int i = 0; i < 6; i++) mm[i] = rdf32(buf + 0xC0 + 4 * (u32)i);
+     for (int view = w > 1.0f ? 0 : 1; view < 2; view++) {
+-        for (int k = 0; k < 8; k++)
++        for (int k = 0; k < 8; k++) {
++            const f32 p[3] = { mm[(k >> 2 & 1) * 3], mm[(k >> 1 & 1) * 3 + 1], mm[(k & 1) * 3 + 2] };
+             for (int a = 0; a < 3; a++)
+-                wrf32(buf + (u32)(k * 12 + a * 4), mm[(k >> (2 - a) & 1) * 3 + a] - (view ? d[a] : 0.0f));
++                wrf32(buf + (u32)(k * 12 + a * 4), view ? wm[a * 4] * p[0] + wm[a * 4 + 1] * p[1] + wm[a * 4 + 2] * p[2] + wm[a * 4 + 3] : p[a]);
++        }
+         if (GSgfxProjectFastList(buf, buf + 0x60, 8) != 2) return 1;
+         u8 and_code = 0x1f;
+         for (int k = 0; k < 8; k++) {
+@@ -1139,3 +1155,120 @@
+     return 0;
+ }
+ #endif
++
++#ifdef __SWITCH__
++/* (Switch) player 2's own camera: player 2's view was the hero's camera moved by player 2's offset, so it turned and
++ * zoomed whenever the hero walked (the floor's field cameras give the camera's height, distance, turn and fov by the
++ * hero's place, floorUpdateFieldCamera). Now its height, distance and turn come from player 2's place (decomp patch
++ * 99e colo_field_camera_other, its own easing, stepped each field frame), set up as camera.cpp's field camera (type 0)
++ * sets up the hero's: eye = the place + the camera's target offset + the turned (0, height, distance), looking at the
++ * hero's interest moved by player 2's offset from the camera's target. The replay's matrix, the DObj cull, the bound test
++ * and the shadow distance all take it from p2_view. Player 2's fov stays the hero's (one projection for both views).
++ * COLO_COOP_P2_CAMERA=0: the hero's camera moved, as before. */
++extern u8 colo_field_camera_other(gptr place, gptr out, u8 reset);
++extern void cameraGetTargetPos(gptr pos);
++extern void cameraGetTargetOfs(gptr ofs);
++extern void GScameraGetLookAt(gptr camera, gptr up, gptr interest);
++static f32 p2cam[4];   /* height, distance, turn, fov */
++static int p2cam_ok;
++static u32 p2cam_at = 0xFFFFFFFFu, p2cam_floor = 0xFFFFFFFFu;
++static void p2_cam_step(void)
++{
++    static int on = -1;
++    if (on < 0) {
++        const char* e = getenv("COLO_COOP_P2_CAMERA");
++        on = !(e && e[0] == '0');
++        colo_log("coop: player 2's own camera %s\n", on ? "on" : "off (COLO_COOP_P2_CAMERA=0)");
++    }
++    if (!on || !p2_model()) { p2cam_ok = 0; return; }
++    const u32 now = VIGetRetraceCount(), floor = GSfloorGetCurrent();
++    const int reset = !p2cam_ok || floor != p2cam_floor || now - p2cam_at > 10;   /* (a new floor, or the split back) */
++    GSmodelGetPosition(p2_model(), vec(20));
++    p2cam_ok = colo_field_camera_other(vec(20), vec(21), (u8)reset) != 0;
++    if (p2cam_ok) for (int i = 0; i < 4; i++) p2cam[i] = rdf32(vec(21) + 4 * (u32)i);
++    p2cam_floor = floor;
++    p2cam_at = now;
++}
++static f32 p2_cam_turn(void)   /* player 2's camera's turn (the hero's when it has none of its own) */
++{
++    return p2cam_ok && VIGetRetraceCount() - p2cam_at <= 4 ? p2cam[2] : cameraGetRotY();
++}
++static void inv34x(const f32* m, f32* o)   /* a rigid matrix's inverse */
++{
++    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) o[r * 4 + c] = m[c * 4 + r];
++    for (int r = 0; r < 3; r++) o[r * 4 + 3] = -(o[r * 4] * m[3] + o[r * 4 + 1] * m[7] + o[r * 4 + 2] * m[11]);
++}
++static void mul34x(const f32* a, const f32* b, f32* o)   /* a times b, 3x4 each */
++{
++    for (int r = 0; r < 3; r++)
++        for (int c = 0; c < 4; c++)
++            o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + (c == 3 ? a[r * 4 + 3] : 0.0f);
++}
++static int look_at(const f32* eye, const f32* at, f32* m)   /* C_MTXLookAt with up (0, 1, 0) */
++{
++    f32 z[3] = { eye[0] - at[0], eye[1] - at[1], eye[2] - at[2] };
++    f32 n = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
++    if (n <= 0.0f) return 0;
++    for (int i = 0; i < 3; i++) z[i] /= n;
++    f32 x[3] = { z[2], 0.0f, -z[0] };   /* up x z */
++    n = sqrtf(x[0] * x[0] + x[2] * x[2]);
++    if (n <= 0.0f) return 0;
++    x[0] /= n; x[2] /= n;
++    const f32 y[3] = { z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0] };
++    const f32* rows[3] = { x, y, z };
++    for (int r = 0; r < 3; r++) {
++        for (int c = 0; c < 3; c++) m[r * 4 + c] = rows[r][c];
++        m[r * 4 + 3] = -(eye[0] * rows[r][0] + eye[1] * rows[r][1] + eye[2] * rows[r][2]);
++    }
++    return 1;
++}
++/* c: from the hero's view space to player 2's (V2 V1^-1); w: a world point to the one the hero's view shows where player
++ * 2's shows it (V1^-1 V2); off: player 2's eye minus the hero's. fresh: made now (the replay), else kept for the
++ * retrace while the hero's view matrix is the same. 0: no own camera now (the caller does as before). */
++static int p2_view(f32* c, f32* w, f32* off, int fresh)
++{
++    static u32 at = 0xFFFFFFFFu, v1raw[12];
++    static int ok;
++    static f32 kc[12], kw[12], ko[3];
++    const gptr camera = cameraGetActive();
++    const gptr m = camera ? GScameraGetMatrixPtr(camera) : 0;
++    if (!m || !p2cam_ok || VIGetRetraceCount() - p2cam_at > 4 || !p2_model()) return 0;
++    int same = !fresh && at == VIGetRetraceCount();
++    for (int i = 0; i < 12 && same; i++) same = rd32(m + 4 * (u32)i) == v1raw[i];
++    if (!same) {
++        f32 v1[12], i1[12], v2[12], i2[12], tp[3], to[3], in1[3], p2[3], eye[3], look[3];
++        for (int i = 0; i < 12; i++) { v1raw[i] = rd32(m + 4 * (u32)i); v1[i] = rdf32(m + 4 * (u32)i); }
++        at = VIGetRetraceCount();
++        cameraGetTargetPos(vec(26)); getv(vec(26), tp);
++        cameraGetTargetOfs(vec(27)); getv(vec(27), to);
++        GScameraGetLookAt(camera, vec(28), vec(29)); getv(vec(29), in1);
++        GSmodelGetPosition(p2_model(), vec(26)); getv(vec(26), p2);
++        const f32 h = p2cam[0], d = p2cam[1], r = p2cam[2];
++        eye[0] = p2[0] + to[0] + d * sinf(r); eye[1] = p2[1] + to[1] + h; eye[2] = p2[2] + to[2] + d * cosf(r);
++        for (int i = 0; i < 3; i++) look[i] = in1[i] + p2[i] - tp[i];
++        ok = look_at(eye, look, v2);
++        if (ok) {
++            inv34x(v1, i1);
++            inv34x(v2, i2);
++            mul34x(v2, i1, kc);
++            mul34x(i1, v2, kw);
++            for (int i = 0; i < 3; i++) ko[i] = i2[i * 4 + 3] - i1[i * 4 + 3];
++            static int n;
++            if (logging() && n < 5) {   /* (check: the hero's eye made the same way, against the camera's own) */
++                extern f32 cameraGetHeight(void);
++                extern f32 cameraGetDistance(void);
++                const f32 hh = cameraGetHeight(), hd = cameraGetDistance(), hr = cameraGetRotY();
++                const f32 e1[3] = { tp[0] + to[0] + hd * sinf(hr), tp[1] + to[1] + hh, tp[2] + to[2] + hd * cosf(hr) };
++                colo_log("coop: hero eye by the formula %.2f,%.2f,%.2f, the camera's %.2f,%.2f,%.2f\n", e1[0], e1[1], e1[2], i1[3], i1[7], i1[11]);
++            }
++            if (logging() && n++ < 5)
++                colo_log("coop: p2 camera h %.1f d %.1f turn %.3f fov %.1f, eye %.1f,%.1f,%.1f looking at %.1f,%.1f,%.1f\n", h, d, r, p2cam[3], eye[0], eye[1], eye[2], look[0], look[1], look[2]);
++        }
++    }
++    if (!ok) return 0;
++    if (c) memcpy(c, kc, sizeof kc);
++    if (w) memcpy(w, kw, sizeof kw);
++    if (off) memcpy(off, ko, sizeof ko);
++    return 1;
++}
++#endif

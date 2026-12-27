@@ -1,0 +1,269 @@
+# why (Switch): the starter picker had only L/R to step through the letters, so a Pokemon deep in a letter (or one of the
+# ~800 with later generations) took many presses (user, 2026-12-22: "a search, so one doesn't always go by the alphabet").
+# + (or X, Y) types in the row of letters above the grid: left/right picks a letter, A adds it, B takes one back (then
+# leaves), + or down goes back to the grid. The grid keeps only the Pokemon whose name holds the letters typed anywhere
+# (the sort key: the game's language, É as E, no spaces or marks), in the same order; a letter that would keep none is
+# faint and can't be added, so the grid is never empty. The heading shows the letters and how many are kept; B in the grid
+# ends a search first, each choice starts from the whole list. Both games. The PC unchanged (__SWITCH__).
+diff --git a/host/starters.c b/host/starters.c
+--- a/host/starters.c
++++ b/host/starters.c
+@@ -59,7 +59,12 @@
+ #endif
+ enum {
+     MSG_GROUP = 0x7C8,
++#ifdef __SWITCH__
++    M_ASK = 1, M_FIRST, M_SECOND, M_HINT, M_HINT_SEARCH, M_CONFIRM, M_INFO, M_LEVEL, M_SEARCH, M_SEARCH_N, M_COUNT, DYNAMIC_FIRST = M_CONFIRM,
++    TEXT_ROOM = 160,
++#else
+     M_ASK = 1, M_FIRST, M_SECOND, M_HINT, M_CONFIRM, M_INFO, M_LEVEL, M_COUNT, DYNAMIC_FIRST = M_CONFIRM, TEXT_ROOM = 160,
++#endif
+     M_LETTER = 0x100,   /* A to Z, 26 of them */
+     M_NONE = 0x180,     /* (Switch) a Pokemon with no face of its own: "?" */
+     LETTERS = 26,
+@@ -72,6 +77,7 @@
+     SP_NATIONAL = 0x12, SP_NAME = 0x18, SP_TYPES = 0x30, ST_FACE = 0x5B, MAX_SPECIES = 4096, NAME_LEN = 12,
+     /* the menu system's key bits */
+     K_UP = 0x1, K_DOWN = 0x2, K_LEFT = 0x4, K_RIGHT = 0x8, K_A = 0x10, K_B = 0x20, K_L = 0x200, K_R = 0x400,
++    K_X = 0x40, K_Y = 0x80, K_START = 0x800,   /* (Switch: the search's, + is START) */
+     /* sound events of a menu (menuPlaySe), with the title menu's sounds (XD: the yes/no's, menu 0x35) */
+ #if COLO_XD
+     SOUND_MENU = 0x35,
+@@ -218,9 +224,12 @@
+     { M_FIRST, "Choose your first POKéMON." },
+     { M_SECOND, "Choose your second POKéMON." },
+ #endif
+-    { M_HINT, "A: Choose   B: Back   L/R: Letter" },
+ #ifdef __SWITCH__
++    { M_HINT, "A: Choose   B: Back   L/R: Letter   +: Search" },
++    { M_HINT_SEARCH, "A: Add letter   B: Delete   +: Done" },
+     { M_NONE, "?" },
++#else
++    { M_HINT, "A: Choose   B: Back   L/R: Letter" },
+ #endif
+ };
+ enum { FIXED = sizeof texts / sizeof texts[0], MADE = M_COUNT - DYNAMIC_FIRST, ENTRIES = FIXED + LETTERS + MADE };
+@@ -325,6 +334,17 @@
+ #endif
+ static u16 sort_key[MAX_SPECIES][NAME_LEN];   /* a name to sort by: capitals, É as E, no spaces or marks */
+ static s32 letter_first[LETTERS];             /* the first index of each letter, -1 for none */
++#ifdef __SWITCH__
++static u16 all_pool[MAX_SPECIES];   /* (Switch) the whole list; pool is the search's part of it */
++static u32 all_n;
++static struct {
++    int typing;                 /* the row of letters takes the input */
++    s32 letter;                 /* the row's cursor while typing */
++    u16 text[NAME_LEN];         /* the letters typed, capitals */
++    u32 n;
++    u8 can_add[LETTERS];        /* a letter more still leaves some */
++} search;
++#endif
+ 
+ static void make_sort_key(u32 id, u16* key)
+ {
+@@ -369,6 +389,11 @@
+     }
+     for (u32 l = 0; l < LETTERS; l++) letter_first[l] = -1;
+     for (u32 i = pool_n; i-- > 0;) { s32 l = letter_of(i); if (l >= 0) letter_first[l] = (s32)i; }
++#ifdef __SWITCH__
++    memcpy(all_pool, pool, pool_n * sizeof pool[0]);
++    all_n = pool_n;
++    search.n = 0; search.typing = 0;
++#endif
+ }
+ 
+ static s32 pool_index(u32 species)
+@@ -409,6 +434,64 @@
+     keep_cursor_shown();
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) the search: letters typed in the row of letters keep the Pokemon whose name (its sort key, so in the game's
++ * language, É as E, no spaces or marks) holds them anywhere, in the same order. A letter that would leave none can't be
++ * added, so the grid is never empty. */
++
++static int name_holds(u16 species, const u16* text, u32 n)
++{
++    const u16* key = sort_key[species];
++    if (!n) return 1;
++    for (u32 i = 0; i + n <= NAME_LEN && key[i]; i++) {
++        u32 k = 0;
++        while (k < n && key[i + k] == text[k]) k++;
++        if (k == n) return 1;
++    }
++    return 0;
++}
++
++static void make_letter_first(void)
++{
++    for (u32 l = 0; l < LETTERS; l++) letter_first[l] = -1;
++    for (u32 i = pool_n; i-- > 0;) { s32 l = letter_of(i); if (l >= 0) letter_first[l] = (s32)i; }
++}
++
++/* pool from all_pool by the letters typed, the cursor kept on `keep` if it's still there */
++static void apply_search(u16 keep)
++{
++    pool_n = 0;
++    for (u32 i = 0; i < all_n; i++) if (name_holds(all_pool[i], search.text, search.n)) pool[pool_n++] = all_pool[i];
++    make_letter_first();
++    u16 more[NAME_LEN];
++    memcpy(more, search.text, sizeof more);
++    for (u32 l = 0; l < LETTERS; l++) {
++        search.can_add[l] = 0;
++        if (search.n + 1 >= NAME_LEN) continue;
++        more[search.n] = (u16)('A' + l);
++        for (u32 i = 0; i < pool_n && !search.can_add[l]; i++) search.can_add[l] = (u8)name_holds(pool[i], more, search.n + 1);
++    }
++    s32 at = 0;
++    for (u32 i = 0; i < pool_n; i++) if (pool[i] == keep) { at = (s32)i; break; }
++    pick.at = at;
++    pick.top = at / COLS - 1;
++    keep_cursor_shown();
++    if (logging()) {
++        char typed[NAME_LEN + 1] = { 0 };
++        for (u32 i = 0; i < search.n && i < NAME_LEN; i++) typed[i] = (char)search.text[i];
++        colo_log("starters: search \"%s\": %u of %u\n", typed, pool_n, all_n);
++    }
++}
++
++static void search_clear(u16 keep)
++{
++    search.n = 0;
++    memset(search.text, 0, sizeof search.text);
++    search.typing = 0;
++    apply_search(keep);
++}
++#endif
++
+ /* ---- faces: the game loads them, the picker keeps a copy of each ---- */
+ 
+ static gptr faces[MAX_SPECIES];   /* a texture of the port's, by species */
+@@ -492,7 +575,11 @@
+     if (face_block || face_alloc_tried) return;
+     face_alloc_tried = 1;
+     u32 avail = GSmemGetLargestFree();
++#ifdef __SWITCH__
++    u32 want = all_n < FACE_SLOTS_MAX ? all_n : FACE_SLOTS_MAX;   /* (the whole list's, not a search's) */
++#else
+     u32 want = pool_n < FACE_SLOTS_MAX ? pool_n : FACE_SLOTS_MAX;
++#endif
+     u32 floor = want < 24 ? want : 24;
+     u32 max_fit = avail > FACE_HEAP_RESERVE ? (avail - FACE_HEAP_RESERVE) / FACE_BYTES : 0;
+     if (max_fit < floor && avail > 64) {
+@@ -942,14 +1029,38 @@
+ 
+     /* the heading */
+     panel(PANEL_X, 34, PANEL_W, 24, a);
++#ifdef __SWITCH__
++    if (search.typing || search.n) {   /* the search: its letters, how many it keeps, a mark where the next goes */
++        Text t = text_begin(M_SEARCH);
++        text_add(&t, "Search:");
++        text_add(&t, " ");
++        for (u32 i = 0; i < search.n && t.n + 4 <= TEXT_ROOM; i++) t.n += put_char(t.at + t.n, search.text[i]);
++        text_end(&t);
++        s32 w = GSmsgGetRect(MSG(M_SEARCH)) >> 16;
++        PRINT(PANEL_X + 8, 38, white, MSG(M_SEARCH));
++        if (search.typing && ((u32)pick.frames / 30) % 2 == 0) quad(PANEL_X + 8 + w + 2, 38 + 16, 10, 2, gold, gold);
++        char count[16];
++        snprintf(count, sizeof count, "%u", pool_n);
++        Text c = text_begin(M_SEARCH_N);
++        for (const char* d = count; *d; d++) c.n += put_char(c.at + c.n, (u8)*d);
++        text_end(&c);
++        PRINT(PANEL_X + PANEL_W - 8 - (GSmsgGetRect(MSG(M_SEARCH_N)) >> 16), 38, 0xFFFFFF00u | (a * 0xB0 / 255), MSG(M_SEARCH_N));
++    } else
++#endif
+     PRINT(PANEL_X + 8, 38, white, MSG(pick.step ? M_SECOND : M_FIRST));
+ 
+     /* the letters: the cursor's in gold on a mark, one with no Pokemon faint */
+     s32 cur = letter_of((u32)pick.at), span = PANEL_W / LETTERS, lx = PANEL_X + (PANEL_W - span * LETTERS) / 2;
++#ifdef __SWITCH__
++    if (search.typing) cur = search.letter;   /* typing: the row's own cursor, faint the letters that would leave none */
++#define LETTER_FAINT(l) (search.typing ? !search.can_add[l] : letter_first[l] < 0)
++#else
++#define LETTER_FAINT(l) (letter_first[l] < 0)
++#endif
+     for (s32 l = 0; l < LETTERS; l++) {
+         s32 x = lx + l * span, w = GSmsgGetRect(MSG(M_LETTER + (u32)l)) >> 16;
+         if (l == cur) quad(x, LETTERS_Y - 2, span, 22, 0xFFE06000u | (a * 0x50 / 255), 0xFFE06000u | (a * 0x28 / 255));
+-        u32 color = l == cur ? gold : letter_first[l] < 0 ? 0xFFFFFF00u | (a * 0x40 / 255) : 0xFFFFFF00u | (a * 0xB0 / 255);
++        u32 color = l == cur ? gold : LETTER_FAINT(l) ? 0xFFFFFF00u | (a * 0x40 / 255) : 0xFFFFFF00u | (a * 0xB0 / 255);
+         PRINT(x + (span - w) / 2, LETTERS_Y, color, MSG(M_LETTER + (u32)l));
+     }
+ 
+@@ -1012,7 +1123,11 @@
+         text_end(&l);
+         PRINT(PANEL_X + PANEL_W - 8 - (GSmsgGetRect(MSG(M_LEVEL)) >> 16), info_y + 4, white, MSG(M_LEVEL));
+     }
++#ifdef __SWITCH__
++    PRINT(PANEL_X + 8, info_y + 46, 0xFFFFFF00u | (a * 0xB0 / 255), MSG(search.typing ? M_HINT_SEARCH : M_HINT));
++#else
+     PRINT(PANEL_X + 8, info_y + 46, 0xFFFFFF00u | (a * 0xB0 / 255), MSG(M_HINT));
++#endif
+ }
+ 
+ #ifdef __SWITCH__
+@@ -1108,6 +1223,9 @@
+ {
+     s32 n = (s32)pool_n;
+     pick.step = step;
++#ifdef __SWITCH__
++    if (search.n || search.typing) { search_clear(0); n = (s32)pool_n; }   /* each choice from the whole list */
++#endif
+     pick.at = pool_index(start);
+     pick.top = pick.at / COLS - 1;
+     keep_cursor_shown();
+@@ -1120,6 +1238,44 @@
+         _threadSwitch();
+         gptr keys = windowGetKeyInfo();
+         u16 press = keys ? rd16(keys + 4) : 0, repeat = keys ? rd16(keys + 6) : 0;
++#ifdef __SWITCH__
++        /* the search: + (or X, Y) types in the row of letters; B there takes a letter back, then leaves it; in the grid
++         * B first ends a search, then goes back */
++        if (search.typing) {
++            u16 on = pick.at < (s32)pool_n ? pool[pick.at] : 0;
++            if (press & (K_START | K_X | K_Y | K_DOWN)) { search.typing = 0; menuPlaySe(SOUND_MENU, SE_DECIDE); }
++            else if (press & K_A) {
++                if (search.can_add[search.letter]) {
++                    search.text[search.n++] = (u16)('A' + search.letter);
++                    apply_search(on);
++                    n = (s32)pool_n;
++                    menuPlaySe(SOUND_MENU, SE_DECIDE);
++                } else menuPlaySe(SOUND_MENU, SE_BACK);
++            } else if (press & K_B) {
++                if (search.n) { search.text[--search.n] = 0; apply_search(on); n = (s32)pool_n; }
++                else search.typing = 0;
++                menuPlaySe(SOUND_MENU, SE_BACK);
++            } else if (repeat & (K_LEFT | K_RIGHT)) {
++                search.letter = (search.letter + (repeat & K_RIGHT ? 1 : LETTERS - 1)) % LETTERS;
++                menuPlaySe(SOUND_MENU, SE_MOVE);
++            }
++            continue;
++        }
++        if (press & (K_START | K_X | K_Y)) {
++            search.typing = 1;
++            s32 l = letter_of((u32)pick.at);
++            search.letter = l >= 0 ? l : 0;
++            apply_search(pool[pick.at]);   /* (the letters that may come next) */
++            menuPlaySe(SOUND_MENU, SE_DECIDE);
++            continue;
++        }
++        if ((press & K_B) && search.n) {
++            search_clear(pool[pick.at]);
++            n = (s32)pool_n;
++            menuPlaySe(SOUND_MENU, SE_BACK);
++            continue;
++        }
++#endif
+         if (press & K_A) { menuPlaySe(SOUND_MENU, SE_DECIDE); return pool[pick.at]; }
+         if (press & K_B) { menuPlaySe(SOUND_MENU, SE_BACK); return 0; }
+         s32 was = pick.at, at = pick.at;
+@@ -1220,6 +1376,9 @@
+     pick.loading = 1;   /* from the question on, so the first page is there when the picker opens */
+     FACE_TIMES_START();
+     begin_or_choose();
++#ifdef __SWITCH__
++    if (search.n || search.typing) search_clear(0);   /* (chosen with a search on: the whole list again) */
++#endif
+     pick.loading = 0;
+     wait_for_faces();
+     memset(in_flight, 0, sizeof in_flight);

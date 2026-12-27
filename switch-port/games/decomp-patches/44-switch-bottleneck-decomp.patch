@@ -1,0 +1,23 @@
+# Port feature (Switch): COLO_BOTTLENECK=1 (host/bottleneck.c) names the time the game's thread spends decompressing a file.
+diff --git a/src/game/gs_range_8017F2C4.c b/src/game/gs_range_8017F2C4.c
+--- a/src/game/gs_range_8017F2C4.c
++++ b/src/game/gs_range_8017F2C4.c
+@@ -26,7 +26,18 @@
+ extern u8 lbl_80452FC8[0x1000];
+ extern u32 lbl_80453FDC[];
+ 
++static void colo_lzss_decode(u8* destination, u8* source, u32 size);
++
++/* (port, Switch: host/bottleneck.c times the decompression) */
++extern void colo_bn_decomp(int begin);
+ void fn_8017F2C4(u8* destination, u8* source, u32 size)
++{
++    colo_bn_decomp(1);
++    colo_lzss_decode(destination, source, size);
++    colo_bn_decomp(0);
++}
++
++static void colo_lzss_decode(u8* destination, u8* source, u32 size)
+ {
+     u32 inPos;
+     u8* in;

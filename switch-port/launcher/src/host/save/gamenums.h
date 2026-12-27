@@ -1,7 +1,6 @@
-/* The Colosseum <-> XD number mapping shared by the team builder (teambuild.c: Story party, trades, editing a Pokémon in a
- * save) and Shadowtrade (shadowtrade_convert.c): species, moves and items are numbered one way in Colosseum and another in
+/* The Colosseum <-> XD number mapping of teambuild.c (trades, editing a Pokémon in a save): species, moves and items are numbered one way in Colosseum and another in
  * XD, and the later generations' packs sit after both. Everything here is the PC launcher's trade-convert.js / story-party.js
- * logic; both users are checked against it by launcher/test, so a change here must keep those tests alike. Header-only. */
+ * logic, checked against it by launcher/test. Header-only. */
 #pragma once
 
 #define COLO_BONSLY 464

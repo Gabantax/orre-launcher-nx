@@ -1,21 +1,17 @@
 'use strict';
-// The team builder's files for the Switch (sd-extras.js makeTeams; launcher/src/host/teambuild.c reads them), from the
-// launcher's own code at the game's pin, as the PC's team builder gets them (main.js 'battle-data', src/battle-data.js):
-//   battle/data.txt    what a party is built from, read from Colosseum's disc: each generation's Pokémon (names, types,
-//                      base stats, gender ratio, abilities, what each can learn), moves and held items, the balls, and
-//                      the Fairy type's moves (a room with Gen 6 types)
-//   battle/import.txt  the PC launcher's own parties and room options (its preferences.json `online`), added on the
-//                      Switch at its next start
+// The Pokémon editor's file for the Switch (sd-extras.js makeTeams; launcher/src/host/team/teambuild.c reads it), from the
+// launcher's own code at the game's pin, as the PC's team builder gets it (main.js 'battle-data', src/battle-data.js):
+//   battle/data.txt    read from Colosseum's disc: each generation's Pokémon (names, types, base stats, gender ratio,
+//                      abilities, what each can learn), moves and held items, the balls, and the Fairy type's moves
 // Tab-separated lines. Nothing here goes into the repository: the data is made from the player's disc.
 const fs = require('node:fs');
 const path = require('node:path');
 const { launcherSrc, clean: tabless } = require('./lib/data-common.js');
-const SRC = launcherSrc({ repo: process.env.LAUNCHER_REPO });   // (LAUNCHER_REPO: teambuild-test.js)
+const SRC = launcherSrc({ repo: process.env.LAUNCHER_REPO });   // (LAUNCHER_REPO: the tests')
 const battleDataLib = require(path.join(SRC, 'battle-data.js'));
 const generations = require(path.join(SRC, 'generations.js'));
 const pokemonPacks = require(path.join(SRC, 'pokemon-packs.js'));
 const pokedex = require(path.join(SRC, 'pokedex.js'));
-const parties = require(path.join(SRC, 'parties.js'));
 const savePokemonEdit = require(path.join(SRC, 'save-pokemon-edit.js'));   // (its growth rates: what a level needs, when a Pokémon in a save is edited)
 
 const clean = text => tabless(text, '|').trim();   // ('|' separates a cell's own list)
@@ -88,24 +84,4 @@ function teamDataText(rom) {
   return out.join('\n') + '\n';
 }
 
-// battle/import.txt: the PC's online setup (parties.normalize), as teambuild.c's store reads it
-function onlineText(online) {
-  const o = parties.normalize(online);
-  const out = ['TO\t1', `trainer\t${clean(o.trainer)}`, `selected\t${o.selected || ''}`];
-  for (const key of ['level', 'size', 'turnTime', 'battleTime', 'battleRules', 'bestOf']) out.push(`${key}\t${o[key]}`);
-  for (const key of ['listed', 'crossplay', 'fairy']) out.push(`${key}\t${o[key] ? 1 : 0}`);
-  out.push(`format\t${o.format}`);
-  for (const [format, changes] of Object.entries(o.custom || {}))
-    out.push(['custom', format, ...Object.entries(changes).map(([k, v]) => `${k}=${typeof v === 'boolean' ? (v ? 1 : 0) : v}`)].join('\t'));
-  for (const party of o.parties) {
-    out.push(['P', party.id, party.generation, clean(party.name)].join('\t'));
-    for (const set of party.sets) {
-      const hex = [...set.nickname].map(c => c.charCodeAt(0).toString(16).padStart(4, '0')).join('') || '-';
-      out.push(['T', set.species, set.item, set.ability, set.nature, set.gender || '-', set.shiny ? 1 : 0, set.friendship, set.ball,
-        [0, 1, 2, 3].map(i => set.moves[i] || 0).join(','), set.evs.join(','), set.ivs.join(','), hex].join('\t'));
-    }
-  }
-  return out.join('\n') + '\n';
-}
-
-module.exports = { teamDataText, onlineText };
+module.exports = { teamDataText };

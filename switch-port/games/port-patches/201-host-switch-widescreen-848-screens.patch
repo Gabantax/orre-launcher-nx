@@ -1,0 +1,42 @@
+# why: at 16:9 the Switch showed Colosseum's summary pages, PC and PC box in the 4:3 middle, panels cut short (user,
+# 2026-12-23, console test). A community 16:9 patch for the disc lays the game's 2D out on 848 columns by changing
+# start.dol's data: the sprite camera's x scale (lbl_80478B10, 640/848) and the menu items', window slide targets' and
+# full-screen sprites' places and widths. host/ws848.c writes those values (host/ws848.h, made by games/ws848_table.py:
+# numbers only, none of the patch's code; the party menu's own values left out) when one of those screens' windows
+# opens (host/test.c's windowOpen wrap, before its sprites are made), puts the game's back when the last of them is
+# closed (windowClose wrap: what opens next reads the game's own) and the camera's once it has gone (spriteSetEnv wrap). The renderer shows the 848-wide sprite camera across the 16:9
+# frame as it is. The rest (title, party, field menu, P*DA, battle, world map) unchanged. Switch only; PC unchanged.
+# COLO_WIDESCREEN_848=0 off. Test: games/tests/ws848/run.sh.
+diff --git a/host/test.c b/host/test.c
+--- a/host/test.c
++++ b/host/test.c
+@@ -14,6 +14,9 @@
+ {
+     { extern void colo_test_window_opened(u32 id); colo_test_window_opened((u32)id); }
+     { extern void colo_save_anywhere_window(u32 id, int opened, s32 value); colo_save_anywhere_window((u32)id, 1, 0); }
++#ifdef __SWITCH__
++    { extern void colo_ws848_window_open(u32 id); colo_ws848_window_open((u32)id); }   /* (16:9 summary, PC, box: host/ws848.c) */
++#endif
+     if (getenv("COLO_DEBUG_MENU")) { extern u32 VIGetRetraceCount(void); colo_log("windowOpen(0x%x) @%u\n", id, reads); }
+     return __real_windowOpen(cursor, id, parent, flags, argc, args);
+ }
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -160,6 +160,7 @@ def stage(name):
+     _stage_from[0] = now
+ if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
+ if SWITCH: INCLUDES['gx_wrap.cpp'] = [P + '/host/ldfneon.h']
++if SWITCH: INCLUDES['ws848.c'] = [P + '/host/ws848.h']   # (its table: rebuilt when it changes)
+ if SWITCH: INCLUDES.update({f: INCLUDES.get(f, []) + [P + '/host/packsd.h'] for f in ('packsd.c', 'pokemonpacks.c', 'packs.c', 'packlooks.c')})   # (the models on the SD card)
+ # (the in-game texts through the menu language, games/src/host/trtext.h: rebuilt when it changes)
+ if SWITCH:
+@@ -503,6 +504,8 @@ WRAP = '-Wl,--wrap=GSmoviePlayCheck,--wrap=GSmoviePlay,--wrap=HSD_ShadowSetSize,
+        '--wrap=menuDaemon,--wrap=menuFightDrawWaza,--wrap=menuFightDrawCmdMsg,--wrap=menuFightDrawType,--wrap=fn_8001501C,--wrap=fn_8002B088,--wrap=GSinputGetRightStickXData,--wrap=GSinputGetRightStickYData,--wrap=windowGetKeyInfo,--wrap=wazaSequenceSysStartWaza,--wrap=pcboxGetNbPokemonBox,--wrap=pcboxGetPokemonBoxNbEmptySlot,--wrap=getPokemonBoxNbUsedSlot__5PCBOXFSc,--wrap=pcboxSetPokemonBoxName,--wrap=pcboxGetPokemonBoxName,--wrap=delPokemon__5PCBOXFScSc,--wrap=setPokemon__5PCBOXFP7PokemonScSc,--wrap=getPokemon__5PCBOXFScSc,--wrap=pcboxAddPokemon,--wrap=pcboxInit,--wrap=menuOffScreenDraw'
+ # Play as (host/player.c): the battle model of a trainer who'd be Wes, and a menu's model of Wes
+ if not game.XD: WRAP += ',--wrap=wazaSequenceTrainerCreate,--wrap=menuPokemonModelRequestById,--wrap=heroMoveInit,--wrap=GSgfxDrawScene,--wrap=fn_80191118,--wrap=GSmodelDrawAll,--wrap=gsParticleDraw,--wrap=peopleFindTalkTarget,--wrap=fightMenuFightTrainerGcHeroOpenMenu,--wrap=fightFloorSetMenuFightAction,--wrap=fightMenuFightTrainerGcHeroSelectIrekaeFightPokemon,--wrap=fightOutPokemonCheckFightActionSelect,--wrap=fightStartEncount,--wrap=fightFloorIsGcHeroWin,--wrap=fightOutPokemonCreateFightActionUseItem,--wrap=peopleSetSpeedFromAmount,--wrap=floorEventCtrlDoor'
++# (Switch, Colosseum) the summary, PC and box laid out for 16:9 while open (host/ws848.c, port patch 201)
++if SWITCH and not game.XD: WRAP += ',--wrap=spriteSetEnv,--wrap=windowClose,--wrap=fn_800492CC'
+ # a Pokemon's size on the summary's ribbons page (host/pokemonsize.c)
+ if not game.XD: WRAP += ',--wrap=fn_80096C48,--wrap=fn_80093B4C'
+ # (Colosseum) a menu's Pokemon framed by the box of the meshes it shows: host/menumodelbound.c

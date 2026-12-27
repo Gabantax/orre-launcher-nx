@@ -1,0 +1,38 @@
+# why (Switch): fx3Area (stage 3) projected each corner of every triangle again (an indexed mesh names a vertex up to six
+# times), and ran for every blended draw outside an open layer: in the world map that was a third of the GX thread (console
+# profile 2026-12-20, 11 ms a frame, fx3Area 17 % of all samples). Each vertex is now projected once per call; the area it returns
+# is the same.
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3422,12 +3422,29 @@
+         return true;
+     };
+     double area = 0;
++    // each vertex is projected once per call (an indexed mesh names it up to six times); `stamp` says whether a slot
++    // holds this call's result, so nothing is cleared between calls (the world map's blended draws: a third of the GX thread)
++    static std::vector<uint32_t> stamp;
++    static std::vector<float> px, py;
++    static std::vector<uint8_t> pok;
++    static uint32_t gen = 0;
+     auto tris = [&](const uint32_t* idx, uint32_t count, const uint8_t* verts, uint32_t nverts, int slot) {
++        if (++gen == 0) { std::fill(stamp.begin(), stamp.end(), 0u); gen = 1; }
++        if (stamp.size() < nverts) { stamp.resize(nverts, 0u); px.resize(nverts); py.resize(nverts); pok.resize(nverts); }
+         for (uint32_t i = 0; i + 2 < count && area < cap; i += 3) {
+             float X[3], Y[3];
+             bool ok = true;
+-            for (int k = 0; k < 3 && ok; k++)
+-                ok = idx[i + k] < nverts && project(verts + size_t(idx[i + k]) * s_bstride, slot, &X[k], &Y[k]);
++            for (int k = 0; k < 3 && ok; k++) {
++                const uint32_t v = idx[i + k];
++                if (v >= nverts) { ok = false; break; }
++                if (stamp[v] != gen) {
++                    stamp[v] = gen;
++                    pok[v] = project(verts + size_t(v) * s_bstride, slot, &px[v], &py[v]);
++                }
++                ok = pok[v] != 0;
++                X[k] = px[v];
++                Y[k] = py[v];
++            }
+             if (ok) area += 0.5 * fabs(double((X[1] - X[0]) * (Y[2] - Y[0]) - (X[2] - X[0]) * (Y[1] - Y[0])));
+         }
+     };

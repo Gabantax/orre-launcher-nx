@@ -2,7 +2,7 @@
 diff --git a/ext/port_headers/port_include/dlfcn.h b/ext/port_headers/port_include/dlfcn.h
 --- a/ext/port_headers/port_include/dlfcn.h
 +++ b/ext/port_headers/port_include/dlfcn.h
-@@ -15,6 +15,15 @@
+@@ -15,6 +15,15 @@ static inline void* dlsym(void* handle, const char* name)
  	HMODULE module = handle ? (HMODULE)handle : GetModuleHandleA("SDL2.dll");
  	return module ? (void*)GetProcAddress(module, name) : NULL;
  }

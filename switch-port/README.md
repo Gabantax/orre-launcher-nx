@@ -1,220 +1,199 @@
-# Nintendo Switch port
+# Nintendo Switch port (minimal)
 
-> **Experimental.** Pokémon Colosseum and Pokémon XD play through on the Switch, and most of the PC launcher's extras are there. Some are new and less tested than the base games (see below).
+> **Experimental.** Pokémon Colosseum and Pokémon XD as Switch homebrew (Atmosphère), started from the Orre Launcher: game
+> picker, the PC launcher's settings, saves and backups, the Pokémon page (edit, import, trade between your own two games),
+> Story editor, Customize, Pokédex, jukebox, Manage game, split-screen co-op. Offline only.
 
-## What works
-
-Tested on a real Switch (Atmosphère, handheld):
-
-- **Both games** from start to end, at 60 frames a second in most places (see the performance notes below), with saves, sound and the GameCube controls mapped to the Switch.
-- **The Orre Launcher**: one Homebrew entry for both games, the PC launcher's settings, Play page, Pokédex (sprites and 3D models read from your disc), jukebox and memory card backups.
-- **Online battles**: the Battles tab with your Story party (the team in your save, as on a PC), parties, a team builder, Showdown import and export, and rooms to create, join or watch by code. Switch and PC players can meet in the same room.
-- **Story editor**: the PC launcher's editor for trainers, Shadow Pokémon and shops, with versions you can switch between.
-- **Language packs** and **later generations** (Generation 4, 6 and 7 battle rules and Pokémon), made on a PC from your own disc (see below).
-- **Split-screen co-op**: a second player on the same console (see "How the Switch version differs").
-- **Generation 7 with the 3DS models and Mega Evolution**: new, made on a PC from your own 3DS ROM (see below). Works on the console; not yet tested as long as the rest.
-
-Not there on the Switch: windowed and fullscreen modes, 120 fps, Discord presence and automatic updates. HD textures work in principle but are hard to get onto the console (see below).
-
-## Install from the GitHub release
-
-**No game files and no ISOs come with the release.** You need your own discs of both games.
-
-1. Download the release ZIP. It holds a single `switch` folder.
-2. Copy that `switch` folder onto your SD card's root (it merges with the `switch` folder already there). You then have:
-   ```
-   sdmc:/switch/orre-launcher/orre-launcher.nro
-   sdmc:/switch/orre-launcher/colosseum/
-   sdmc:/switch/orre-launcher/pokemon-xd/
-   ```
-3. Put an unpacked ISO of your own North American disc into each game's folder:
-   - Pokémon Colosseum (GC6E01, revision 0) → `sdmc:/switch/orre-launcher/colosseum/`
-   - Pokémon XD: Gale of Darkness (GXXE01, revision 0) → `sdmc:/switch/orre-launcher/pokemon-xd/`
-4. Start the Orre Launcher from the Homebrew Menu in **title mode**: hold R while starting a game from the HOME menu. Album (applet) mode does not have enough memory.
-
-The Orre Launcher holds both games: pick one with its tabs (or Y), set it up, press Play. The first start of each game compiles the known shaders behind a loading screen (a few minutes); later starts load from the cache in seconds.
-
-## What this folder is
-
-Everything needed to build the Pokémon Colosseum and Pokémon XD PC port as Switch homebrew apps (`colosseum.nro`, `xd.nro`, and the Orre Launcher that starts both), for consoles running Atmosphère. The build needs no game files. You need your own disc images only on the Switch, to play.
-
-The PC port is never changed. This folder holds only the Switch port's own changes. Building fetches the PC port and the decomps at the commits in [`pins.env`](pins.env), then puts them together.
-
-## Playing: performance and a small overclock
-
-Both games draw at 1.5x, handheld and docked: the GameCube's 480 lines become the Switch screen's 720 (docked, that picture is scaled up to 1080).
-
-While a game runs, the port raises the GPU clock to the highest stock clock of the mode it is in (460.8 MHz handheld, 768 MHz docked). It never lowers a clock another program has set higher.
-
-At stock clocks most of both games holds 60 frames a second. A few busy places at the higher resolution do not: Pokémon XD's Gateon Port and Cipher's lab run at about 50 handheld, because the GPU cannot shade that many pixels in time. **For a steadier 60, play with a small GPU overclock**: at 614.4 MHz handheld, with the CPU at its stock 1020 MHz, the lab held 59 to 60 in our tests and Gateon Port 52 to 60 (its busiest views also wait on the CPU). You need an overclocking sysmodule for Atmosphère for that (sys-clk, for example). Overclocking makes the console warmer and drains the battery faster; keep to modest values.
-
-Lowering the resolution in the launcher (Settings → Graphics) brings back 60 at stock clocks instead, at a softer picture.
-
-## How the Switch version differs from the PC version
-
-The Switch launcher is made from the PC launcher's own settings (`launcher/gen.js` reads them), so the options and their meaning are the same. These are different or missing on the Switch:
-
-- **Frame rate:** the Switch shows 60 frames a second at most (no 120 fps); vsync is always on. Fast-forward (hold L+R) and the faster battle speed run the game's clock faster, in longer steps per frame.
-- **Resolution and graphics:** each mode has its own defaults (above) instead of the PC's graphics presets. The renderer is OpenGL (Mesa) only. Anisotropic filtering is 4x, MSAA off.
-- **Shaders:** the first start compiles the known shaders behind a loading screen (a few minutes); later starts load from the cache in seconds. Most shaders are known in advance, but not all: the first time you enter a new area or see a new effect, the picture can glitch or stutter briefly while a missing shader compiles. It is kept in the cache, so it does not happen there again.
-- **HD models in Pokémon XD** (detailed people in the field) cost frames on the console and are off until you turn them on (Settings → Graphics → HD models).
-- **Files the PC launcher makes from your disc** (later generations, language packs, randomizer Pokémon packs) are made on a PC and copied over (see below).
-- **Jukebox:** the Switch has the PC-style animated, song-coloured disc, tabs, track list and bottom player, with previous/next, favorites and looping. Its visualizer uses lightweight native audio-reactive bars; the PC's full real-time Three.js Purification Chamber is not ported. Search, sorting and alternate list views are not available here.
-- **Split-screen co-op:** player 2 presses START (+) on a second controller in the field (hold START to leave). Playing handheld with one controller beside the console, set Settings → Split-screen co-op → "Player 2 plays on" to "The controller (the console is player 1)": the console is then player 1 and the controller player 2. While player 2 plays, the field runs at 30 frames a second, because each frame is drawn twice, once per view. Battles are not split and stay at 60. Menus show player 1's picture whole.
-- **Controls:** ZL and ZR are buttons, not analog triggers. The button layout is in `bindings.txt`.
-- **Left out:** windowed and fullscreen modes, displays, background input, Discord presence, automatic updates (updates come as new NROs) and usage reports.
+**No game files come with this.** You need your own North American discs as unpacked ISOs.
 
 ## Build
 
-You need Linux, `git` and `podman`.
+Linux, `git`, `podman`, `node`.
 
 ```sh
 cd switch-port
-./setup.sh
+./setup.sh                  # fetch, build container, Mesa, Colosseum
+COLO_GAME=xd ./setup.sh     # Pokémon XD
+./setup.sh orre             # the Orre Launcher (after both games)
 ```
 
-The first run takes a while. It fetches the PC port and the decomps into `work/`, builds the build container from [`games/Containerfile`](games/Containerfile) (devkitPro's devkitA64 image plus zig, LLVM and Mesa's build tools), builds Mesa 20.1 with the port's patches, and then builds Colosseum. `COLO_GAME=xd ./setup.sh` does the same for Pokémon XD, and once both are built, `./setup.sh` also builds the Orre Launcher. Later runs only rebuild what changed.
+The Orre Launcher draws with deko3d, as the games do (lgfx on gldk; its compiled shaders in `switch/orre-launcher/cache/dk-shaders.bin`, the first start compiles them). `LAUNCHER_GL=1 ./setup.sh orre` builds the old OpenGL (Mesa) one instead.
 
-| Result | Path |
-| --- | --- |
-| Colosseum | `games/work/colosseum/tree/build/colosseum.nro` |
-| Pokémon XD | `games/work/xd/tree/build/xd-game/xd.nro` |
-| Orre Launcher | `launcher/orre/work/orre-launcher.nro` |
-
-You can also run each step on its own: `./setup.sh fetch`, `image`, `mesa`, `build`, `orre`. Pokémon XD is built with `COLO_GAME=xd` in front: `COLO_GAME=xd ./setup.sh build`.
-
-### Pokémon XD
-
-Both games build from the same files, `games/` (patches, Switch-only files and scripts), each on its own checkout of the PC port: Colosseum on `work/pokemon-colosseum` at `PORT_COMMIT`, XD on `work/pokemon-colosseum-xd` at `XD_PORT_COMMIT` ([`pins.env`](pins.env)). Each game builds in its own `games/work/<colosseum|xd>/`. Only XD's game-code patches (`games/decomp-patches-xd/`) and its shader seed (`games/shader-keys-seed-xd.bin`) are its own.
-
-## The Orre Launcher: one entry for both games
-
-`./setup.sh orre` (after both games are built; plain `./setup.sh` does it too) builds `launcher/orre/work/orre-launcher.nro`: the launcher both NROs have built in (`launcher/src/host/launcher.c` with `ORRE_LAUNCHER`), with both games' settings, saves and discs. Its game picker (the tabs, or Y) switches between them in place; Play writes that game's `launcher.env`, leaves `launcher.go` beside it and has the Homebrew loader start the game's NRO, which then opens without a launcher of its own. An emulator that opens an NRO itself has no Homebrew loader, so it cannot start a game from there.
-
-## Install on the Switch
-
-Everything goes in one folder, `sdmc:/switch/orre-launcher/`, so the Homebrew Menu shows one entry (it lists a folder's own NRO and nothing deeper):
-
-```
-sdmc:/switch/orre-launcher/orre-launcher.nro
-sdmc:/switch/orre-launcher/colosseum/    colosseum.nro, bindings.txt, settings.txt, shader-keys-seed.bin, your GC6E01 .iso
-sdmc:/switch/orre-launcher/pokemon-xd/   xd.nro, bindings.txt, settings.txt, shader-keys-seed.bin, your GXXE01 .iso
-```
-
-1. Copy the NROs, [`games/bindings.txt`](games/bindings.txt), each game's shader seed (`games/shader-keys-seed.bin`, XD's `games/shader-keys-seed-xd.bin`, named `shader-keys-seed.bin` on the SD card) and each game's `settings.txt` ([`sd-card/switch/orre-launcher/`](sd-card/switch/orre-launcher/)) there. Or take the release ZIP, which holds all of it in place.
-2. Put an unpacked ISO of your own North American disc in each game's folder (Colosseum GC6E01, XD GXXE01, revision 0).
-3. Start the Orre Launcher from the Homebrew Menu in title mode: hold R while starting a game. Album (applet) mode does not have enough memory.
-
-Settings are in the Orre Launcher, and a few more in each game's `settings.txt`. Each start writes its own log, `logs/<game>-YYYYMMDD-HHMMSS.log` in the game's folder (the last ten kept), and the launcher's is `logs/orre-launcher.log` in the Orre Launcher's.
-
-## What the PC launcher makes from your disc
-
-Some settings need files made from your own disc: later generations (battle rules and Pokémon of Generations 4, 6 and 7, and the randomizer's Gen 4), the Story editor's and team builder's data, the She/They dialogue (Pronouns), and the language packs. [`sd-extras.js`](sd-extras.js) makes them on a PC with the PC launcher's own code. It needs [Node.js](https://nodejs.org) and runs the same on Linux, macOS and Windows. In the folder holding `switch-port/` (this repository), run:
-
-```sh
-node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso"
-```
-
-Give your own disc's path after `--colosseum`. Add `--xd "Pokemon XD (USA).iso"` for XD's extra heroes, and `--languages none` to skip the language packs (~77 MB download).
-
-Everything goes into a new folder `switch-sd/switch/` beside where you ran it, never straight onto the SD card. Copy that `switch` folder onto the SD card's root yourself (it merges with the `switch` folder there), with a card reader or FTP:
-
-```
-switch/orre-launcher/generations/   the later generations, one set for both games
-switch/orre-launcher/battle/        the team builder's data
-switch/orre-launcher/colosseum/     story/ (the Story editor's data), languages/, hero-vehicles/
-switch/orre-launcher/pokemon-xd/    story/, hero-field/, hero-vehicles/ (with --xd)
-```
-
-### Using the extras pack
-
-After you copy the `switch` folder made above onto the SD card, the Orre Launcher finds everything by itself. What to do on the console:
-
-| You made | Where to use it |
-| --- | --- |
-| `generations/` | Settings → Later generations: Battle rules 4, 6 or 7 and the Pokémon rows (Generation 4, 6, 7). The launcher picks the file that fits the combination. If the file is missing, Play says so. |
-| `generations/` with `--models` | Same rows, Generation 7 with the 3DS models and Mega Evolution (above). |
-| `battle/` | Battles tab: the team builder's Pokémon, moves and items, Showdown import, and the online rooms. |
-| `colosseum/story/`, `pokemon-xd/story/` | Story editor tab. |
-| `colosseum/languages/` | Settings, the Language row (Colosseum only). |
-| `walks.bin` | Pokédex Motion row (Walking, Running). |
-
-Settings → Manage game (last category) shows the disc file, the SD space the game uses, and deletes logs, crash reports, the shader cache and launcher pictures.
-
-### Game Boy Advance link
-
-The game can link to a Game Boy Advance for trades, prizes and Colosseum Battle. The Switch has no link cable, so the launcher takes the files from the SD card instead. Copy your own files there (the launcher makes the folders at its first start and lists them again whenever Settings opens):
-
-| What | Folder on the SD card (`switch/orre-launcher/`) | Needed |
+| Program | NRO | Goes to (SD card) |
 | --- | --- | --- |
-| Your Ruby, Sapphire, Emerald, FireRed or LeafGreen save (`.sav`, `.srm`) | `gba/saves/` | Yes |
-| A dump of that game (`.gba`) | `gba/games/` | Only if linking from the save alone does not work |
-| A GBA BIOS (16 KB) | `gba/bios/` | No (mGBA has its own) |
+| Orre Launcher | `launcher/orre/work/orre-launcher.nro` | `switch/orre-launcher/orre-launcher.nro` |
+| Colosseum | `games/work/colosseum/tree/build/colosseum.nro` | `switch/orre-launcher/colosseum/colosseum.nro` |
+| XD | `games/work/xd/tree/build/xd-game/xd.nro` | `switch/orre-launcher/pokemon-xd/xd.nro` |
 
-Then in the launcher: Settings → Game Boy Advance.
+## Data on the SD card
 
-1. **Your save**: choose the save. Until you do, the game sees no GBA, as with no cable. Linking from the save alone has been checked with Emerald.
-2. **If linking does not work with your game**: under "If linking doesn't work: run the GBA itself", choose the Game Pak dump (and the BIOS if you like). The GBA then runs inside the game (mGBA) and does the linking itself. This is also how to choose moves on a GBA's screen in Colosseum Battle and how to scan e-Reader cards.
-3. Sockets 3 and 4 take more saves for linking three GBAs at once.
-4. Press Play. Trades and prizes are written back into the save, with a backup first in `gba/backups/`.
+| Game | Folder | Files |
+| --- | --- | --- |
+| Colosseum | `switch/orre-launcher/colosseum/` | your `GC6E01` ISO, `bindings.txt`, `shader-keys-seed.bin`, `settings.txt` |
+| XD | `switch/orre-launcher/pokemon-xd/` | your `GXXE01` ISO, the same three |
 
-The Switch launcher offers those settings and finds the files at Play. The button prompts' pictures the Switch launcher draws itself (`prompts/`). None of these files may be shared: they are made from your disc.
+`bindings.txt` and the seeds are in `games/` (XD's `shader-keys-seed-xd.bin` is named `shader-keys-seed.bin` on the card);
+`settings.txt` templates are in `sd-card/`. A line in `settings.txt` wins over the launcher.
 
-### Generation 7 with the 3DS models and Mega Evolution
+Settings: the Display and Graphics tabs and the menu language are one set for both games (`orre-launcher/graphics.txt`,
+`ui-language.txt`); Frame Tap, output size and the menu language also go into both games' `launcher.env`, so a game NRO
+started directly has them too (`ss_console_rows` in `launcher/src/host/ui/sharedsettings.h`). In the dock, and while
+Switch Frame Tap has a viewer (the game then outputs 1080p at 2x in the hand too), the game sets the dock's clocks, GPU
+768 MHz and memory 1600 MHz (in the dock on a power supply that carries them, as the console itself does; with a viewer
+on the battery too, which drains it faster and runs warmer). They go back when the viewer leaves (`dock_wanted` in `games/src/host/horizon.c`). A change on a game's
+own Settings screen holds for that game only and is kept (`<game folder>/ingame.txt`), until the same setting is changed
+in the launcher. Order, last wins: launcher, in-game, `settings.txt`. Test: `sh launcher/test/sharedsettings-test.sh`. Start the Orre Launcher from the
+Homebrew Menu held with R (title mode): Album mode has too little memory. The first start compiles the shaders and takes a few
+minutes. A game NRO started directly goes straight into the game with the last Play's settings.
 
-Without the 3DS models the later generations' Pokémon are Substitute dolls, and nothing Mega Evolves. The models come from your own decrypted 3DS ROM:
+**Dolphin saves:** copy `.gci` files to `switch/orre-launcher/gci/` (one folder for both games), then Saves > Import in the
+launcher. The save goes into the save slot in use, which is backed up first. Same checks as the PC launcher
+(`launcher/test/gci-test.sh <test folder>` compares the two byte for byte). North American saves only.
 
-1. **Make the models in the PC launcher.** Settings → Later generations → Pokémon models → 3DS Pokémon ROM → Choose ROM, pick your decrypted Pokémon Ultra Sun or Ultra Moon `.3ds`, then Make now. This takes a while and needs about 800 MB. The launcher keeps them in its data folder:
+`sd-extras.js` makes on a PC, from your own disc, what the console can't: later generations, the Story editor's and the
+Pokémon editor's data, pronoun dialogue, language packs and hero models (see its header).
+With `--models` the PC launcher's 3DS models go into the generations file redrawn as longer triangle strips
+(`tools/pkxstrip/pkxstrip.py`: the same triangles, about 28 % fewer vertices for the console's GPU; translucent parts as
+they are); `--no-strips` takes them as made. `tools/pkxstrip/test.sh [<usum-models/models>]` proves it.
 
-   | System | Models folder |
-   | --- | --- |
-   | Windows | `%APPDATA%\colosseum-launcher\usum-models\models` (portable build: `Colosseum-Launcher-Portable\usum-models\models` beside its `.exe`) |
-   | macOS | `~/Library/Application Support/colosseum-launcher/usum-models/models` |
-   | Linux | `~/.config/colosseum-launcher/usum-models/models` |
+Customize recolours the heroes and, in Colosseum, Rui and the motorcycle. At Play the launcher repaints the story's textures
+from your disc (`cache/hero-paint.bin`) and the game shows them in the disc's place (port patch 83); a repainted texture is
+not replaced by an HD pack. Rui and the motorcycle are coloured byte for byte as the PC launcher does it:
+`launcher/test/herocolor-test.sh <Colosseum iso>`.
 
-2. **Run the same command with `--models`:**
-   ```sh
-   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" --models
-   ```
-   It finds the models in the launcher's data folder by itself. With the portable build, or if they are somewhere else, give their folder after `--models`. It makes every generations file as above, and one of them, Generation 7 rules with the Generation 4, 6 and 7 Pokémon (`rules7-pokemon4-pokemon6-pokemon7.bin`), with the models in it, plus `mega-evolution.bin` beside it. Only one file gets the models because each is about 800 MB (all combinations would be some 40 GB). For another combination add `--only <name>`: `rules<4|6|7>` followed by the Pokémon generations you turn on (`-pokemon4`, `-pokemon6`, `-pokemon7`), as the launcher's rows choose it.
-3. **Copy** the `switch` folder onto the SD card's root as above. The big file takes a while: use a card reader or a fast FTP client.
-4. **On the Switch**: Settings → Later generations, choose exactly that combination (Battle rules Generation 7, and the Generation 4, 6 and 7 Pokémon rows on). The launcher finds `mega-evolution.bin` by itself, nothing has to be rebuilt.
+**Your own character (both games):** copy a rigged `.glb` to `switch/orre-launcher/imported-models/` on the SD card
+(made if you open the dialog once), then Customize > Your own characters > Import. The story is played as it, in Wes's or
+Michael's place: in the field, in battles (XD: with the Snag Ball throw) and on the world map's motorcycle or scooter; not
+online. The same dialog picks which of the model's animations it stands, walks and runs with (the ones named for that by
+default, else the game's hero's moves) and removes it. A game's files are made the first time the character is picked or
+played there. Converter and game files are the PC launcher's (`launcher/test/glbimport-test.sh <Colosseum iso> <XD iso>`):
+in a PC build of the C they are byte for byte in Colosseum, and in XD a few animation key bytes differ by 1e-14 or less (the
+two maths libraries differ in the last bit). The console's build rounds differently again, in both games.
+Limits (PC: none but the triangles): `.glb` up to 48 MB, textures read up to 4096 px, 512 joints, 150 000 triangles, 256
+animations and materials, all animations together about 13 minutes at 65 joints, converted model up to 24 MB. A JPEG
+texture is decoded by another library than on the PC and can differ by a few levels.
 
-The whole file is read into memory at each start, so the game must start in title mode (hold R), and the start takes about a minute longer: a loading screen shows what it does. Mega Stones are held items: give one to a Pokémon with the PC launcher's Edit Pokémon (on a copy of the Switch's save from `colosseum/data/colo-port/card-a/`), the team builder for online battles, or the Story editor for a trainer's Pokémon.
+## Game language packs
 
-### HD textures
+With Settings, Language set to anything but English, Play downloads the pack if it isn't on the SD card (or is an older
+download) and then starts the game: the PC launcher's packs for both games (`src/language-packs.json`,
+`src/xd-language-packs.json`; 1 to 4 MB each), into `orre-launcher/<game>/languages/<code>/`. HTTPS only with certificate
+and host name checked, size and SHA-256 as the catalog says, installed only when complete; B cancels. A pack put there
+by hand (no `.release` file) is used as it is. Test on a PC: `launcher/test/langpack-test.sh`.
 
-The game's HD texture pack works on the Switch in principle: the PC launcher's unpacked pack (`mods/textures/colo-upscale-4x/` in its game folder) goes into `sdmc:/switch/orre-launcher/colosseum/mods/textures/colo-upscale-4x/`, and Settings → Graphics → Override Switch graphics settings → HD textures turns it on. In practice it is hard to get there: the pack is about 7,500 small files (1.9 GB), and copying that many files onto the SD card takes very long over FTP and often fails part way. They also cost frames on the console (Phenac, handheld: 34.6 ms a frame without, 38.2 with). So they are off by default and not part of the release.
+## Menu language
 
-The Pokédex needs nothing from a PC: the Switch launcher reads every Pokémon, its sprite and its 3D model from the disc image in the game's folder when the page opens (`dexdisc.c`, `dexhsd.c`; `dexmodel.c` draws the model). It is the PC launcher's own reading of the disc in C, and gives the same text, sprites and models as the PC's for both games. Its Walking and Running motions are the one thing made on a PC: `sd-extras.js` writes `<game folder>/walks.bin` (`walks-data.js`, the PC launcher's own `src/walks.js`, with the 3DS games' motions when the PC launcher has read them from your 3DS ROM), `dexwalk.c` reads it and a Motion row (< Idle / Walking / Running >) on the Pokédex's stage plays them. Without the file the row says so and the model idles.
+The Orre Launcher and the texts the port adds inside the games (Settings, Quit, Saves, Custom Start, Game Corner, Exp-All,
+banners, loading screens, the cheat and warp menus) read their texts from a file (not the game's own dialogue and names:
+those are a language pack). To add a language:
 
-## What is where
+1. Copy `sd-card/switch/orre-launcher/lang/` to the SD card's `switch/orre-launcher/lang/` (`de.txt` is German).
+2. For another language, copy `template.txt` to a new name there (`fr.txt`) and write each translation after `=>`. Empty
+   lines stay English. UTF-8. Fill in its line `# name: ` with your language's own name (`# name: Français`): that is
+   what the Menu language list shows; without it the list shows the file name. The file name stays the language's code
+   (`fr.txt`): the Pokédex takes the Pokémon names of the language pack and the ROM names file of that code.
+3. In the launcher: Settings, Launcher, Menu language. One choice for both games; the games get it at the next Play.
 
-| Path | What it is |
-| --- | --- |
-| `pins.env` | The PC port and decomp commits the patches are made against |
-| `setup.sh` | Fetches, builds the container and Mesa, builds the games and the Orre Launcher |
-| `games/` | Both games: becomes each PC port checkout's `switch/` folder (`work/pokemon-colosseum/switch` and `work/pokemon-colosseum-xd/switch` link to it); each builds in `games/work/<game>/` |
-| `games/port-patches/` | The Switch port's changes to the PC port's files, one patch per purpose, applied in name order |
-| `games/src/` | Files only the Switch port has (`host/horizon.c` and others) |
-| `games/decomp-patches/`, `games/decomp-patches-xd/` | The Switch port's changes to the game code, applied after the PC port's own series |
-| `games/mesa-shader-cache.patch` | Mesa's disk shader cache made to work on Horizon, plus a cache of nouveau's GPU code |
-| `games/mesa-shader-stats.patch` | `COLO_SHADER_STATS=1`: the fragment shaders' register counts and size in the log |
-| `games/prepare.py` | Builds `games/work/<game>/tree`: the PC port with all of the above applied |
-| `games/refresh-patches.py` | Carries changes made in `games/work/<game>/tree` back into the patches and `games/src` |
-| `launcher/` | The launcher: `gen.js` + `switch.json` make its data from the PC launcher, `src/host/` its C files (both games and the Orre Launcher build them), `orre/` the Orre Launcher's own build |
-| `sd-card/` | Each game's `settings.txt`, all of its options commented out (the defaults apply) |
+The English text is the key, so a text an update changes shows in English until its line is redone. Keep every `%s`, `%d` in
+the English order (`%.0s` in place of a `%s` drops that word, e.g. a plural `s`): a line whose conversions differ is not
+used. Limits: 256 KiB a file, 8 KiB a line, 4000 lines. A long translation can be cut off (two lines of hint in the in-game
+screens; fixed-width buttons in the launcher).
 
-## Changing the Switch port
+The font is Inter: Latin (also Vietnamese), Greek and Cyrillic draw; Japanese, Chinese, Korean, Arabic, Hebrew, Thai and
+Indic scripts do not.
 
-Each patch in `games/port-patches` has one purpose, is named for it, and opens with a comment saying why it exists, as the PC port's `docs/DEVELOPMENT.md` asks of its own patches.
+For maintainers: `node launcher/i18n-template.js` (after a build) writes `template.txt` anew; `--check <file>` lists what a
+translation lacks. Tests: `launcher/test/i18n-test.sh` (the reader and the shipped files), `python3 launcher/test/i18n-keys-test.py`
+(every template text has a line in every language file, same `%`/`{..}` conversions, no stale lines, no English text left
+in the launcher's code; `launcher/test/i18n-find.py`), `launcher/test/i18n-ingame-test.sh` (the in-game texts fit the game's
+message windows). A text that means two things in English needs its own key: end one with `\s` in the language file and a
+space in the code (`"Speed "` is the stat, Initiative; `Speed` the setting, Tempo). In the games new visible text goes
+through `TR()`/`TRF()` (`games/src/host/trtext.h`); the launcher's through `text()`, `say()` and `TRF()`.
 
-To change something, edit it in `games/work/colosseum/tree`, build with `./setup.sh build`, then run `games/refresh-patches.py`. A change goes into the last patch that touches its file. Changes to Switch-only files go back into `games/src` (build after editing `games/src` and before refreshing, or the tree's older copy is carried back over it). To put a change somewhere else, or to start a new patch for a new purpose, use `games/refresh-patches.py --into NN-name <files>`. A new patch needs a `# why` line at its top. Never edit `work/pokemon-colosseum` directly. For XD the same, with `COLO_GAME=xd` and `games/work/xd/tree`.
+## Starter picker
 
-For game code, edit the file under `games/work/colosseum/tree/build/mirror`, then run `tools/decomp_patch.py save NN-name` with `COLO_PORT` set to `games/work/colosseum/tree` and `DECOMP` set to `work/deps/pkmn-colosseum`. Move the new patch from `games/work/colosseum/tree/patches/series/` into `games/decomp-patches/`.
+Custom Start's starter picker shows each Pokémon's own face (a "?" where the files have none) and their names in the game's
+language (`generations/names/<code>.txt`, made by `sd-extras.js --names`). Search: + (or X, Y) opens a row of letters above
+the grid, left/right picks a letter, A adds it, B takes one back, + or down goes back to the grid. The in-game screens the
+port adds follow the game's language, not the launcher's.
 
-## Moving to a newer PC port
+## Split-screen co-op
 
-1. The pins follow the newest stable PC release by themselves: `./setup.sh fetch` writes `PORT_COMMIT`, `XD_PORT_COMMIT` and the decomp commits into `pins.env` (`pins.js`); `./setup.sh build` warns when they are behind.
-2. Run `./setup.sh fetch`, then `./setup.sh` and `COLO_GAME=xd ./setup.sh build`.
-3. If a patch no longer applies, `prepare.py` names it and builds nothing. Redo that patch against the new port, then build again.
+Both players get shadows, models and their own camera wherever they stand: shadows measure the distance to the nearer
+camera, models are drawn when either view sees them, and player 2's view is made with the frame it belongs to. To compare
+with the old behaviour (`settings.txt`): `COLO_COOP_BOUND_VIEWS=0`, `COLO_COOP_P2_CAMERA=0` (XD), `SMS_GX_REPLAY_DL_SCAN=1`.
+`COLO_COOP_DEBUG=1` logs player 2's camera once a second.
+
+## Renderer and effect switches
+
+The games and the launcher draw with deko3d (`games/src/ext/sms_gx/src/gldk/`, port patch 100). Switches for move effects,
+all off by default and meant to keep the look: `SMS_GX_FX_FAST=1`, `SMS_GX_FX_NATIVE=3`, `SMS_GX_FX_LOWRES=1`,
+`SMS_GX_FX_OPAQUE=1`.
+
+## Loading and saving
+
+Entering a place without long frames (`settings.txt` switches give the old behaviour back, for comparing):
+
+- A file is decompressed in slices of `COLO_FSYS_SLICE_MS` (3 ms a frame; `0`: a whole file at once, as the games do).
+  XD: its decomp patch 95. Colosseum: decomp patch 45, where the decode job keeps its place and goes on at its next
+  turn; the output is the same byte for byte (`games/tests/lzssslice/run.sh`).
+- The shader order file (`cache/shader-keys.bin.order`) is written by a thread of its own, not inside the frame
+  (port patch 207; `SMS_GX_DK_ORDER_INLINE=1`).
+- On deko3d a material this console has never made is compiled on the spot, about 0.1 s once, instead of in the
+  background with its draws left out until it is done (port patch 208; `SMS_GX_DK_NEW_SYNC=0`).
+- The game's save is written by a thread of its own; the game polls it as on the console (port patch 200;
+  `COLO_CARD_ASYNC=0`; `games/tests/cardasync/run.sh`).
+
+## Widescreen menus (Colosseum)
+
+At 16:9 Colosseum's summary pages, PC, PC box, P*DA and world map are laid out on 848 columns instead of standing in
+the 4:3 middle (port patches 201 to 205, `games/src/host/ws848.c`; `COLO_WIDESCREEN_848=0` off). The bag and the shop
+sit at the right edge as a block and show 10 and 12 rows instead of 8 and 10 (port patch 206, decomp patches 9982 and
+9983). Title, party menu, field menu and battle are unchanged. The layout numbers in `games/src/host/ws848.h` are made
+by `games/ws848_table.py` from a community widescreen patch applied to your own disc: numbers only, none of its code
+or pictures. Test: `games/tests/ws848/run.sh`. `COLO_WIDESCREEN_HUD=center` puts the edge placement back to the middle.
+
+## Switch buttons in the games' menus
+
+Colosseum and XD paint a GameCube controller's buttons into their menu pictures. On the Switch they show a Switch
+controller's instead, as `bindings.txt` has them by default: A B X Y as named, L is ZL, R is ZR, Z is R, START is +, the
+C-stick is the right stick (port patch 210, `games/src/ext/sms_gx/src/gx_switchbuttons.cpp`; 19 menu pictures, 57
+buttons). The drawings are the port's own, in the two looks the games use, made by `tools/switchbuttons/make.py`
+(needs Pillow) into `gx_switchbuttons_data.inc`. `SMS_GX_SWITCH_BUTTONS=0` shows the games' own. The pictures of a
+GameCube controller and console (options, Game Boy Advance connection) are unchanged, and a rebound button still shows
+the default. Test: `games/tests/switchbuttons/run.sh`.
+
+## Menu speed and the PC box
+
+- **Menu animations** run 2.5 times as fast as in the games (`COLO_MENU_ANIM`, `1`: the games' speed, at most `8`): a
+  window sliding in or out, the fades between two menus and the darkening behind them. The games wait for each to end
+  before the next menu opens, so this, not loading, was the wait. Only while a menu is on the screen, never in a battle;
+  the field, place changes and an open window's own animations keep their speed (`host/menuanim.c`, decomp patches 9984
+  and XD's 9991; test `games/tests/menuanim/run.sh`).
+- **To a PC and back**: the room's fade out, its loading and its fade in run at the menu's speed too (decomp patches 9987
+  and XD's 9994). Fades between two places do not.
+- **START closes the field menu**, as B does (decomp patches 9988 and XD's 9995).
+- **A menu's files** load in a few frames. The games move a file on one step a frame, two frames a file however small
+  it is (Colosseum's party menu: 28 of the 33 frames until it came in). Now the file task goes on within a frame until
+  its time is spent: `COLO_FSYS_SLICE_MS` (3 ms), in a menu `COLO_FSYS_MENU_MS` (8 ms). `COLO_FSYS_TURNS=1`: one step a
+  frame; Colosseum also `COLO_FSYS_JOB_INLINE=0`: files decoded by the game's idle thread, as before (port patch 211,
+  decomp patches 9986 and XD's 9993; `turns=` in the log's `bn: load` lines).
+- **PC box pictures** are there when the box opens. The games read them one at a time, 3-4 frames each, and XD drew a "?"
+  until each came. The archive is read into memory on a thread as the box opens (Colosseum 2.5 MB, XD 5 MB, more with
+  later generations; let go when it closes) and the pictures are unpacked from there. `COLO_BOX_PICTURES=0`: the games'
+  way (`host/boxpics.c`, decomp patches 9985 and XD's 9992; test `games/tests/boxpics/run.sh [poke_body.fsys ...]`).
+
+## In-game menus
+
+Settings, Quit, the save picker, Exp-All, notices, the loading screens, the performance overlay and the warp and cheat menus
+are drawn in the Orre Launcher's look (colours and sizes in `games/src/host/orrelook.h`, checked against the launcher's by
+`games/tests/panels/run.sh`, which also checks that the PC build is unchanged), with the menu sounds and a short fade. No
+touch in the games. Footers show the Switch buttons the game's buttons sit on in `bindings.txt`. Cheat menu: both sticks
+pressed; warp menu: ZL and both sticks, or `-` while the performance overlay is open. Y in the launcher switches game: the
+other game's title scene is made behind the black of the start, so the first switch is at once.
+
+## Layout
+
+`launcher/` the Orre Launcher (`src/host` in C, `gen.js` makes its data from the PC launcher's `../src`). `games/` patches and
+Switch-only files for both games (the PC port is never changed): one purpose per patch with a `# why:` line; after editing
+`games/work/<game>/tree`, `games/refresh-patches.py`. `pins.env` the PC port and decomp commits (`pins.js`).

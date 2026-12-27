@@ -3,8 +3,9 @@
 // Switch can't make itself. It runs the launcher's own code (../src), as the launcher does before a play.
 //
 //   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" [--xd "Pokemon XD (USA).iso"] [--sd <folder>] [--languages all|none|fr,de,...]
-//                                 [--story <the launcher's story-edits.json>] [--online <the launcher's preferences.json>]
-//                                 [--models [<the launcher's usum-models/models>] [--only <generations file>]] [--walks <the launcher's usum-models/walks.bin>]
+//                                 [--story <the launcher's story-edits.json>]
+//                                 [--models [<the launcher's usum-models/models>] [--only <generations file>] [--no-strips]] [--walks <the launcher's usum-models/walks.bin>]
+//                                 [--names <your Pokémon Ultra Sun / Ultra Moon / Sun / Moon ROM .3ds>]
 // (the launcher's files are found in its data folder on Linux, macOS and Windows when not given: launcherData below)
 //
 // Writes into <folder> (default switch-sd/switch in the current folder; its switch/ goes onto the SD card's root):
@@ -18,17 +19,22 @@
 //                                 goes beside it (COLO_MEGA_EFFECT). Such a file is ~800 MB and all of them some 40 GB, so
 //                                 only one gets them, --only's (default rules7-pokemon4-pokemon6-pokemon7.bin); the others are
 //                                 made without, as always. Its -relearner copy is left out (the Switch plays the file without it).
+//                                 The models go in redrawn as longer triangle strips (tools/pkxstrip: same triangles, ~28 %
+//                                 fewer vertices for the Switch's GPU), from a copy in switch-port/work/pkxstrip-models;
+//                                 the launcher's models folder is only read. --no-strips: the models as the launcher made them.
 //                                 --only without --models makes that one file alone.
 //   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
 //                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
 //                                 story/import.txt: the PC launcher's own versions (its story-edits.json, --story), added on the
 //                                 Switch at its next start.
-//   orre-launcher/battle/data.txt   what the Switch's team builder (Online → Battles, teambuild.c) builds parties from: each
-//                                 generation's Pokémon, moves, items and learnsets, read from Colosseum's disc (team-data.js,
-//                                 the launcher's battle-data.js). battle/import.txt: the PC launcher's parties and room options
-//                                 (--online, its preferences.json), added on the Switch at its next start.
+//   orre-launcher/battle/data.txt   what the Switch's Pokémon editor (the Pokémon page, teambuild.c) knows a Pokémon can be:
+//                                 each generation's Pokémon, moves, items and learnsets, read from Colosseum's disc
+//                                 (team-data.js, the launcher's battle-data.js).
 //   orre-launcher/pronouns/<colosseum|xd>/<she|they>/text.txt   the English dialogue for the Pronouns row (src/hero-pronouns.js).
 //   orre-launcher/colosseum/languages/<code>/   the launcher's language packs (src/language-packs.js), downloaded and checked.
+//   orre-launcher/generations/names/<fr|it|de|es>.txt   with --names: the later generations' Pokémon, moves, abilities, items
+//                                 and form names in the launcher's menu languages, read from your own 3DS ROM (rom-names.py,
+//                                 with the PC launcher's ROM readers; python3): the Switch launcher shows them (ui/dexlang.h).
 //   orre-launcher/pokemon-xd/hero-field/        with --xd: the heroes' field models for XD (src/hero-field-worker.js), so a New
 //                                 Game asks who to play as and Play the story as can be Wes, Brendan, May, Red or Leaf.
 //   orre-launcher/<game>/hero-vehicles/   the world map's ride (Colosseum's motorcycle, XD's scooter) with each hero on it
@@ -70,12 +76,13 @@ function launcherData() {
 }
 const DATA = launcherData();
 const args = { sd: path.join(process.cwd(), 'switch-sd', 'switch'), languages: 'all',
-  story: path.join(DATA, 'story-edits.json'), online: path.join(DATA, 'preferences.json') };
+  story: path.join(DATA, 'story-edits.json') };
 for (let i = 2; i < process.argv.length; i++) {
   const k = process.argv[i];
   if (k === '-h' || k === '--help') usage();
+  if (k === '--no-strips') { args.noStrips = true; continue; }
   if (k === '--models' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.models = path.join(DATA, 'usum-models', 'models'); continue; }
-  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--online', '--models', '--only', '--walks'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
+  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
   args[k.slice(2)] = process.argv[++i];
 }
 if (!args.colosseum) usage('give your own Pokémon Colosseum disc with --colosseum');
@@ -102,6 +109,16 @@ function fileName(chosen) {
   return [chosen.battleRules > generations.COLOSSEUM_RULES ? `rules${chosen.battleRules}` : '', ...chosen.generationPokemon.map(g => `pokemon${g}`),
     fairy ? 'fairy' : ''].filter(Boolean).join('-') + '.bin';
 }
+// The 3DS models redrawn as longer triangle strips (tools/pkxstrip/pkxstrip.py --tree: a mirror of the folder with each
+// .pkx's display lists rewritten, same triangles, checked as it writes them), unless --no-strips
+function stripped(models) {
+  if (args.noStrips) return models;
+  const to = path.join(__dirname, 'work', 'pkxstrip-models');
+  console.log(`== the 3DS models as longer triangle strips into ${to}`);
+  const run = require('node:child_process').spawnSync(process.env.PYTHON || 'python3', [path.join(__dirname, 'tools', 'pkxstrip', 'pkxstrip.py'), '--tree', models, to], { stdio: 'inherit' });
+  if (run.status !== 0) throw new Error(`pkxstrip.py failed (${run.error ? run.error.message : `exit ${run.status}`}): --no-strips makes the file without`);
+  return to;
+}
 function makeGenerations() {
   const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
   const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
@@ -116,6 +133,7 @@ function makeGenerations() {
   const cries = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'packcries.c');
   const formCries = fs.existsSync(cries) && fs.readFileSync(cries, 'utf8').includes('u16 species, u16 form');
   const made = new Set(), lines = [];
+  const drawn = args.models && stripped(args.models);   // (the models folder the file's models are read from)
   for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
   if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
     for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
@@ -126,7 +144,7 @@ function makeGenerations() {
         const name = fileName(chosen);
         if (name === '.bin' || made.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice made already (the rules' own types)
         made.add(name);
-        const models = args.models && name === args.only ? args.models : null;   // (the one file with the 3DS models)
+        const models = args.models && name === args.only ? drawn : null;   // (the one file with the 3DS models)
         // as the launcher makes it before a play (main.js readPokemonPacks, preparePokemonPacks), with no packs; the 3DS
         // models for every later generation with --models (main.js modelLooks with each source '3ds'), else none
         const built = generations.build(tables, chosen);
@@ -155,7 +173,7 @@ function makeGenerations() {
   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
   // types (the rest are bits of the game's features, which the Switch gives the game as COLO_MECHANICS_FEATURES: host/mechanics.c, patch
-  // 99j), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
+  // patch 108), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
   // (teampage.h tp_packs_file). Colosseum's own rules (3) have the rules chunk with the moves' categories, as a room that turns on the split has it.
   if (!args.only || args.models) {
     const statsOf = [0, ...[6, 7].filter(g => generations.available().some(each => each.generation === g))];
@@ -189,8 +207,10 @@ function makeGenerations() {
 // storyLaterLists, without packs), with which of them each choice of Settings → Later generations gives the game (the
 // lines V: the Switch compiles a version at each Play as main.js prepareStoryEdits does, compileEdits's `available`).
 // Into orre-launcher/<game>/story/data.txt, tab-separated lines (storyedit.c story_load reads them). The PC launcher's
-// own versions (--story, its story-edits.json) go to story/import.txt: the Switch adds the ones it hasn't at its next start.
-const { storyDataText, versionsText, storyLaterLists } = require('./story-data.js');
+// own versions (--story, its story-edits.json) go to story/import.txt: the Switch adds the new ones and takes the changed ones
+// at its next start (storyedit.c merge_place: one changed on both sides goes in beside as "<name> (PC)"); a member the
+// Switch data can't have plays as the disc's, as on the PC (story-data.js importVersion).
+const { storyDataText, importText, storyLaterLists } = require('./story-data.js');
 function makeStory() {
   const { storyEdits } = require('./story-data.js');   // (the newest launcher source with quotes, shiny, chests, TMs and Poké Spots)
   const tables = pokemonPacks.readGameTables(args.colosseum);
@@ -205,26 +225,18 @@ function makeStory() {
     console.log(`== ${game}: the Story editor's data (${disc.trainers.length} trainers, ${Object.keys(disc.shadows).length} Shadow Pokémon, ${disc.shops.length} shops; later ${later.species.length} Pokémon, ${later.moves.length} moves, ${later.items.length} items) into ${dir}`);
     const entry = store?.[game];
     if (!entry?.versions.length) { fs.rmSync(path.join(dir, 'import.txt'), { force: true }); continue; }
-    const all = list => list.map(each => ({ ...each, available: true }));
-    const data = { ...disc, later: { species: all(later.species), moves: all(later.moves), items: [...all(later.items), ...(storyEdits.cornerItems?.(disc, all(later.moves), true) || [])],
-      extras: true, shadows: { ok: true, pool: storyEdits.ADDED_SHADOWS[game] }, prices: { ok: true }, hidden: { ok: true, on: true }, partial: false } };
-    fs.writeFileSync(path.join(dir, 'import.txt'), versionsText({ active: entry.active, versions: entry.versions.map(v => storyEdits.normalizeVersion(v, data)) }));
-    console.log(`  the PC launcher's ${entry.versions.length} version(s) into ${path.join(dir, 'import.txt')}: the Switch adds them at its next start`);
+    fs.writeFileSync(path.join(dir, 'import.txt'), importText(entry, disc, later));
+    console.log(`  the PC launcher's ${entry.versions.length} version(s) into ${path.join(dir, 'import.txt')}: the Switch takes them at its next start`);
   }
 }
-// ---- the team builder's data and the PC's parties (team-data.js), once for both games: orre-launcher/battle/
+// ---- the Pokémon editor's data (team-data.js), once for both games: orre-launcher/battle/
 function makeTeams() {
-  const { teamDataText, onlineText } = require('./team-data.js');
+  const { teamDataText } = require('./team-data.js');
   const dir = path.join(args.sd, 'orre-launcher', 'battle');
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'data.txt'), teamDataText(args.colosseum));
   fs.writeFileSync(path.join(dir, 'later-import.txt'), require('./import-data.js').importDataText());   // (the DS and 3DS saves' import: the PC launcher's tables, no disc)
-  console.log(`== the team builder's data from ${path.basename(args.colosseum)} into ${dir}`);
-  let online = null;
-  try { online = JSON.parse(fs.readFileSync(args.online, 'utf8')).online; } catch (_) { /* no PC launcher here */ }
-  if (!online) { fs.rmSync(path.join(dir, 'import.txt'), { force: true }); return; }
-  fs.writeFileSync(path.join(dir, 'import.txt'), onlineText(online));
-  console.log(`  the PC launcher's ${online.parties?.length || 0} parties and room options into ${path.join(dir, 'import.txt')}: the Switch adds them at its next start`);
+  console.log(`== the Pokémon editor's data from ${path.basename(args.colosseum)} into ${dir}`);
 }
 // ---- the heroes' models made from a disc by the launcher's own workers, as main.js runs them before a play, each into a
 // folder of its own, then copied whole into the game's folder: XD's field models (src/hero-field-worker.js, hero-field/,
@@ -292,6 +304,14 @@ async function makeLanguages() {
   }
 }
 
+// ---- the later generations' names in the menu languages, from the player's 3DS ROM (rom-names.py)
+function makeNames() {
+  if (!args.names) return;
+  console.log(`== names in the menu languages from ${path.basename(args.names)}`);
+  const run = require('node:child_process').spawnSync(process.env.PYTHON || 'python3', [path.join(__dirname, 'rom-names.py'), args.names, '--sd', args.sd], { stdio: 'inherit' });
+  if (run.status !== 0) throw new Error(`rom-names.py failed (${run.error ? run.error.message : `exit ${run.status}`})`);
+}
+
 (async () => {
   makeGenerations();
   makeStory();
@@ -303,5 +323,6 @@ async function makeLanguages() {
   makeWalks('xd', args.xd);
   makePronouns();
   await makeLanguages();
+  makeNames();
   console.log(`Done. Copy the folder ${args.sd} onto your SD card's root (it merges with the switch folder there).`);
 })().catch(error => { console.error(`sd-extras.js: ${error.message}`); process.exit(1); });

@@ -53,6 +53,7 @@ int colo_horizon_poll(void);   /* 0: the system asks the game to close */
 void colo_horizon_background(int log_to_sd);
 /* waits for the display's next field and a little more; 0 where there is none to wait for (the retrace thread) */
 int colo_horizon_vsync_tick(void);
+int colo_horizon_field_wait(void);   /* the display's next field (+COLO_BOOST_TICK_MS): 1, or 0 without one */
 
 /* the launcher (launcher.c): its pages before the game; 1 Play, 0 back to the Homebrew Menu */
 int colo_switch_launcher(void);

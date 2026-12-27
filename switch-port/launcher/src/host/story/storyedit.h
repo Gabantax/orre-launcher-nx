@@ -25,8 +25,12 @@
 #ifdef __SWITCH__
 #include "launcher_text.h"   /* (LNC_GAME_*: what the pinned game can do, gen.js) */
 #define SE_GAME_EXTRAS LNC_GAME_STORYEXTRAS
+#ifndef SE_XD_GAME_EXTRAS    /* (the Orre Launcher's is XD's own launcher_text.h value: orre/build.sh; it has Colosseum's header) */
+#define SE_XD_GAME_EXTRAS SE_GAME_EXTRAS
+#endif
 #else                        /* (the PC tests: everything on) */
 #define SE_GAME_EXTRAS 1
+#define SE_XD_GAME_EXTRAS 1
 #endif
 
 /* A Pokémon: species 0 is no Pokémon, or (shadow > 0) a version's place for the story's Shadow Pokémon, which the
@@ -89,6 +93,7 @@ typedef struct {
     uint16_t chest_item[SE_MAX_CHEST]; uint8_t chest_count[SE_MAX_CHEST];   /* by chest id; item 0: not edited */
     uint16_t tm_move[SE_MAX_TM];                                            /* by TM number; 0: not edited */
     uint8_t spot_n[SE_MAX_SPOT]; uint16_t spot_species[SE_MAX_SPOT][SE_MAX_VISITORS];   /* by spot id; 0 visitors: not edited */
+    long long imported;   /* the PC's `updated` this version last took from import.txt (versions.txt "i"); 0: never */
 } SeVersion;
 typedef struct { SeVersion* v[SE_MAX_VERSIONS]; int n; char active[44]; } SeStore;
 
@@ -111,7 +116,10 @@ SeVersion* se_version_new(const SeData* d, const char* name);
 SeVersion* se_version_copy(const SeData* d, const SeVersion* from, const char* name);
 void se_version_free(SeVersion* v);
 int se_store_load(const SeData* d, SeStore* s, const char* path);      /* 0: none there */
-int se_store_merge(const SeData* d, SeStore* s, const char* path);     /* the PC's (import.txt): the versions not here yet; how many */
+/* the PC's (import.txt): a new id is added; a known one is replaced when the PC changed it since it was last taken and the
+ * Switch didn't, or (both changed) goes in beside it as "<name> (PC)", id "<id>-pc", so no edit is lost; a PC version
+ * already taken changes nothing. How many were added or replaced. */
+int se_store_merge(const SeData* d, SeStore* s, const char* path);
 int se_store_save(const SeData* d, const SeStore* s, const char* path);
 void se_store_free(SeStore* s);
 SeVersion* se_store_active(const SeStore* s);

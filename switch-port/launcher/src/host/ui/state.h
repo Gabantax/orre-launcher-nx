@@ -1,6 +1,6 @@
-/* state.h: what launcher.c and the page headers (storypage.h, teampage.h, pokepage.h, managepage.h) share, declared
+/* state.h: what launcher.c and the page headers (storypage.h, pkedit.h, pokepage.h, managepage.h) share, declared
  * once and first, so launcher.c's own code can reach them before the headers are included. NOT enough to make the headers'
- * order free: pokepage.h uses teampage.h's editor state, teampage.h the Online lists of launcher.c, storypage.h the Pokedex (all
+ * order free: pokepage.h uses pkedit.h's editor state, storypage.h the Pokedex (all
  * of that would have to be declared here too). Included by launcher.c after the
  * library headers, before anything else of its own: it holds only types, the page table's struct, the globals of the
  * page that is open, and the prototypes a page header's functions are called through from another file.
@@ -10,7 +10,7 @@
 #ifndef LAUNCHER_STATE_H
 #define LAUNCHER_STATE_H
 
-enum { P_PLAY, P_SAVES, P_POKEDEX, P_JUKEBOX, P_ONLINE, P_SETTINGS, P_CUSTOMIZE, P_NEWS, P_STORY, P_POKEMON, NPAGES };
+enum { P_PLAY, P_SAVES, P_POKEDEX, P_JUKEBOX, P_SETTINGS, P_CUSTOMIZE, P_STORY, P_POKEMON, NPAGES };
 
 /* a thing the frame drew that can be touched or focused (item() in launcher.c), by kind (I_*) and the arg it was drawn with */
 typedef struct { SDL_FRect r; int kind, arg, touch_only; } Item;
@@ -32,11 +32,20 @@ typedef struct {
 static const Page PAGES[NPAGES];
 
 /* the page that is open, where the focus is on each page, and the question being asked over it (draw_question, answer) */
-static int page, focus[NPAGES], subtab, release_sel;
+static int page, focus[NPAGES], subtab;
+/* why: a page left and opened again came back with the focus on its first item (B from a page: the main menu on Play,
+ * not on the page's tile; the Story editor on its first room), 2026-12-23 user test. go() keeps what had the focus on
+ * the page it leaves (its item's kind and arg), resolve_focus puts the focus back on that item the next time the page is
+ * opened when the item is there again (else the first, as before). A game switch forgets the pages' items (the other
+ * game's lists are other ones), the main menu's place stays (both games have the same). The focus index the page had
+ * is put back at once too, so the page's first frame is drawn on it: drawn on the first item, the main menu's tiles
+ * slid towards Play for a frame and back (2026-12-23 HW, out and in quickly, before its 0.3 s fade could start again). */
+static struct { int kind, arg, place; } page_left[NPAGES];   /* (place: its focus index then, the page's first frame drawn with it) */
+static int page_back = -1;   /* (the page opened by go() whose item resolve_focus looks for) */
+static int page_drawn;        /* (items[] are the open page's: resolve_focus ran since go; a go before it keeps nothing) */
 static const char* asking;
 static int asking_kind;
-static int tp_modal;     /* a dialog of the Battles tab's is open */
-static int tp_virtual;   /* (the Pokémon page's edit runs in the same editor) */
+static int tp_modal;     /* the Pokémon editor (pkedit.h): 0 closed, 1 open, 2 its picker over it */
 static int pk_sel;       /* the Pokémon page's focused slot (pokepage.h) */
 
 /* ---- the pages' functions, as the other files call them (each defined in the header named) */
@@ -44,6 +53,7 @@ static int pk_sel;       /* the Pokémon page's focused slot (pokepage.h) */
 static void draw_story(void);
 static int story_for_play(void);
 static void story_close(void);
+static void se_preload(void);
 static void se_leave(void);
 static void se_answer(void);
 static void se_focus_moved(int kind, int arg);
@@ -61,15 +71,7 @@ static void pk_leave(void);
 static void pk_box_step(int d);
 static int pk_trade_back(void);
 static int tp_here(void);
-/* teampage.h */
-static int tp_party_env(char* t, size_t size, size_t* n);
-static void tp_host_env(char* t, size_t size, size_t* n);
-static void tp_save(void);
-static void tp_answer(void);
-static int tp_activate(int kind, int arg, int dir);
-static int tp_refuse(const TbRules* r, const char* what, int cross);
-static int tp_packs_file(const TbRules* r, char* out, size_t n);
-static long tp_mech_env(const TbRules* r);
-static void tp_room_rules(TbRules* r);
+/* pkedit.h */
+static void tp_activate(int kind, int arg);
 
 #endif

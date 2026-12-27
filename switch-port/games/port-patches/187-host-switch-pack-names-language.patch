@@ -1,0 +1,109 @@
+# why (Switch): a language pack (COLO_LANGUAGE) translates only the disc's 386 Pokemon; the later generations' Pokemon
+# kept their English names in a German, French, Spanish or Italian game (the starter picker, the party, battles). The
+# Orre Launcher's Pokedex already reads their names in each language from generations/names/<code>.txt (made on the
+# player's PC from their own 3DS ROM, rom-names.py / sd-extras.js --names). make_names now takes a pack Pokemon's name
+# from that file in the language pack's language, written as the pack writes the disc's names (capitals, Ä Ö Ü Ñ kept,
+# other accents left off, games/src/host/packnames.h). No pack, no file or no line: the English, as before. Both games.
+# The PC unchanged (__SWITCH__). Test: launcher/test/packnames-test.sh.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -633,6 +633,37 @@
+     else if (looks_added) colo_pack_looks_open(entry);
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) The pack Pokemon's names in the language pack's language, from names/<code>.txt beside the generations file
++ * (packnames.h): a name the file has is used in place of the English one, for every place the game shows it. */
++#include "packnames.h"
++static void translate_names(void)
++{
++    extern const char* colo_language_code(void);   /* host/language.c: "" without a language pack */
++    const char* code = colo_language_code();
++    if (!code || !*code || !npacked) return;
++    char path[600];
++    pn_path(getenv("COLO_POKEMON_PACKS"), code, path, sizeof path);
++    int count = 0;
++    PnEntry* list = pn_load(path, &count);
++    if (!list) { colo_log("pokemon packs: no names at %s, the later generations' names stay English\n", path); return; }
++    static u8* names;   /* (the translations, big-endian as the file's own names; kept: the names point into it) */
++    if (!names) names = malloc((size_t)npacked * PN_MAX_UNITS * 2);
++    int done = 0;
++    for (int i = 0; names && i < npacked; i++) {
++        const PnEntry* e = pn_find(list, count, packed[i].name, packed[i].name_n);
++        if (!e) continue;
++        u8* to = names + (size_t)i * PN_MAX_UNITS * 2;
++        for (u32 k = 0; k < e->tr_n; k++) { to[k * 2] = (u8)(e->tr[k] >> 8); to[k * 2 + 1] = (u8)e->tr[k]; }
++        packed[i].name = to;
++        packed[i].name_n = e->tr_n;
++        done++;
++    }
++    free(list);
++    colo_log("pokemon packs: %d of %d names in %s (%s)\n", done, npacked, code, path);
++}
++#endif
++
+ /* ---- the game's tables ---- */
+ 
+ /* Names and descriptions as two message groups (a group has one font, and the game draws its move descriptions in a
+@@ -641,6 +672,9 @@
+  * moves' descriptions MSG_MOVE_DOC.. */
+ static void make_names(void)
+ {
++#ifdef __SWITCH__
++    translate_names();
++#endif
+     u32 entries = npacked + nmoves, text = 0x10 + entries * 8, size = text;
+     for (int i = 0; i < npacked; i++) size += (packed[i].name_n + 1) * 2;
+     for (u32 i = 0; i < nmoves; i++) size += (moves[i].name_n + 1) * 2;
+diff --git a/host/xd/packs.c b/host/xd/packs.c
+--- a/host/xd/packs.c
++++ b/host/xd/packs.c
+@@ -953,6 +953,37 @@
+     return shiny ? 2 : 1;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) The pack Pokemon's names in the language pack's language, from names/<code>.txt beside the generations file
++ * (packnames.h): a name the file has is used in place of the English one, for every place the game shows it. */
++#include "../packnames.h"
++static void translate_names(void)
++{
++    extern const char* colo_language_code(void);   /* host/language.c: "" without a language pack */
++    const char* code = colo_language_code();
++    if (!code || !*code || !npacked) return;
++    char path[600];
++    pn_path(getenv("COLO_POKEMON_PACKS"), code, path, sizeof path);
++    int count = 0;
++    PnEntry* list = pn_load(path, &count);
++    if (!list) { colo_log("pokemon packs: no names at %s, the later generations' names stay English\n", path); return; }
++    static u8* names;   /* (the translations, big-endian as the file's own names; kept: the names point into it) */
++    if (!names) names = malloc((size_t)npacked * PN_MAX_UNITS * 2);
++    int done = 0;
++    for (int i = 0; names && i < npacked; i++) {
++        const PnEntry* e = pn_find(list, count, packed[i].name, packed[i].name_n);
++        if (!e) continue;
++        u8* to = names + (size_t)i * PN_MAX_UNITS * 2;
++        for (u32 k = 0; k < e->tr_n; k++) { to[k * 2] = (u8)(e->tr[k] >> 8); to[k * 2 + 1] = (u8)e->tr[k]; }
++        packed[i].name = to;
++        packed[i].name_n = e->tr_n;
++        done++;
++    }
++    free(list);
++    colo_log("pokemon packs: %d of %d names in %s (%s)\n", done, npacked, code, path);
++}
++#endif
++
+ /* ---- the game's tables ---- */
+ 
+ /* the names and descriptions, as two message groups (a group has one font, and XD draws its move descriptions in a
+@@ -961,6 +992,9 @@
+  * moves' descriptions MSG_MOVE_DOC.. (in key order: the game binary-searches a group) */
+ static void make_names(void)
+ {
++#ifdef __SWITCH__
++    translate_names();
++#endif
+     u32 entries = npacked + nmoves, text = 0x10 + entries * 8, size = text;
+     for (int i = 0; i < npacked; i++) size += (packed[i].name_n + 1) * 2;
+     for (u32 i = 0; i < nmoves; i++) size += (moves[i].name_n + 1) * 2;

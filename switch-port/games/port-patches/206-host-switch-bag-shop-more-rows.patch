@@ -1,0 +1,16 @@
+# why: (user, 2026-12-23) the bag's list showed 8 items and the shop's 10; on the Switch they show 10 and 12 (decomp
+# patches 9982 and 9983 draw and scroll them). host/bagrows.c makes both frames 62 units taller to match, in the menu
+# item table, once at the game's first window (the shop copies its rows' places from the table before its window
+# opens): header and pockets 31 higher, bottom 31 lower, the frames from y 13 to 478 of 480. Called from the
+# windowOpen wrap. Switch only (__SWITCH__).
+diff --git a/host/test.c b/host/test.c
+--- a/host/test.c
++++ b/host/test.c
+@@ -16,6 +16,7 @@ gptr __wrap_windowOpen(gptr cursor, s32 id, s32 parent, u32 flags, s32 argc, gpt
+     { extern void colo_save_anywhere_window(u32 id, int opened, s32 value); colo_save_anywhere_window((u32)id, 1, 0); }
+ #ifdef __SWITCH__
+     { extern void colo_ws848_window_open(u32 id); colo_ws848_window_open((u32)id); }   /* (16:9 summary, PC, box: host/ws848.c) */
++    { extern void colo_bag_rows_window_open(u32 id); colo_bag_rows_window_open((u32)id); }   /* (the bag's 10 and the shop's 12 rows: host/bagrows.c) */
+ #endif
+     if (getenv("COLO_DEBUG_MENU")) { extern u32 VIGetRetraceCount(void); colo_log("windowOpen(0x%x) @%u\n", id, reads); }
+     return __real_windowOpen(cursor, id, parent, flags, argc, args);

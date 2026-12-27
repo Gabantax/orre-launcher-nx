@@ -1,0 +1,40 @@
+# why (Switch, XD split-screen co-op): decomp patch 999's DObj cull tested only the hero's view, and player 2's half (the
+# hero's recorded layers run again, moved by view_fix) lost every map part outside it; drawing everything instead cost
+# Gateon Port's split-screen its frame rate (console 2026-12-22). colo_coop_cull_view2 gives the cull player 2's view
+# (the offset and the part's x room), so a DObj is left out only when it is outside both views.
+diff --git a/host/xd/coop.c b/host/xd/coop.c
+--- a/host/xd/coop.c
++++ b/host/xd/coop.c
+@@ -1028,3 +1028,32 @@
+ 
+ extern void (*colo_xd_gp_hook)(gptr fifo, gptr from, gptr to, int after);
+ void (*colo_xd_gp_hook)(gptr fifo, gptr from, gptr to, int after) = gp_stretch;
++
++#ifdef __SWITCH__
++/* (Switch) for decomp patch 999's DObj cull (pobj.cpp colo_dobj_culled): while the screen is split, player 2's view is
++ * the hero's moved by view_fix's offset (in the hero's view space), so a DObj is left out only when it lies outside both.
++ * out: that offset (x, y, z), then the x room: 1, or more for a part wider than 4:3's twice (stacked: 1 / its
++ * GXPC_SetSplitProj scale). Worked out once a retrace. 0: not split, the frame is the hero's view alone. */
++int colo_coop_cull_view2(gptr out)
++{
++    static u32 at = 0xFFFFFFFFu;
++    static int on;
++    static f32 v[4];
++    const u32 now = VIGetRetraceCount();
++    if (now != at) {
++        at = now;
++        on = splitting();
++        if (on) {
++            f32 c[12];
++            float r[4];
++            view_fix(c);
++            v[0] = c[3]; v[1] = c[7]; v[2] = c[11];
++            view_rect(1, r);
++            const f32 s = r[2] > 0.0f ? r[3] / r[2] : 1.0f;
++            v[3] = s > 0.0f && s < 1.0f ? 1.0f / s : 1.0f;
++        }
++    }
++    if (on) for (int i = 0; i < 4; i++) wrf32(out + 4 * (u32)i, v[i]);
++    return on;
++}
++#endif

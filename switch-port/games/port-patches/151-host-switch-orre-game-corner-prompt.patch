@@ -1,0 +1,48 @@
+# why: the prompt by a Game Corner machine in the Orre Launcher's look (its toast, the Switch's A button; games/src/host/orrepanel.c). The counter and the machines keep the game's own windows: they are the game's world
+diff --git a/host/gamecornerui.h b/host/gamecornerui.h
+--- a/host/gamecornerui.h
++++ b/host/gamecornerui.h
+@@ -813,6 +813,34 @@ static const Canvas* gc_draw_counter(int pw, int ph)
+ 
+ /* ---- the prompt by a machine ---- */
+ 
++#ifdef __SWITCH__
++#include "orrepanel.h"
++/* the prompt in the Orre Launcher's look (games/src/host/orrepanel.c, its ui_toast_draw): a dark band, the gold line under it,
++ * the Switch button A is on, white words, the coins in gold */
++static const Canvas* gc_draw_prompt(int pw, int ph, int kind)
++{
++    static Canvas c;
++    (void)pw;
++    const float u = ph / 720.0f;
++    const char* what = kind == K_SLOTS ? "Play the slots" : kind == K_CAPSULE ? "TM capsule" : "Game Corner counter";
++    char coins[48] = "";
++    if (kind == K_CAPSULE) snprintf(coins, sizeof coins, "%s", capsule_cost(current_floor() == CASINO_FLOOR));
++    else snprintf(coins, sizeof coins, "COINS %s", num_text((u32)get_coins()));
++    OrreCanvas oc = {NULL, 0, 0};
++    const OrreScreen m = orre_screen_u(&oc, u);
++    const float h = 52, kw = orre_key(&m, 0, h / 2, "A", NULL, 0, 0);
++    const float w = 18 + kw + 10 + orre_text_width(&m, ORRE_F_LABEL, what) + (coins[0] ? 24 + orre_text_width(&m, ORRE_F_BODY, coins) : 0) + 22;
++    if (!gc_canvas(&c, (int)ceilf(w * u), (int)ceilf(h * u))) return NULL;
++    oc = (OrreCanvas){c.px, c.w, c.h};
++    const OrreScreen s = orre_screen_u(&oc, u);
++    orre_fill(&s, 0, 0, w, h, ORRE_BLACK, 225);
++    orre_fill(&s, 18, h - 1, w - 36, 1, ORRE_GOLD, 255);
++    orre_key(&s, 18, h / 2, "A", NULL, 0, 1);
++    orre_text(&s, 18 + kw + 10, h / 2, ORRE_F_LABEL, ORRE_WHITE, 255, ORRE_LEFT, what);
++    if (coins[0]) orre_text(&s, w - 22, h / 2, ORRE_F_BODY, ORRE_GOLD, 255, ORRE_RIGHT, coins);
++    return &c;
++}
++#else
+ static const Canvas* gc_draw_prompt(int pw, int ph, int kind)
+ {
+     static Canvas c;
+@@ -832,6 +860,8 @@ static const Canvas* gc_draw_prompt(int pw, int ph, int kind)
+     return &c;
+ }
+ 
++#endif
++
+ /* ---- COLO_GAMECORNER_DUMP_UI: each screen and phase once, as .ppm over a dark backdrop ---- */
+ 
+ static void gc_dump(const Canvas* c, int screen, int phase)

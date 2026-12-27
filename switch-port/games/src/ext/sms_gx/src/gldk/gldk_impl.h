@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "gldk.h"
+#include "../../../../host/bottleneck.h"   // COLO_BOTTLENECK
 
 namespace gx {
 void logmsg(const char* fmt, ...);
@@ -65,6 +66,10 @@ struct Segment {
     uint32_t draws = 0;
     uint32_t splits = 0;  // full barriers recorded: each is its own gpfifo entry in deko3d (see kMaxSplits)
     Arena uni, stage;
+    // COLO_BOTTLENECK: a GPU timestamp at the list's start and end (host/bottleneck.h)
+    bool bnOpen = false, bnArmed = false;
+    uint32_t bnTag = 0;  // the picture it was recorded for (presents before it)
+    uint64_t bnCpu = 0;
     std::vector<Mem> cmdMem;  // the command buffer's own memory, kept and added again after a reset
 };
 
@@ -85,6 +90,7 @@ struct Device {
     Mem heap;                       // images
     std::map<uint32_t, uint32_t> heapFree;  // offset -> size
     uint32_t heapUsed = 0;
+    uint32_t heapMiB = 1024;        // its size (InitInfo::heapMiB)
     Mem desc;                       // image and sampler descriptors
     DkImageDescriptor* imgDesc = nullptr;
     DkSamplerDescriptor* smpDesc = nullptr;
@@ -117,8 +123,12 @@ inline DkCmdBuf cmd() { return D.seg[D.cur].cmd; }
 // a full barrier splits deko3d's command list (one more gpfifo entry or two); the console's gpfifo ring takes about 2000 entries across the
 // segments in flight, a kickoff of 987 failed behind one of 1125 (KickoffPb: IoctlFailed), so a segment is sent after this many
 constexpr uint32_t kMaxSplits = 120;
+bool tiledCache();  // (99zt) SMS_GX_DK_TILED=1: Maxwell's tiled cache (binning), off by default (gldk_device.cpp)
 inline void barrier(DkBarrier b, uint32_t flags) {
+    // (99zt) binned primitives are drawn out before a barrier orders them: deko3d flushes the tiled cache only at its fences
+    if (b != DkBarrier_None && tiledCache()) dkCmdBufTiledCacheOp(cmd(), DkTiledCacheOp_Flush);
     if (b == DkBarrier_Full) D.seg[D.cur].splits++;
+    if (colo_bn_on) { colo_bn_add(BN_BARRIER, 1); colo_bn_add(BN_BARRIER_FULL, b == DkBarrier_Full); }
     dkCmdBufBarrier(cmd(), b, flags);
 }
 // Host memory for the segment being recorded
@@ -165,6 +175,9 @@ struct Texture {
     SamplerParams p;
     int baseLevel = 0, maxLevel = 1000;
     bool made = false, failed = false, depth = false, compressed = false, rb = false, window = false, genMips = false;
+    bool rt = false;  // (99zp) attached to a framebuffer before its image was made
+    // (patch 127) GL_TEXTURE_SWIZZLE_*: what sampling returns per channel (a single-channel EFB copy reads R in all four)
+    DkImageSwizzle swz[4] = {DkImageSwizzle_Red, DkImageSwizzle_Green, DkImageSwizzle_Blue, DkImageSwizzle_Alpha};
     DkImage img;
     DkImageView view;
     DkImageFormat fmt = DkImageFormat_None;
@@ -193,11 +206,17 @@ struct Vao {
 
 struct Fbo {
     GLuint color = 0, depth = 0;  // texture or renderbuffer names (both live in the texture table)
+    // GL_STENCIL_ATTACHMENT: kept for the record only. Every depth image is Z24S8 (dkFormat), so the stencil a draw tests is the
+    // depth attachment's; GL ES code attaches one packed depth-stencil renderbuffer to both points (or 0 to the stencil one).
+    GLuint stencil = 0;
 };
 
 struct Query {
     uint32_t slot = 0;  // a 16-byte report in the query memory
     bool haveSlot = false, active = false, issued = false;
+    // (99zn) glQueryCounter: GL_TIMESTAMP reads the report's GPU timer, in ns; any other target (gx_gputime.cpp passes
+    // GL_FRAGMENT_SHADER_INVOCATIONS_ARB) the fragment shader invocations counter
+    bool timestamp = false;
     uint64_t serial = 0;
 };
 
@@ -208,6 +227,7 @@ struct Sync {
 // loose uniforms and program
 struct Loc {
     uint32_t kind = 0, off = 0, comps = 0, remaining = 0;  // kind 1: a sampler slot (off = slot)
+    uint32_t cols = 0, stride = 16;  // a matrix: its columns (each a vec4 in std140); stride: bytes from one array element to the next
 };
 
 struct Shader {
@@ -215,15 +235,19 @@ struct Shader {
     std::string source;
 };
 
+struct LinkJob;  // shader.cpp
 struct Program {
     std::vector<GLuint> shaders;  // attached
     std::map<std::string, GLint> attribLoc, fragLoc, uniformLoc;
+    std::map<std::string, GLint> attribOut;  // after a link: every vertex input and the location it got (glGetAttribLocation)
     std::map<GLuint, GLuint> blockBinding;  // GL block index -> binding (glUniformBlockBinding)
     std::vector<std::string> blockNames;    // by block index
     std::map<std::string, GLint> uniformNames;
     DkShader sh[3];
     const DkShader* shp[3] = {};
     uint32_t nsh = 0, stageMask = 0;
+    const DkShader* vs = nullptr;  // the vertex stage, for the depth pre-pass (draw.cpp)
+    bool fsPlain = false;          // the fragment stage neither discards nor writes depth: its depth is the geometry's
     Mem code;
     uint32_t looseBytes = 0, slots = 0;
     int32_t clipOff = -1;
@@ -235,7 +259,15 @@ struct Program {
     DkGpuAddr looseAddr = 0;
     uint64_t looseSerial = 0;
     std::string log;
+    // SMS_GX_DK_ASYNC_LINK: uam still compiles stages of it on its own thread (shader.cpp). Any look at the
+    // program through g_programs.get waits for that; only GL_COMPLETION_STATUS_KHR asks without waiting.
+    std::shared_ptr<LinkJob> pending;
 };
+void linkWait(Program& p);  // shader.cpp: the program's compile finished and taken in (GL thread)
+inline void tableGot(Program* p) {
+    if (p->pending) linkWait(*p);
+}
+template <typename T> inline void tableGot(T*) {}
 
 struct Range {
     GLuint buf = 0;
@@ -245,6 +277,13 @@ struct Range {
 struct State {
     bool cull = false, depthTest = false, blend = false, scissor = false, depthClamp = false, depthMask = true;
     bool logicOp = false, stencil = false;
+    // stencil and polygon offset (the launcher's shadows, model/dexmodel.c): a draw records them only while switched on, so
+    // the games' command stream is the same as before they existed
+    bool polyFill = false, polyLine = false, polyPoint = false;
+    float polyFactor = 0, polyUnits = 0;
+    GLenum stencilFunc = GL_ALWAYS, stencilFail = GL_KEEP, stencilZFail = GL_KEEP, stencilZPass = GL_KEEP;
+    GLint stencilRef = 0, clearStencil = 0;
+    GLuint stencilValueMask = 0xFF, stencilWriteMask = 0xFF;
     uint32_t clip = 0, colorMask = 0xF;
     GLenum cullFace = GL_BACK, frontFace = GL_CCW, depthFunc = GL_LESS;
     GLenum bsrc = GL_ONE, bdst = GL_ZERO, bsrcA = GL_ONE, bdstA = GL_ZERO, beq = GL_FUNC_ADD, beqA = GL_FUNC_ADD;
@@ -269,6 +308,11 @@ template <typename T> struct Table {
     GLuint next = 1;
     GLuint gen() { return next++; }  // a name; its object exists from the first use
     T* get(GLuint n) {
+        T* r = peek(n);
+        if (r) tableGot(r);
+        return r;
+    }
+    T* peek(GLuint n) {  // as get, without waiting for a program's compile
         auto it = m.find(n);
         return it == m.end() ? nullptr : it->second.get();
     }
@@ -315,6 +359,8 @@ void queryInvalidate(uint32_t slot);
 
 // shader.cpp
 bool linkProgram(Program& p, GLuint name);
+const DkShader* prepassFs();  // a fragment stage that shades nothing (compiled once, then from the cache); null: none
+bool linkDone(Program& p);  // no compile left (one that ended is taken in now): GL_COMPLETION_STATUS_KHR
 void shaderCacheOpen(const char* dir);
 void shaderCacheClose();
 void shaderShutdown();

@@ -2,6 +2,8 @@
  * launcher.c, which includes this once its drawing (fill, text), items and focus are there: a page is these calls plus
  * what it does. A widget draws, adds its item (touch, focus) and its focus ring itself. */
 
+#include "skin.h"   /* the new look: where skin is set, each widget below draws itself flat and leaning */
+
 /* ---------------------------------------------------------------- primitives
  * The pieces the widgets below are made of. A page that needs a box, a tap area or a dialog calls these, it does not
  * fill_round / item / focus_ring by hand (why: one place for radius, border and focus look). */
@@ -10,12 +12,18 @@
  * framed(x, y, 200, 44, 9, 1.5f, C->group_line, C->group); */
 static void framed(float x, float y, float w, float h, float rad, float bw, unsigned line, unsigned fillc)
 {
+    if (skin) {   /* no boxes: a control gets a thin line at its foot, a panel nothing (the page is one piece) */
+        (void)rad; (void)bw; (void)line; (void)fillc;
+        if (h <= 72) nui_hair(x, y + h - 1, w, skin->line, 255);
+        return;
+    }
     fill_round(x, y, w, h, rad, line, 255);
     fill_round(x + bw, y + bw, w - 2 * bw, h - 2 * bw, rad - 1, fillc, 255);
 }
 
 static void focus_ring(float x, float y, float w, float h)
 {
+    if (skin) { nui_focus(x, y, w, h, focus_r >= 0 ? focus_r : nui_round(h)); focus_r = -1; return; }
     color(ld->pal->play, 255);
     for (float i = 0; i < 3; i += 1 / px) {
         SDL_FRect r[4] = {{x - 4 - i, y - 4 - i, w + 8 + 2 * i, 1 / px}, {x - 4 - i, y + h + 4 + i - 1 / px, w + 8 + 2 * i, 1 / px},
@@ -35,9 +43,17 @@ static int hit(int kind, int arg, float x, float y, float w, float h)
     return on;
 }
 
+static const char* fit(int font, const char* s, float w);
+#include "widgets.h"   /* the new look's elements */
+
 /* the launcher's .subtle button */
 static void button(int kind, int arg, float x, float y, float w, float h, const char* label, int enabled)
 {
+    if (skin) {
+        ui_button_draw(&(UiButton){{x, y, w, h}, label, F_BODY, 0, enabled, is_focused(kind, arg)});
+        if (enabled) hit(kind, arg, x, y, w, h);
+        return;
+    }
     framed(x, y, w, h, 10, 1.5f, C->group_line, enabled ? C->group : C->nav);
     text(F_BODY, x + w / 2, y + (h - 24) / 2, enabled ? C->tab_active : C->muted, 255, CENTER, label);
     if (enabled) hit(kind, arg, x, y, w, h);
@@ -46,12 +62,17 @@ static void button(int kind, int arg, float x, float y, float w, float h, const 
 static void toggle(float x, float y, int on)
 {
     float tw = 58, th = 34;
+    if (skin) {   /* the word: On white, Off dim */
+        text_box(F_BODY, x, y, tw, th, on ? 0xffffff : 0x8a8a90, 255, on ? "On" : "Off");
+        return;
+    }
     fill_round(x, y, tw, th, th / 2, on ? C->toggle_on : C->toggle_off, 255);
     fill_round(x + (on ? tw - th + 5 : 5), y + 5, th - 10, th - 10, (th - 10) / 2, 0xffffff, 255);
 }
 
 static void sheet(float* x, float* y, float* w, float* h)
 {
+    if (skin) { *x = 24; *y = 80; *w = 1232; *h = 580; nui_window(*x, *y, *w, *h); return; }   /* (580: above the foot line) */
     fill(0, 0, 1280, 720, ld->pal->backdrop, 255);
     if (bg_tex) { SDL_SetTextureAlphaMod(bg_tex, 70); SDL_RenderCopyF(ren, bg_tex, NULL, &(SDL_FRect){0, 0, 1280, 720}); SDL_SetTextureAlphaMod(bg_tex, 255); }
     *x = 24; *y = 80; *w = 1232; *h = 600;
@@ -61,12 +82,13 @@ static void sheet(float* x, float* y, float* w, float* h)
 
 static void group_title(float x, float y, const char* t)
 {
+    if (skin) { text(F_SMALL, x + 2, y - 2, NUI_DIM, 255, LEFT, t); return; }
     spacing = 1.6f; upper = 1;
     text(F_TINY, x + 2, y, C->title, 255, LEFT, t);
     spacing = 0; upper = 0;
 }
 
-/* the Online page's pieces, as the PC's (src/index.html: coop-card, coop-pill, solid buttons, online-check) */
+/* pieces as the PC's (src/index.html: coop-card, coop-pill, solid buttons, online-check) */
 /* a box of rows (the PC's .settings-group, a list's box) */
 static void group_box(float x, float y, float w, float h)
 {
@@ -76,6 +98,7 @@ static void group_box(float x, float y, float w, float h)
 /* the side column of sections (the PC's .settings-nav, the changelog's list): w wide, at the sheet's left */
 static void nav_panel(float sx, float sy, float sh, float w)
 {
+    if (skin) { fill(sx + w, sy, 1, sh, skin->line, 255); return; }
     fill_round(sx + 1, sy + 1, w, sh - 2, 15, C->nav, 255);
     fill(sx + w - 14, sy + 1, 15, sh - 2, C->nav, 255);
 }
@@ -83,9 +106,10 @@ static void nav_panel(float sx, float sy, float sh, float w)
 /* one of its entries: a label, a smaller line under it (sub, or NULL), the chosen one filled; ring: its focus ring */
 static void nav_entry(int kind, int arg, float x, float y, float w, float h, const char* label, const char* sub, int on, int ring)
 {
-    if (on) fill_round(x, y, w, h, 9, C->tab_active_bg, 255);
+    const int lit = skin && on;
+    if (on && !skin) fill_round(x, y, w, h, 9, C->tab_active_bg, 255);
     if (ring) focus_ring(x, y, w, h);
-    text(F_BODY, x + 14, y + (sub ? 3 : 9), on ? C->tab_active : C->tab, 255, LEFT, label);
+    text(F_BODY, x + 14, y + (sub ? 3 : 9), lit ? 0xffffff : on ? C->tab_active : C->tab, 255, LEFT, label);
     if (sub) text(F_TINY, x + 14, y + 26, C->muted, 255, LEFT, sub);
     item(kind, arg, x, y, w, h, 0);
 }
@@ -98,8 +122,11 @@ static void card(float x, float y, float w, float h)
 /* the PC's .solid button; kind -1: drawn only (a row's own button, the row picks it) */
 static void solid(int kind, int arg, float x, float y, float w, float h, const char* label)
 {
-    fill_round(x, y, w, h, 10, ld->pal->play, 255);
-    text(F_BODY, x + w / 2, y + (h - 24) / 2, ld->pal->play_text, 255, CENTER, label);
+    if (skin) ui_button_draw(&(UiButton){{x, y, w, h}, label, F_BODY, 1, 1, kind >= 0 && is_focused(kind, arg)});
+    else {
+        fill_round(x, y, w, h, 10, ld->pal->play, 255);
+        text_box(F_BODY, x, y, w, h, ld->pal->play_text, 255, label);
+    }
     if (kind < 0) return;
     hit(kind, arg, x, y, w, h);
 }
@@ -107,33 +134,45 @@ static void solid(int kind, int arg, float x, float y, float w, float h, const c
 static void field(int kind, int arg, float x, float y, float w, float h, const char* value, const char* placeholder)
 {
     framed(x, y, w, h, 10, 1.5f, C->group_line, C->sheet);
-    text(F_BODY, x + 16, y + (h - 24) / 2, value && *value ? C->text : C->muted, 255, LEFT, value && *value ? value : placeholder);
+    text_mid(F_BODY, x + 16, y + h / 2, value && *value ? C->text : C->muted, 255, LEFT, value && *value ? value : placeholder);
     hit(kind, arg, x, y, w, h);
 }
 
 static void check(int kind, int arg, float x, float y, const char* label, int on)
 {
     const float b = 26, w = b + 12 + text_width(F_BODY, label);
+    if (skin) {   /* a small square outline, ticked when on */
+        fill(x + 3, y + 3, b - 6, 1.5f, on ? 0xffffff : NUI_DIM, 255); fill(x + 3, y + b - 4.5f, b - 6, 1.5f, on ? 0xffffff : NUI_DIM, 255);
+        fill(x + 3, y + 3, 1.5f, b - 6, on ? 0xffffff : NUI_DIM, 255); fill(x + b - 4.5f, y + 3, 1.5f, b - 6, on ? 0xffffff : NUI_DIM, 255);
+        if (on) text_box(F_BODY, x, y, b, b, 0xffffff, 255, "✓");
+        text_mid(F_BODY, x + b + 12, y + b / 2, on ? 0xffffff : NUI_GREY, 255, LEFT, label);
+        hit(kind, arg, x - 6, y - 6, w + 12, b + 12);
+        return;
+    }
     fill_round(x, y, b, b, 6, on ? C->toggle_on : C->group_line, 255);
     if (!on) fill_round(x + 1.5f, y + 1.5f, b - 3, b - 3, 5, C->sheet, 255);
-    else text(F_BODY, x + b / 2, y + 1, 0xffffff, 255, CENTER, "✓");
-    text(F_BODY, x + b + 12, y + 1, C->label, 255, LEFT, label);
+    else text_box(F_BODY, x, y, b, b, 0xffffff, 255, "✓");
+    text_mid(F_BODY, x + b + 12, y + b / 2, C->label, 255, LEFT, label);
     hit(kind, arg, x - 6, y - 6, w + 12, b + 12);
 }
 
 static void pill(float x, float y, const char* label)   /* at its right edge */
 {
     const float w = text_width(F_TINY, label) + 22;
+    if (skin) { ui_badge_draw(&(UiBadge){x - w, y - 1, w, label, F_TINY, C->tab_active_bg, C->tab_active}); return; }
     fill_round(x - w, y, w, 24, 12, C->tab_active_bg, 255);
-    text(F_TINY, x - w / 2, y + 4, C->tab_active, 255, CENTER, label);
+    text_box(F_TINY, x - w, y, w, 24, C->tab_active, 255, label);
 }
 
 /* a tab or filter chip (the PC's .tab, .pokedex-filters button), the chosen one filled; ty: its text's offset down */
 static void tab(int kind, int arg, float x, float y, float w, float h, float rad, int font, float ty, const char* label, int on)
 {
-    if (on) fill_round(x, y, w, h, rad, C->tab_active_bg, 255);
-    else framed(x, y, w, h, rad, 1.5f, C->group_line, C->group);
-    text(font, x + w / 2, y + ty, on ? C->tab_active : C->label, 255, CENTER, label);
+    if (skin) ui_button_draw(&(UiButton){{x, y, w, h}, label, font, on, 1, is_focused(kind, arg)});
+    else {
+        if (on) fill_round(x, y, w, h, rad, C->tab_active_bg, 255);
+        else framed(x, y, w, h, rad, 1.5f, C->group_line, C->group);
+        text(font, x + w / 2, y + ty, on ? C->tab_active : C->label, 255, CENTER, label);
+    }
     hit(kind, arg, x, y, w, h);
 }
 
@@ -165,7 +204,7 @@ static float tabs_s(int kind, const char* const* labels, int n, int sel, float x
 }
 
 /* tabs_s with the default look (40 high, F_BODY, 10 apart, label + 40 wide)
- * tabs(I_OMODE, name, 3, online_mode, x + w, y, 160, 1, 10, 8);   (why: 4 pages laid these out by hand) */
+ * tabs(I_DEXTAB, name, 4, filter, x + w, y, 160, 1, 10, 8);   (why: 4 pages laid these out by hand) */
 static void tabs(int kind, const char* const* labels, int n, int sel, float x, float y, float tw, int right, float rad, float ty)
 {
     tabs_s(kind, labels, n, sel, x, y, tw, right, rad, ty, TAB_STYLE());
@@ -177,9 +216,10 @@ static void tabs(int kind, const char* const* labels, int n, int sel, float x, f
  * text(F_BODY, x, y, C->text, 255, LEFT, fit(F_BODY, name, lw - 330)); */
 static const char* fit(int font, const char* s, float w)
 {
-    static char out[4][200];
     static int i;
     i = (i + 1) & 3;
+    char (*out)[200] = fit_buf;   /* (launcher.c: text() draws these as they are) */
+    s = shown(s);   /* (cut the translation, not the English it is found by) */
     snprintf(out[i], sizeof out[i], "%s", s);
     if (text_width(font, out[i]) <= w) return out[i];
     for (size_t l = strlen(out[i]); l > 0;) {
@@ -197,7 +237,14 @@ static const char* fit(int font, const char* s, float w)
 #define MODAL_SHADE 0x66
 static void modal_s(float x, float y, float w, float h, int shade)
 {
-    fill(0, 0, 1280, 720, 0x000000, shade);
+    fill(0, 0, 1280, 720, 0x000000, skin ? 248 : shade);   /* (the look: the page behind all but gone, its text never through the dialog's) */
+    if (skin) {   /* no box: the screen darkened, the dialog's words on it, a thin line over and under */
+        skin_dialog = 1;
+        nui_focused.on = 0;   /* (what is under a dialog has no mark) */
+        nui_hair(x, y, w, skin->line, 255);
+        nui_hair(x, y + h - 1, w, skin->line, 255);
+        return;
+    }
     framed(x, y, w, h, 18, 1, C->group_line, C->sheet);
 }
 static void modal(float x, float y, float w, float h) { modal_s(x, y, w, h, MODAL_SHADE); }
@@ -221,12 +268,18 @@ static void sprite(SDL_Texture* t, const char* name, float x, float y, float s, 
 static void stepper(int kind, int arg, float x, float y, float w, float h, int font, float margin, unsigned vcol, const char* value, int arrows, int row_on)
 {
     const int own = kind >= 0 && is_focused(kind, arg), on = own || row_on;
-    const float ty = y + (h - (font == F_SMALL ? 20 : 24)) / 2;
+    const float mid = y + h / 2;
     framed(x, y, w, h, 9, 1.5f, C->group_line, own ? C->nav : C->group);
-    text(font, x + w / 2, ty, vcol, 255, CENTER, value);
+    if (skin) {
+        text_mid(font, x + w / 2, mid, on ? 0xffffff : vcol, 255, CENTER, value);
+        if (arrows && on) { ui_chevron(x + margin + 4, mid, -1, 0xffffff, 255); ui_chevron(x + w - margin - 4, mid, 1, 0xffffff, 255); }
+        if (kind >= 0) hit(kind, arg, x, y, w, h);
+        return;
+    }
+    text_mid(font, x + w / 2, mid, vcol, 255, CENTER, value);
     if (arrows) {
-        text(font, x + margin, ty, on ? C->tab_active : C->muted, 255, LEFT, "←");
-        text(font, x + w - margin, ty, on ? C->tab_active : C->muted, 255, RIGHT, "→");
+        text_mid(font, x + margin, mid, on ? C->tab_active : C->muted, 255, LEFT, "←");
+        text_mid(font, x + w - margin - text_width(font, "→"), mid, on ? C->tab_active : C->muted, 255, LEFT, "→");
     }
     if (kind >= 0) hit(kind, arg, x, y, w, h);
 }
@@ -242,8 +295,11 @@ static int list_fit(float h, float rh) { return (int)((h - 8) / rh); }
 static void stat_bar(float x, float y, float sbx, float sbw, const char* label, int v, int max, unsigned col)
 {
     text(F_TINY, x, y + 1, C->muted, 255, LEFT, label);
-    fill_round(sbx, y + 6, sbw, 8, 4, C->group_line, 255);
-    fill_round(sbx, y + 6, fmaxf(8, sbw * fminf(1, max > 0 ? (float)v / max : 0)), 8, 4, col, 255);
+    if (skin) ui_meter_draw(&(UiMeter){sbx, y + 6, sbw, max > 0 ? (float)v / max : 0, col, 255});
+    else {
+        fill_round(sbx, y + 6, sbw, 8, 4, C->group_line, 255);
+        fill_round(sbx, y + 6, fmaxf(8, sbw * fminf(1, max > 0 ? (float)v / max : 0)), 8, 4, col, 255);
+    }
     char n[12]; snprintf(n, sizeof n, "%d", v);
     text(F_TINY, sbx + sbw + 36, y + 1, C->label, 255, RIGHT, n);
 }
@@ -264,11 +320,20 @@ static int list_first(int first, int sel, int rows, int n, int peek)
 static float list_row(int kind, int arg, float x, float y, float w, float rh, int i, int first, int on, int lines)
 {
     const float ry = y + 4 + (i - first) * rh;
+    if (skin) {   /* a thin line under each row; the chosen one's words are the page's (white), the focus its gold line */
+        nui_hair(x + 18, ry + rh - 1, w - 36, skin->line, 255);
+        if (on) fill(x + 6, ry + 6, 2, rh - 12, 0xffffff, 200);
+        if (kind >= 0) {
+            item(kind, arg, x + 4, ry, w - 8, rh, 0);
+            if (is_focused(kind, arg)) nui_focus(x + 18, ry, w - 36, rh, 0);
+        }
+        return ry;
+    }
     if (on) fill_round(x + 6, ry + 2, w - 12, rh - 4, 8, C->tab_active_bg, 255);
     if (lines && i > first) fill(x + 18, ry, w - 36, 1, C->row_line, 255);
     if (kind >= 0) {
         item(kind, arg, x + 4, ry, w - 8, rh, 0);
-        if (is_focused(kind, arg)) focus_ring(x + 6, ry + 2, w - 12, rh - 4);
+        if (is_focused(kind, arg)) { focus_r = 8; focus_ring(x + 6, ry + 2, w - 12, rh - 4); }
     }
     return ry;
 }
@@ -306,13 +371,19 @@ static int picker(float ph, const char* title, int search_kind, const char* quer
     list_follow(pick_kind, first, sel, rows, n);
     LIST_EACH(i, *first, rows, n) row(i, list_row(pick_kind, i, lx, ly, lw, rh, i, *first, 0, 1), lx, lw);
     if (!n) text(F_BODY, lx + 20, ly + 20, C->muted, 255, LEFT, "Nothing matches.");
-    text(F_TINY, px0 + 28, py0 + ph - 38, C->muted, 255, LEFT, hint);
+    if (skin) nui_hint_override = hint;   /* (the foot line names the buttons) */
+    else text(F_TINY, px0 + 28, py0 + ph - 38, C->muted, 255, LEFT, hint);
     return rows;
 }
 
 /* A page's title (F_H2) at (x, y) with a line under it (sub, or NULL), as every sheet page begins */
 static void page_title(float x, float y, const char* title, const char* sub)
 {
+    if (skin) {   /* the top bar names the page: only the line under it */
+        if (sub) text(F_BODY, x, y + 8, C->muted, 255, LEFT, sub);
+        else text(F_H2, x, y, C->text, 255, LEFT, title);
+        return;
+    }
     text(F_H2, x, y, C->text, 255, LEFT, title);
     if (sub) text(F_BODY, x, y + 42, C->muted, 255, LEFT, sub);
 }

@@ -1,0 +1,15 @@
+# why: launcher.env and settings.txt lines were read 511 characters at a time: a Story party's COLO_ONLINE_MEMBERS is longer, and its JSON arrived cut.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -449,7 +449,9 @@ static void switch_settings(void)
+     for (int i = 0; i < 2; i++) {
+         FILE* f = fopen(files[i], "r");
+         if (!f) continue;
+-        char l[512];
++        /* a Story party's COLO_ONLINE_MEMBERS is one line of up to 2600 characters (launcher team/teambuild.h TbChosen): a shorter
++         * buffer cut its JSON and the online battle stopped as it opened (HW 2026-12-19) */
++        static char l[8192];
+         while (fgets(l, sizeof l, f)) {
+             char* e = strchr(l, '=');
+             if (l[0] == '#' || !e) continue;

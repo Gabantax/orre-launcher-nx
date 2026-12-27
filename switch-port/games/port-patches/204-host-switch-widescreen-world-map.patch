@@ -1,0 +1,41 @@
+# why: the world map stood in the 4:3 middle of a 16:9 frame with black sides (user, 2026-12-23, console). The community
+# 16:9 patch brings a new, wider map picture, which the port must not use: only the disc's own. With the map's window
+# (0xBD) laid out on 848 columns (patch 201), its 640-column picture is shown across the whole frame (the user: the
+# stretched map is fine, the text below must not be stretched): host/widescreen.c marks that one sprite (kind 4 of the
+# edge placement), and the renderer widens it by 848/640 from the left edge. The markers' places on the stretched
+# picture are in host/ws848.h (games/ws848_table.py). The panel, its text and the buttons keep their shape.
+# Switch only (__SWITCH__): PC unchanged.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3103,11 +3103,14 @@
+             float lo, hi;
+             screenExtent(sx, cx, &lo, &hi);
+             if (lo <= 2.0f && fabsf(hi - float(EFB_W) * 640.0f / 848.0f) <= 3.0f && !drawHasArtwork()) m.a = s_stretch * 848.0f / 640.0f;
++            // (patch 204, GXPC_SetEdgeAnchor2D's kind 4) the world map's 640-column picture: across the frame too
++            if (s_edgeAnchor2D == 4) m.a = s_stretch * 848.0f / 640.0f;
+             return m;
+         }
+         // A 3D room behind the 848-column 2D (the Strategy Memo's detail page) through a 4:3 camera: widened as the
+         // field's cameras are, not cut to the 4:3 middle (it stood there as a block with black sides).
+         if (narrow && s_wide848 && !s_edgeAnchor2D) return m;
++        if (s_edgeAnchor2D == 4) return m;   // (patch 204: only with the 848-column camera, above)
+ #endif
+         if (narrow) m.clip = 1.0f / s_stretch;  // not widened by the game
+         if (narrow && s_edgeAnchor2D == 2 && !s_split.on) {
+diff --git a/host/widescreen.c b/host/widescreen.c
+--- a/host/widescreen.c
++++ b/host/widescreen.c
+@@ -150,7 +150,11 @@
+     extern int colo_move_panel_skip(gptr window, gptr sprite);
+     if (colo_move_panel_skip(window, sprite)) return;   /* (the move window's labels: host/movecategory.c) */
+     static int depth;   /* a window's sprite callbacks draw sprites of their own */
+-    const int edges = depth == 0 && window && hud_edges() ? at_edges(rd32(window + 4)) : 0;
++    int edges = depth == 0 && window && hud_edges() ? at_edges(rd32(window + 4)) : 0;
++#ifdef __SWITCH__
++    /* (patch 204) the world map's picture (window 0xBD's 640 x 480 sprite) across the 848-column frame: kind 4 */
++    if (depth == 0 && window && hud_edges() && rd32(window + 4) == 0xBD && (s16)rd16(sprite + 0x54) == 640 && (s16)rd16(sprite + 0x56) == 480) edges = 4;
++#endif
+     if (edges) edge_anchor((u32)edges);
+     depth++;
+     __real_winSpriteDraw(window, sprite);

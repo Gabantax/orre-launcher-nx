@@ -3,6 +3,7 @@
  * judge. Every lookup goes by the key the JS uses (a National number, a form's row + 10000), against tables made from the same files. */
 #include "importds.h"
 #include "bytes.h"
+#include "words.h"   /* (its messages in the menu language) */
 #include "teambuild.h"   /* tb_cap_evs: the EV cap, once for both imports */
 #include "launcher_tables.h"   /* GROWTH_NAMES, DS_ORDERS (gen.js from the PC launcher) */
 #include <math.h>
@@ -65,7 +66,7 @@ static int split_pipe(char* s, char out[][32], int max)
 DsTables* ds_tables_load(const char* path, char* why, size_t why_n)
 {
     FILE* f = fopen(path, "rb");
-    if (!f) { snprintf(why, why_n, "Can't read %s.", path); return NULL; }
+    if (!f) { snprintf(why, why_n, words("Can't read %s."), path); return NULL; }
     DsTables* t = calloc(1, sizeof *t);
     t->sp = calloc(NAT_MAX, sizeof *t->sp);
     if (!t->sp) { fclose(f); free(t); snprintf(why, why_n, "Out of memory."); return NULL; }
@@ -120,7 +121,7 @@ DsTables* ds_tables_load(const char* path, char* why, size_t why_n)
         } else if (!strcmp(w[0], "K") && nw >= 2) t->known[strtoul(w[1], NULL, 16) & 0xffff] = 1;
     }
     fclose(f);
-    if (!header) { ds_tables_free(t); snprintf(why, why_n, "%s isn't a later-import file.", path); return NULL; }
+    if (!header) { ds_tables_free(t); snprintf(why, why_n, words("%s isn't a later-import file."), path); return NULL; }
     return t;
 }
 void ds_tables_free(DsTables* t)
@@ -396,7 +397,7 @@ static int parse_ds(const uint8_t* b, size_t len, Parsed* o, char* why, size_t w
         const Blk general = newest(ds_block(b, len, 0, G[gi].general), ds_block(b, len, 0x40000, G[gi].general));
         if (!general.ok) continue;
         const Blk storage = newest(ds_block(b, len, G[gi].general, G[gi].storage), ds_block(b, len, 0x40000 + G[gi].general, G[gi].storage));
-        if (!storage.ok) { snprintf(why, wn, "This %s save's PC boxes are damaged.", G[gi].name); return 0; }
+        if (!storage.ok) { snprintf(why, wn, words("This %s save's PC boxes are damaged."), G[gi].name); return 0; }
         const uint8_t* g = b + general.at;
         const uint8_t* s = b + storage.at;
         snprintf(o->kind, sizeof o->kind, "ds"); snprintf(o->game, sizeof o->game, "%s", IDS[gi]);
@@ -440,10 +441,10 @@ static int parse_gen5(const uint8_t* b, size_t len, int id, Parsed* o, char* why
 {
     const char* name = id == 1 ? "Black/White" : "Black 2/White 2";
     const size_t trainer_len = id == 1 ? 0x68 : 0xB0, T = 0x19400, P = 0x18E00;
-    if (!g5_whole(b, len, T, trainer_len) || !g5_whole(b, len, P, 0x534)) { snprintf(why, wn, "This %s save's trainer or party is damaged.", name); return 0; }
+    if (!g5_whole(b, len, T, trainer_len) || !g5_whole(b, len, P, 0x534)) { snprintf(why, wn, words("This %s save's trainer or party is damaged."), name); return 0; }
     int ok = g5_whole(b, len, 0, 0x3E0);
     for (int bx = 0; bx < 24 && ok; bx++) ok = g5_whole(b, len, 0x400 + (size_t)bx * 0x1000, 0xFF0);
-    if (!ok) { snprintf(why, wn, "This %s save's PC boxes are damaged.", name); return 0; }
+    if (!ok) { snprintf(why, wn, words("This %s save's PC boxes are damaged."), name); return 0; }
     snprintf(o->kind, sizeof o->kind, "bw");
     static const char* const VERSIONS[4] = {"White", "Black", "White 2", "Black 2"};
     const int v = b[T + 0x1F];
@@ -496,13 +497,13 @@ static int parse_later(const uint8_t* b, size_t len, Parsed* o, char* why, size_
     if (G[gi].gen == 6) {
         const G6Block layout = {12, 0x04400, 0x00440}, status = {17, 0x14000, 0x00170}, party = {18, 0x14200, 0x0061C};
         const G6Block box = gi == 0 ? (G6Block){53, 0x22600, 0x34AD0} : (G6Block){56, 0x33000, 0x34AD0};
-        if (!g6_whole(b, size, status) || !g6_whole(b, size, party)) { snprintf(why, wn, "This %s save's trainer or party is damaged.", G[gi].name); return 0; }
-        if (!g6_whole(b, size, layout) || !g6_whole(b, size, box)) { snprintf(why, wn, "This %s save's PC boxes are damaged.", G[gi].name); return 0; }
+        if (!g6_whole(b, size, status) || !g6_whole(b, size, party)) { snprintf(why, wn, words("This %s save's trainer or party is damaged."), G[gi].name); return 0; }
+        if (!g6_whole(b, size, layout) || !g6_whole(b, size, box)) { snprintf(why, wn, words("This %s save's PC boxes are damaged."), G[gi].name); return 0; }
         status_at = status.at; party_at = party.at; layout_at = layout.at; box_at = box.at; boxes = 31;
     } else {
         status_at = gi == 2 ? 0x01200 : 0x01400; party_at = gi == 2 ? 0x01400 : 0x01600; layout_at = gi == 2 ? 0x04800 : 0x04C00; box_at = gi == 2 ? 0x04E00 : 0x05200;
-        if (!g7_listed(b, size, 3, 0xC0) || !g7_listed(b, size, 4, 0x61C)) { snprintf(why, wn, "This %s save's trainer or party is damaged.", G[gi].name); return 0; }
-        if (!g7_listed(b, size, 13, 0x5E6) || !g7_listed(b, size, 14, 0x36600)) { snprintf(why, wn, "This %s save's PC boxes are damaged.", G[gi].name); return 0; }
+        if (!g7_listed(b, size, 3, 0xC0) || !g7_listed(b, size, 4, 0x61C)) { snprintf(why, wn, words("This %s save's trainer or party is damaged."), G[gi].name); return 0; }
+        if (!g7_listed(b, size, 13, 0x5E6) || !g7_listed(b, size, 14, 0x36600)) { snprintf(why, wn, words("This %s save's PC boxes are damaged."), G[gi].name); return 0; }
         boxes = 32;
     }
     snprintf(o->kind, sizeof o->kind, "3ds");

@@ -1,0 +1,16 @@
+# why: the stuck check's notes name each game thread by the system's id (upstream 29e01b4, colo_os_thread_id): Linux's
+# syscall(SYS_gettid) does not exist in libnx; the Switch asks the kernel (svcGetThreadId), the id Atmosphère's crash reports use.
+diff --git a/host/os.c b/host/os.c
+index a2e015c..a0e00c5 100644
+--- a/host/os.c
++++ b/host/os.c
+@@ -287,6 +287,9 @@ int alarm_due(void);
+ extern unsigned long colo_os_thread_id(void);   /* win32.c */
+ #elif defined(__APPLE__)
+ static unsigned long colo_os_thread_id(void) { uint64_t id = 0; pthread_threadid_np(NULL, &id); return (unsigned long)id; }
++#elif defined(__SWITCH__)
++#include <switch.h>
++static unsigned long colo_os_thread_id(void) { u64 id = 0; svcGetThreadId(&id, CUR_THREAD_HANDLE); return (unsigned long)id; }   /* (the id Atmosphère's crash reports name) */
+ #else
+ #include <sys/syscall.h>
+ static unsigned long colo_os_thread_id(void) { return (unsigned long)syscall(SYS_gettid); }

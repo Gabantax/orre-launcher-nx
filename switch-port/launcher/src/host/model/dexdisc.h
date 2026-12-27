@@ -16,6 +16,12 @@ void dexdisc_close(DexDisc* d);
  * tab-separated, by National Pokédex number. */
 char* dexdisc_text(DexDisc* d);
 
+/* The National number of the game's species number (0: none), and the name of one of its 77 abilities ("" past them). */
+int dexdisc_national(DexDisc* d, int id);
+const char* dexdisc_ability(const DexDisc* d, int ability);
+/* How a Colosseum species row's evolution (its method and condition) reads; note: more to say, or NULL. */
+void dexdisc_evolution(int kind, int cond, char* text, size_t n, const char** note);
+
 /* A Pokémon's sprite, RGBA (malloc'd); 0 when it has none. */
 int dexdisc_sprite(DexDisc* d, int national, int* w, int* h, unsigned char** rgba);
 
@@ -36,4 +42,6 @@ unsigned char* dexdisc_model_pkx(DexDisc* d, const char* file, uint32_t id, int 
  * (dexhsd.c's payload, malloc'd), or NULL with why. */
 unsigned char* dexdisc_trainer_model(DexDisc* d, int model, size_t* size, char* why, size_t ws);
 
+/* XD's .pkx as Colosseum's (xd-disc.js colosseumPkx), malloc'd, or NULL */
+unsigned char* dexdisc_colosseum_pkx(const unsigned char* x, size_t n, size_t* out_n);
 #endif

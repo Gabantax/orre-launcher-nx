@@ -120,7 +120,6 @@ index bf37b2c..86cd4cc 100644
  
  // ------------------------------------------------------------------ C entry points
 diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
-index 3bac915..7bd65b8 100644
 --- a/ext/sms_gx/src/gx_glthread.cpp
 +++ b/ext/sms_gx/src/gx_glthread.cpp
 @@ -1,6 +1,9 @@
@@ -133,7 +132,7 @@ index 3bac915..7bd65b8 100644
  
  #include <stdlib.h>
  #include <chrono>
-@@ -196,6 +199,17 @@ template <class C> void mainWait(const C& cond) {
+@@ -224,6 +227,17 @@ template <class C> void mainWait(const C& cond) {
          }
          return;
      }
@@ -151,7 +150,7 @@ index 3bac915..7bd65b8 100644
  #endif
      double tell = 5;  // seconds waited when the wait is logged next
      double pumpAt = t0 + kPumpAfter;
-@@ -296,6 +310,9 @@ bool onGlThread() { return t_onGl || !s_running.load(std::memory_order_relaxed);
+@@ -324,6 +338,9 @@ bool onGlThread() { return t_onGl || !s_running.load(std::memory_order_relaxed);
  void markOwnContext() { t_onGl = true; }
  
  void* reserve(Thunk fn, size_t bytes) {

@@ -1,0 +1,81 @@
+# why: with the P*DA on 848 columns (patch 201) its top bar, kept 640 columns wide in the middle, ended in mid air:
+# the metal frame stopped at the 4:3 frame's edges (user, 2026-12-23, console: on the PC port the bar's metal goes on
+# to the screen's edges). The renderer already continues a menu screen's bars from the 4:3 frame's edges to a wide
+# frame's (extendToSides); through the 848-column sprite camera those edges are columns 104 and 744 of the 848, so
+# there it continues from them, by the distance to the frame's side: only pictures, and only the sprites
+# host/widescreen.c marks as that bar (kind 5 of the edge placement; the PC box's action menu and a text's line, which
+# end at those columns too, grew lines to the frame's side otherwise). Kind 1 is now asked for by its number.
+# The Strategy Memo has a 3D place behind it, no backdrop picture or plain colour, so the renderer never took its
+# screen for a menu screen and left the bar as it was there (user, 2026-12-23, console): a marked bar needs none.
+# Switch only (__SWITCH__).
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3117,7 +3117,7 @@ static XMap drawXMapExact() {
+             m.b = float(s_ox);
+             return m;
+         }
+-        if (narrow && s_edgeAnchor2D && !s_split.on) {
++        if (narrow && s_edgeAnchor2D == 1 && !s_split.on) {
+             float x0, x1;
+             const float W = float(EFB_W);
+             screenExtent(sx, cx, &x0, &x1);
+@@ -3334,7 +3334,21 @@ static void extendToSides() {
+         }
+         *X = *Z < -1e-6f ? cx + sx * (p0 * x + p1 * *Z) / -*Z : -1e30f;
+     };
+-    if (!s_menuBackdrop && !s_edgeFill2D) {
++    // (Switch, patch 205) Colosseum's 2D on 848 columns: a bar the layout keeps 640 columns wide in the middle (the
++    // P*DA's top bar) ends at columns 104 and 744 of the 848, the 4:3 frame's edges there: continued from those.
++    float edgeAt[2] = {0.0f, float(EFB_W)}, reach = float(s_ox) + 2.0f;
++    bool barsOnly = false;   // (only pictures: a line or a plain quad that happens to end at column 104 stays as it is)
++#ifdef __SWITCH__
++    if (!ortho && p0 != 0.0f && fabsf(fabsf(xff(XFR_PROJ + 2) / p0) - 848.0f / 480.0f) < 0.01f) {
++        if (s_edgeAnchor2D != 5) return;   // (only the sprites host/widescreen.c marks as such a bar: kind 5)
++        edgeAt[0] = float(EFB_W) * 104.0f / 848.0f;
++        edgeAt[1] = float(EFB_W) * 744.0f / 848.0f;
++        reach = edgeAt[0] + 2.0f;
++        barsOnly = true;
++    }
++#endif
++    // (a marked bar needs no menu backdrop seen first: the Strategy Memo's backdrop is a 3D place)
++    if (!s_menuBackdrop && !s_edgeFill2D && !barsOnly) {
+         uint32_t ord = g.bp[BP_TREF] & 0x3FF;  // stage 0
+         if (s_bcount != 4 || ((g.bp[BP_GENMODE] >> 10) & 15) || ((ord >> 6) & 1) || !(s_bfmt & VF_CLR0)) return;
+         float lo = 1e30f, hi = -1e30f;
+@@ -3380,7 +3394,7 @@ static void extendToSides() {
+         if (fabsf(Z[1] - Z[0]) + fabsf(Z[2] - Z[0]) + fabsf(Z[3] - Z[0]) > fabsf(Z[0]) * 1e-3f) continue;  // not facing the screen
+         noteQuadShape(X, Y);
+         for (int side = 0; side < 2; side++) {
+-            const float edge = side ? float(EFB_W) : 0.0f;
++            const float edge = edgeAt[side];
+             // an edge of the quad on the frame's: a, b, and what they continue from: d, c (the quad's
+             // corners come in any order: the PDA's backdrop is a strip's)
+             int on[4], in[4], non = 0, nin = 0;
+@@ -3397,8 +3411,9 @@ static void extendToSides() {
+             do {  // continue: no continuation on this side
+                 // it has to reach the edge from inside: a tile lying beyond it is already out there
+                 if (side ? X[d] >= edge - 2.0f || X[c] >= edge - 2.0f : X[d] <= edge + 2.0f || X[c] <= edge + 2.0f) continue;
++                if (barsOnly && !texW) continue;
+                 if ((texW || s_edgeFill2D) && !heldInPlace(X, Y, uint32_t(side))) continue;
+-                const float t = (float(s_ox) + 2.0f) / fabsf(X[a] - X[d]);
++                const float t = reach / fabsf(X[a] - X[d]);
+                 // a sprite sheet's pieces start in its padding: the column to repeat is a little way
+                 // in, and the continuation starts there, where that column is drawn
+                 auto inset = [&](const uint8_t* v, const uint8_t* from) {
+diff --git a/host/widescreen.c b/host/widescreen.c
+--- a/host/widescreen.c
++++ b/host/widescreen.c
+@@ -154,6 +154,12 @@ void __wrap_winSpriteDraw(gptr window, gptr sprite)
+ #ifdef __SWITCH__
+     /* (patch 204) the world map's picture (window 0xBD's 640 x 480 sprite) across the 848-column frame: kind 4 */
+     if (depth == 0 && window && hud_edges() && rd32(window + 4) == 0xBD && (s16)rd16(sprite + 0x54) == 640 && (s16)rd16(sprite + 0x56) == 480) edges = 4;
++    /* (patch 205) the P*DA's top bar and what sits in it (windows 0x71, 0x96, 0xA2: the items in the bar's rows, as
++     * games/ws848_table.py's PDA_BAR_*): its metal continued to the frame's sides: kind 5 */
++    if (depth == 0 && window && hud_edges() && !edges) {
++        const u32 id = rd32(window + 4);
++        if ((id == 0x71 || id == 0x96 || id == 0xA2) && (s16)rd16(sprite + 0x52) < 78 && (s16)rd16(sprite + 0x56) <= 100) edges = 5;
++    }
+ #endif
+     if (edges) edge_anchor((u32)edges);
+     depth++;

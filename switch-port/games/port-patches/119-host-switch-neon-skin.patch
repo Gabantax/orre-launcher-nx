@@ -1,0 +1,47 @@
+# why: skinned models blend each joint weight with HSD_MtxScaledAdd, compiled float by float with a byte swap and a null test each
+# (about 1 % of Colosseum's game thread on the console). The same sums with NEON, bit for bit.
+diff --git a/host/mtx.c b/host/mtx.c
+--- a/host/mtx.c
++++ b/host/mtx.c
+@@ -363,3 +363,22 @@ f32 C_VECSquareDistance(gptr a, gptr b) __attribute__((alias("PSVECSquareDistanc
+ void C_QUATMultiply(gptr a, gptr b, gptr r) __attribute__((alias("PSQUATMultiply")));
+ void C_QUATNormalize(gptr a, gptr r) __attribute__((alias("PSQUATNormalize")));
+ #endif
++#ifdef __SWITCH__
++/* the game's HSD_MtxScaledAdd (skinning: one call a joint weight of a blended vertex group) with NEON, host/mtxneon.h
++ * (COLO_NEON_SKIN=0: the game's own) */
++#include <stdlib.h>
++#include <string.h>
++#include "mtxneon.h"
++extern void __real_HSD_MtxScaledAdd(gptr a, gptr b, gptr dst, f32 scale);
++void __wrap_HSD_MtxScaledAdd(gptr a, gptr b, gptr dst, f32 scale)
++{
++    static int neon = -1;
++    if (neon < 0) { const char* e = getenv("COLO_NEON_SKIN"); neon = !(e && !strcmp(e, "0")); }
++    /* (a row at a time needs dst to be a or b, or clear of them, which the game's calls are) */
++    if (!neon || (dst != a && dst - a + 47u < 95u) || (dst != b && dst - b + 47u < 95u)) {
++        __real_HSD_MtxScaledAdd(a, b, dst, scale);
++        return;
++    }
++    colo_mtx_scaled_add((const u8*)G(a), (const u8*)G(b), (u8*)G(dst), scale);
++}
++#endif
+diff --git a/tools/link.py b/tools/link.py
+--- a/tools/link.py
++++ b/tools/link.py
+@@ -150,6 +150,7 @@
+     now = time.time()
+     print('link: %s %.1f s' % (name, now - _stage_from[0]), flush=True)
+     _stage_from[0] = now
++if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
+ host_objs = list(ThreadPoolExecutor(os.cpu_count() or 4).map(cc, HOST_C + HOST_CXX))
+ stage('host code')
+ host_objs = [o for o in host_objs if not o.endswith(('stubs.c.o', 'fntab.c.o', 'rels.c.o'))]
+@@ -533,6 +534,7 @@
+ if SWITCH:
+     # (host/showcase.c, the Switch's shader-key collector, hooks each game's move animations)
+     WRAP += ',--wrap=fightWazaDoEffectFunc'
++    WRAP += ',--wrap=HSD_MtxScaledAdd'   # skinning with NEON (host/mtx.c, host/mtxneon.h)
+     GX_LIBS = [S + '/sms_gx/libsms_gx.a']
+     sys.path.insert(0, P + '/tools')
+     import link_switch

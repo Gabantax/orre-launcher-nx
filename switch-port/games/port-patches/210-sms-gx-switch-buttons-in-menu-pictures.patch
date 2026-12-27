@@ -1,0 +1,124 @@
+# why: Colosseum and XD paint a GameCube controller's buttons into their menu pictures (the blue bar's A and B, the
+# PC's L and R, XD's sheet of buttons: 19 pictures, 57 buttons), and on the Switch those name the wrong buttons (L is
+# ZL, R is ZR, Z is R, START is +, the C-stick the right stick) or look like another console's. When such a picture is
+# uploaded (known by its size, then the hash texture packs name it by), gx_switchbuttons.cpp makes a copy twice the
+# size with a Switch controller's buttons painted in, and that copy is drawn in its place (before a texture pack's
+# replacement, which shows the GameCube's). The drawings are our own (tools/switchbuttons/make.py), in the games' two
+# looks. SMS_GX_SWITCH_BUTTONS=0: the games' own buttons. Switch only (__SWITCH__ / NINTENDO_SWITCH).
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -97,6 +97,7 @@ if(NINTENDO_SWITCH)
+     target_sources(sms_gx PRIVATE src/gx_tegra.cpp)
+     # native skin (patch 156): skinned models drawn from meshes kept on the GX thread, with a palette per draw
+     target_sources(sms_gx PRIVATE src/gx_skin.cpp)
++    target_sources(sms_gx PRIVATE src/gx_switchbuttons.cpp)
+     # SMS_GX_BACKEND=deko3d: the GL calls on deko3d (src/gldk). uam (deko3d's shader compiler) comes as the archive
+     # switch/build-uam.sh makes (GLDK_UAM_DIR: its header); the deko3d library is added at the link (tools/link_switch.py)
+     if(DEFINED ENV{GLDK_UAM_DIR})
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -404,6 +404,13 @@ void encodeBlock(int format, const uint8_t* rgba, uint8_t* out);
+ // (0 A, 1 B, 2 X, 3 Y, 4 Z, 5 L, 6 R, 7 C-stick) in the style shown now, with
+ // that style's id in *style; null to keep the game's own picture.
+ const uint8_t* promptImage(int glyph, int* style);
++#ifdef __SWITCH__
++// Switch buttons painted into the games' menu pictures (gx_switchbuttons.cpp): whether a picture with buttons has
++// this size; then, by the hash of its first level, the picture enlarged switchButtonsScale() times with them in.
++bool switchButtonsSize(uint32_t w, uint32_t h);
++int switchButtonsScale();
++bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rgba, std::vector<uint8_t>& out);
++#endif
+ 
+ // ---------------------------------------------------------------- shaders (gx_shader.cpp)
+ // The uniform values a program was last given (uploadUniforms skips the ones
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -213,6 +213,9 @@ struct TexEntry {
+     bool arbitraryMips = false;  // its mip levels are not reductions of level 0 (mipLevelDiff)
+     uint32_t usedFrame = 0;      // display frame it was last bound in
+     uint32_t glBytes = 0;        // what its GL texture holds (RGBA8, every level)
++#ifdef __SWITCH__
++    GLuint buttons = 0;          // the picture with Switch buttons painted in (gx_switchbuttons.cpp), drawn in its place
++#endif
+ };
+ 
+ static std::unordered_map<TexKey, TexEntry, TexKeyHash> s_cache;
+@@ -241,6 +244,9 @@ static void evictStaleTextures() {
+     for (auto it = s_cache.begin(); it != s_cache.end();) {
+         if (g_displayFrames - it->second.usedFrame >= kStaleFrames) {
+             dead.push_back(it->second.tex);
++#ifdef __SWITCH__
++            if (it->second.buttons) dead.push_back(it->second.buttons);
++#endif
+             s_cacheGlBytes -= it->second.glBytes;
+             it = s_cache.erase(it);
+         } else {
+@@ -376,6 +382,10 @@ void textureShutdown() {
+     glcInvalidate();
+     hiresShutdown();
+     for (auto& kv : s_cache) glDeleteTextures(1, &kv.second.tex);
++#ifdef __SWITCH__
++    for (auto& kv : s_cache)
++        if (kv.second.buttons) glDeleteTextures(1, &kv.second.buttons);
++#endif
+     s_cache.clear();
+     s_cacheGlBytes = 0;
+     s_ranges.clear();
+@@ -990,6 +1000,10 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+                 e.hires.clear();
+             }
+         }
++        // a menu picture with a GameCube controller's buttons: its copy with a Switch controller's (below)
++        static std::vector<uint8_t> s_buttonsBuf;
++        bool buttons = false;
++        const bool buttonsSize = !paint && switchButtonsSize(w, h);
+         bool bc1 = false;
+         if (!paint && (fmt & 15) == 14 && cmprAsBc1()) {
+             bc1 = cmprOpaque(ptr, w, h, levels);
+@@ -1004,6 +1018,8 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+             decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
+ #ifdef __SWITCH__
+             if (paint) paintLevel(*paint, lw, lh, s_decodeBuf.data());
++            if (l == 0 && buttonsSize)
++                buttons = switchButtonsPaint(xxh64(ptr, texLevelBytes(fmt, w, h), 0), w, h, s_decodeBuf.data(), s_buttonsBuf);
+             if (bc1) {
+                 cmprToBc1(src, lw, lh, s_bc1Buf);
+                 glCompressedTexImage2D(GL_TEXTURE_2D, GLint(l), 0x83F0 /* COMPRESSED_RGB_S3TC_DXT1 */, GLsizei(lw),
+@@ -1025,7 +1041,34 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+         hiresNoteOriginal(e.hires, std::move(coverage));
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels - 1));
++#ifdef __SWITCH__
++        if (!buttons && e.buttons) {  // the data is another picture's now
++            glcForgetTexture(e.buttons);
++            glDeleteTextures(1, &e.buttons);
++            e.buttons = 0;
++        }
++        if (buttons) {
++            const int k = switchButtonsScale(), bw = int(w) * k, bh = int(h) * k;
++            if (!e.buttons) glGenTextures(1, &e.buttons);
++            glBindTexture(GL_TEXTURE_2D, e.buttons);
++            glcNoteBound(map, e.buttons);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, bw, bh, 0, GL_RGBA, GL_UNSIGNED_BYTE, s_buttonsBuf.data());
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
++            static int s_logged = 0;
++            if (s_logged++ < 40) logmsg("switch buttons: painted into the %ux%u menu picture", w, h);
++        }
++#endif
+     }
++#ifdef __SWITCH__
++    if (e.buttons) {  // before a texture pack's replacement: that one shows the GameCube's buttons
++        glcBindTexture(map, e.buttons);
++        // always smooth, whatever the game asks: it draws its menus texel for pixel with the nearest texel, and this
++        // picture is twice the size on a screen 1.5 to 2.25 times the game's (nearest showed the buttons pixelated)
++        glcBindSampler(map, samplerFor(mode0 | 0x10 | 0x80, mode1, 1));
++        return e.buttons;
++    }
++#endif
+     bool plain = false;  // not Mario's look (GXPC_SetTexturePlain)
+     {  // a picture set for this texture's data (GXPC_SetTextureOverride)
+         int scale = 0;

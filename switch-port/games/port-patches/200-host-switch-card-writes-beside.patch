@@ -1,0 +1,293 @@
+# why: a card write (the game's save: CARDWriteAsync, CARDSetStatusAsync) ran on the game's thread at the call, and each
+# is a whole new file on the SD card (read back, written, synced, renamed over the old one), so the save's frames held
+# for all of it. On the Switch the writes go to a thread of their own and the game polls CARDGetResultCode (busy until
+# written) as on the console; calls that touch the card's files wait for them, so do the exits (atexit, and horizon.c
+# calls colo_card_drain at its own exits, which skip atexit). COLO_CARD_ASYNC=0 off.
+# Card reads and writes log their time ("card: read ...", "card: wrote ... beside the game").
+# Test: games/tests/cardasync/run.sh.
+diff --git a/host/card.c b/host/card.c
+--- a/host/card.c
++++ b/host/card.c
+@@ -33,6 +33,10 @@ __declspec(dllimport) int __stdcall MoveFileExA(const char* from, const char* to
+ #include <fcntl.h>
+ #include <unistd.h>
+ #endif
++#ifdef __SWITCH__
++#include <pthread.h>
++#include <switch.h>
++#endif
+ 
+ enum { READY = 0, BUSY = -1, NOCARD = -3, NOFILE = -4, IOERROR = -5, EXIST = -7, INSSPACE = -9, NAMETOOLONG = -12 };
+ #define SECTOR 8192
+@@ -46,6 +50,12 @@ static int mounted, loaded, last_result;
+ 
+ void colo_gx_invalidate(gptr addr, u32 len);
+ static int nocard(s32 chan) { return chan != 0 || getenv("COLO_NOCARD"); }
++#ifdef __SWITCH__
++static void cq_drain(void);   /* (below) */
++#define CQ_DRAIN() cq_drain()
++#else
++#define CQ_DRAIN() ((void)0)
++#endif
+ #define TRACE(...) do { static int t_ = -1; if (t_ < 0) t_ = getenv("COLO_DEBUG_CARD") != NULL; if (t_) colo_log(__VA_ARGS__); } while (0)
+ 
+ static void path_of(const char* name, const char* ext, char* out, size_t n) { snprintf(out, n, "%s/%s.%s", dir, name, ext); }
+@@ -310,6 +320,7 @@ s32 CARDFormatAsync(s32 chan, gptr cb)
+ {
+     TRACE("%s\n", "CARDFormatAsync");
+     if (nocard(chan)) return done(chan, cb, NOCARD);
++    CQ_DRAIN();
+     for (int i = 0; i < MAXFILES; i++) if (files[i].used) {
+         char p[600]; path_of(files[i].name, "dat", p, sizeof p); remove(p); path_of(files[i].name, "stat", p, sizeof p); remove(p);
+         files[i].used = 0;
+@@ -341,6 +352,7 @@ s32 CARDCreateAsync(s32 chan, gptr name, u32 size, gptr fi, gptr cb)
+ {
+     TRACE("%s\n", "CARDCreateAsync");
+     if (nocard(chan)) return done(chan, cb, NOCARD);
++    CQ_DRAIN();
+     const char* nm = (const char*)G(name);
+     if (strlen(nm) > 32) return done(chan, cb, NAMETOOLONG);
+     if (find(nm) >= 0) return done(chan, cb, EXIST);
+@@ -376,6 +388,140 @@ static int write_range(const char* p, u32 size, const void* bytes, u32 len, u32
+     free(data);
+     return r;
+ }
++#ifdef __SWITCH__
++/* (Switch) A card write is written beside the game, as the console's card is written while the game goes on: it was
++ * written on the game's thread at the call, and each is a whole new file of the card file's bytes (read back, written,
++ * synced, renamed over it: write_range) on the SD card, so the frame of a save (Colosseum two, 112 + 8 KiB, XD 152 + 8
++ * KiB, into a 352-384 KiB file) and of its CARDSetStatus held for all that. The game asks for each write
++ * (CARDWriteAsync, CARDSetStatusAsync) and then polls CARDGetResultCode, which says busy (CARD_RESULT_BUSY) until it is
++ * written, as on the console. One thread writes them in the order asked, from a copy of the bytes taken at the call;
++ * every other call that touches the card's files (reads, sync writes, create, delete, rename, slots) waits for those
++ * asked before it (cq_drain), and so does the exit (atexit). A write that fails is the game's CARD_RESULT_IOERROR as
++ * before. COLO_CARD_ASYNC=0: written at the call, as before. Each write's time is logged ("card: wrote ..."). */
++typedef struct CardJob { struct CardJob* next; char path[600], name[33]; u8* data; u32 len, off, size; int stat; s32 chan; gptr cb; } CardJob;
++static pthread_mutex_t cq_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t cq_cv = PTHREAD_COND_INITIALIZER;
++static CardJob *cq_head, *cq_tail;
++static int cq_jobs;        /* asked for and not written yet (CARDGetResultCode: busy) */
++static int cq_state = -1;  /* -1 not started, 0 off, 1 the thread runs */
++static pthread_t cq_thread;
++void colo_horizon_set_core(int core);
++static int cq_busy(void) { return cq_state == 1 && __atomic_load_n(&cq_jobs, __ATOMIC_ACQUIRE) != 0; }
++/* one write, as rw does it at the call: a whole new file, or (that failing) in place */
++static s32 cq_write(const CardJob* j)
++{
++    if (j->stat) {
++        if (write_whole(j->path, j->data, 0x6C, 0)) colo_log("card: could not write %s\n", j->path);
++        return READY;   /* (as save_stat at the call: the CARDStat is the game's in memory) */
++    }
++    if (!write_range(j->path, j->size, j->data, j->len, j->off)) return READY;
++    FILE* f = fopen(j->path, "r+b"); if (!f) return IOERROR;
++    fseek(f, (long)j->off, SEEK_SET);
++    size_t n = fwrite(j->data, 1, j->len, f);
++    int failed = n != j->len || colo_file_sync(f);
++    if (fclose(f)) failed = 1;
++    if (failed) { colo_log("card: writing %s failed: %s\n", j->path, strerror(errno)); return IOERROR; }
++    return READY;
++}
++static void* cq_main(void* arg)
++{
++    (void)arg;
++    colo_horizon_set_core(2);   /* (mostly waiting on the file service) */
++    pthread_mutex_lock(&cq_lock);
++    for (;;) {
++        while (!cq_head) pthread_cond_wait(&cq_cv, &cq_lock);
++        CardJob* j = cq_head;
++        pthread_mutex_unlock(&cq_lock);
++        const u64 t0 = armGetSystemTick();
++        const s32 res = cq_write(j);
++        const double ms = armTicksToNs(armGetSystemTick() - t0) / 1e6;
++        pthread_mutex_lock(&cq_lock);
++        cq_head = j->next; if (!cq_head) cq_tail = NULL;
++        __atomic_store_n(&last_result, res, __ATOMIC_RELEASE);
++        __atomic_sub_fetch(&cq_jobs, 1, __ATOMIC_RELEASE);
++        pthread_cond_broadcast(&cq_cv);   /* (cq_drain) */
++        pthread_mutex_unlock(&cq_lock);
++        colo_log("card: wrote %s%s, %u KiB at 0x%x in %.1f ms beside the game%s\n", j->name, j->stat ? "'s status" : "", j->len >> 10,
++                 j->off, ms, res == READY ? "" : " (failed)");
++        if (j->cb) { CardCb* c = malloc(sizeof *c); c->cb = j->cb; c->chan = j->chan; c->res = res; colo_defer(card_cb, c); }
++        free(j->data); free(j);
++        pthread_mutex_lock(&cq_lock);
++    }
++    return NULL;
++}
++static int cq_on(void)
++{
++    if (cq_state < 0) {
++        const char* e = getenv("COLO_CARD_ASYNC");
++        cq_state = !(e && !strcmp(e, "0")) && !colo_det;
++        if (cq_state && pthread_create(&cq_thread, NULL, cq_main, NULL)) cq_state = 0;
++        if (cq_state) { atexit(cq_drain); colo_log("card: writes beside the game, on their own thread\n"); }
++    }
++    return cq_state == 1;
++}
++/* the writes asked for so far are on the card */
++static void cq_drain(void)
++{
++    if (cq_state != 1) return;
++    pthread_mutex_lock(&cq_lock);
++    while (cq_jobs) pthread_cond_wait(&cq_cv, &cq_lock);
++    pthread_mutex_unlock(&cq_lock);
++}
++/* (horizon.c, at the exits that skip atexit: to HOME, Close Game) */
++void colo_card_drain(void) { cq_drain(); }
++/* j: its bytes taken (j->data, malloc'd); NULL if memory is short (then the caller writes at the call) */
++static CardJob* cq_job(int i, const char* ext, const void* bytes, u32 len)
++{
++    CardJob* j = calloc(1, sizeof *j);
++    u8* d = malloc(len ? len : 1);
++    if (!j || !d) { free(j); free(d); return NULL; }
++    memcpy(d, bytes, len);
++    j->data = d; j->len = len; j->size = files[i].size;
++    path_of(files[i].name, ext, j->path, sizeof j->path);
++    snprintf(j->name, sizeof j->name, "%s", files[i].name);
++    return j;
++}
++static void cq_put(CardJob* j)
++{
++    pthread_mutex_lock(&cq_lock);
++    if (cq_tail) cq_tail->next = j; else cq_head = j;
++    cq_tail = j;
++    __atomic_add_fetch(&cq_jobs, 1, __ATOMIC_RELEASE);
++    pthread_cond_broadcast(&cq_cv);
++    pthread_mutex_unlock(&cq_lock);
++}
++static s32 rw(gptr fi, gptr buf, s32 len, s32 off, gptr cb, int write);
++static s32 write_async(gptr fi, gptr buf, s32 len, s32 off, gptr cb)
++{
++    TRACE("CARDWriteAsync file %u len %d off %d (beside the game)\n", rd32(fi + 4), len, off);
++    s32 chan = (s32)rd32(fi), i = (s32)rd32(fi + 4);
++    if (!cq_on() || len < 0 || off < 0) return rw(fi, buf, len, off, cb, 1);
++    if (nocard(chan)) return done(chan, cb, NOCARD);
++    if (i < 0 || i >= MAXFILES || !files[i].used) return done(chan, cb, NOFILE);
++    CardJob* j = cq_job(i, "dat", G(buf), (u32)len);
++    if (!j) return rw(fi, buf, len, off, cb, 1);
++    {   /* (still at the call: it reads the game's boxes as they are now) */
++        extern void colo_pc_boxes_write(const char* name, s32 off, s32 len);
++        const u64 t0 = armGetSystemTick();
++        colo_pc_boxes_write(files[i].name, off, len);
++        const double ms = armTicksToNs(armGetSystemTick() - t0) / 1e6;
++        if (ms >= 1) colo_log("card: pc boxes written at the call in %.1f ms\n", ms);
++    }
++    j->off = (u32)off; j->chan = chan; j->cb = cb;
++    cq_put(j);
++    return READY;   /* (asked for: CARDGetResultCode says busy until it's written) */
++}
++/* CARDSetStatusAsync's file, beside the game: 1 if asked for */
++static int stat_async(int n, s32 chan, gptr cb)
++{
++    if (!cq_on()) return 0;
++    CardJob* j = cq_job(n, "stat", files[n].stat, 0x6C);
++    if (!j) return 0;
++    j->stat = 1; j->chan = chan; j->cb = cb;
++    cq_put(j);
++    return 1;
++}
++#endif
+ static s32 rw(gptr fi, gptr buf, s32 len, s32 off, gptr cb, int write)
+ {
+     TRACE("CARD%s file %u len %d off %d\n", write ? "Write" : "Read", rd32(fi + 4), len, off);
+@@ -383,6 +529,10 @@ static s32 rw(gptr fi, gptr buf, s32 len, s32 off, gptr cb, int write)
+     if (nocard(chan)) return done(chan, cb, NOCARD);
+     if (i < 0 || i >= MAXFILES || !files[i].used) return done(chan, cb, NOFILE);
+     char p[600]; path_of(files[i].name, "dat", p, sizeof p);
++    CQ_DRAIN();
++#ifdef __SWITCH__
++    const u64 t0 = armGetSystemTick();
++#endif
+     if (write) { extern void colo_pc_boxes_write(const char* name, s32 off, s32 len); colo_pc_boxes_write(files[i].name, off, len); }
+     if (write && !write_range(p, files[i].size, G(buf), (u32)len, (u32)off)) return done(chan, cb, READY);
+     FILE* f = fopen(p, write ? "r+b" : "rb"); if (!f) return done(chan, cb, IOERROR);
+@@ -394,25 +544,34 @@ static s32 rw(gptr fi, gptr buf, s32 len, s32 off, gptr cb, int write)
+     if (!write && n < (size_t)len) memset((u8*)G(buf) + n, 0, (size_t)len - n);
+     if (!write) colo_gx_invalidate(buf, (u32)len);
+     if (failed) { colo_log("card: writing %s failed: %s\n", p, strerror(errno)); return done(chan, cb, IOERROR); }
++#ifdef __SWITCH__
++    if (!write) colo_log("card: read %s, %d KiB at 0x%x in %.1f ms\n", files[i].name, len >> 10, (u32)off, armTicksToNs(armGetSystemTick() - t0) / 1e6);
++#endif
+     return done(chan, cb, READY);
+ }
+ s32 CARDReadAsync(gptr fi, gptr buf, s32 len, s32 off, gptr cb) { return rw(fi, buf, len, off, cb, 0); }
+ /* the decomp leaves CARDReadAsync (0x800B4C7C) unnamed */
+ s32 fn_800B4C7C(gptr fi, gptr buf, s32 len, s32 off, gptr cb) { return rw(fi, buf, len, off, cb, 0); }
+ s32 CARDRead(gptr fi, gptr buf, s32 len, s32 off) { return rw(fi, buf, len, off, 0, 0); }
++#ifdef __SWITCH__
++static s32 write_async(gptr fi, gptr buf, s32 len, s32 off, gptr cb);   /* (below) */
++s32 CARDWriteAsync(gptr fi, gptr buf, s32 len, s32 off, gptr cb) { return write_async(fi, buf, len, off, cb); }
++#else
+ s32 CARDWriteAsync(gptr fi, gptr buf, s32 len, s32 off, gptr cb) { return rw(fi, buf, len, off, cb, 1); }
++#endif
+ s32 CARDWrite(gptr fi, gptr buf, s32 len, s32 off) { return rw(fi, buf, len, off, 0, 1); }
+ s32 CARDDeleteAsync(s32 chan, gptr name, gptr cb)
+ {
+     TRACE("%s\n", "CARDDeleteAsync");
+     if (nocard(chan)) return done(chan, cb, NOCARD);
++    CQ_DRAIN();
+     int i = find((const char*)G(name)); if (i < 0) return done(chan, cb, NOFILE);
+     char p[600]; path_of(files[i].name, "dat", p, sizeof p); remove(p); path_of(files[i].name, "stat", p, sizeof p); remove(p);
+     files[i].used = 0;
+     return done(chan, cb, READY);
+ }
+ s32 CARDDelete(s32 chan, gptr name) { return CARDDeleteAsync(chan, name, 0); }
+-s32 CARDFastDeleteAsync(s32 chan, s32 n, gptr cb) { if (n < 0 || n >= MAXFILES || !files[n].used) return done(chan, cb, NOFILE); char p[600]; path_of(files[n].name, "dat", p, sizeof p); remove(p); path_of(files[n].name, "stat", p, sizeof p); remove(p); files[n].used = 0; return done(chan, cb, READY); }
++s32 CARDFastDeleteAsync(s32 chan, s32 n, gptr cb) { CQ_DRAIN(); if (n < 0 || n >= MAXFILES || !files[n].used) return done(chan, cb, NOFILE); char p[600]; path_of(files[n].name, "dat", p, sizeof p); remove(p); path_of(files[n].name, "stat", p, sizeof p); remove(p); files[n].used = 0; return done(chan, cb, READY); }
+ /* CARDStat: fileName[32], length, time, gameName[4], company[2], bannerFormat, pad, iconAddr,
+  * iconFormat(u16), iconSpeed(u16), commentAddr, then offsets the SDK computes. */
+ s32 CARDGetStatus(s32 chan, s32 n, gptr st)
+@@ -431,11 +590,29 @@ s32 CARDSetStatusAsync(s32 chan, s32 n, gptr st, gptr cb)
+     TRACE("%s\n", "CARDSetStatusAsync");
+     if (nocard(chan)) return done(chan, cb, NOCARD);
+     if (n < 0 || n >= MAXFILES || !files[n].used) return done(chan, cb, NOFILE);
+-    memcpy(files[n].stat, G(st), 0x6C); save_stat(n);
++    memcpy(files[n].stat, G(st), 0x6C);
++#ifdef __SWITCH__
++    if (stat_async(n, chan, cb)) return READY;
++    CQ_DRAIN();
++#endif
++    save_stat(n);
+     return done(chan, cb, READY);
+ }
++#ifdef __SWITCH__
++s32 CARDSetStatus(s32 chan, s32 n, gptr st)
++{
++    if (nocard(chan)) return done(chan, 0, NOCARD);
++    if (n < 0 || n >= MAXFILES || !files[n].used) return done(chan, 0, NOFILE);
++    memcpy(files[n].stat, G(st), 0x6C);
++    CQ_DRAIN();
++    save_stat(n);
++    return done(chan, 0, READY);
++}
++s32 CARDGetResultCode(s32 chan) { return nocard(chan) ? NOCARD : cq_busy() ? BUSY : __atomic_load_n(&last_result, __ATOMIC_ACQUIRE); }
++#else
+ s32 CARDSetStatus(s32 chan, s32 n, gptr st) { return CARDSetStatusAsync(chan, n, st, 0); }
+ s32 CARDGetResultCode(s32 chan) { return nocard(chan) ? NOCARD : last_result; }
++#endif
+ s32 CARDGetSerialNo(s32 chan, gptr serial) { if (nocard(chan)) return NOCARD; if (serial) { wr32(serial, 0x434F4C4F); wr32(serial + 4, 0x504F5254); } return READY; }
+ s32 CARDGetAttributes(s32 chan, s32 n, gptr attr) { if (nocard(chan)) return NOCARD; if (attr) wr8(attr, 0); (void)n; return READY; }
+ s32 CARDSetAttributes(s32 chan, s32 n, u8 attr) { (void)chan; (void)n; (void)attr; return READY; }
+@@ -446,6 +623,7 @@ s32 CARDGetSectorSize(s32 chan, gptr size) { if (nocard(chan)) return NOCARD; if
+ s32 CARDGetMemSize(s32 chan, gptr size) { if (nocard(chan)) return NOCARD; if (size) wr16(size, 4); return READY; }
+ s32 CARDRenameAsync(s32 chan, gptr oldn, gptr newn, gptr cb)
+ {
++    CQ_DRAIN();
+     int i = find((const char*)G(oldn)); if (i < 0) return done(chan, cb, NOFILE);
+     char a[600], b[600]; path_of(files[i].name, "dat", a, sizeof a);
+     snprintf(files[i].name, sizeof files[i].name, "%s", (const char*)G(newn));
+@@ -490,6 +668,7 @@ static int slot_of_name(const char* name)
+ 
+ int colo_card_slots(ColoCardSlot* out, int max)
+ {
++    CQ_DRAIN();
+     load_dir();
+     u8 seen[MAX_SLOT + 1] = {0};
+     char g[420]; games_dir(g, sizeof g);
+@@ -525,6 +704,7 @@ int colo_card_free_slot(void)
+ int colo_card_use_slot(int n)
+ {
+     if (guest() || n < 1 || n > MAX_SLOT) return -1;
++    CQ_DRAIN();
+     load_dir();
+     const int was = slot;
+     char p[460]; slot_file(p, sizeof p);

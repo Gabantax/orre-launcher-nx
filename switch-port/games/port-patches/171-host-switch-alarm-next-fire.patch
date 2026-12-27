@@ -1,0 +1,110 @@
+# why: alarm_due runs at every safe point (colo_poll: many a frame) and scanned all 256 alarm slots each time, and
+# deliver_locked, next_deadline and det_advance_locked scanned them too: the console's Phenac battle profile (md5 56027084)
+# booked alarm_due 0.98 % and deliver_locked 0.81 % of the game thread (~0.3 ms a frame) for the few alarms the game sets.
+# On the Switch every used slot lies below a high-water mark (alarm_hi, only grows), and alarm_next is never later than the
+# earliest used alarm's fire (worked out again under L at each set, cancel and delivery; lower, never later, only while
+# deliver_locked runs a handler): before it alarm_due returns 0 without a scan, and deliver_locked's scan is skipped (it
+# would fire nothing); from it on the slots are scanned as before, in the same order. The same alarms fire at the same
+# points. PC: unchanged (ALARM_SLOTS 256, the checks constant).
+# Test: games/tests/osalarm/run.sh (old and new os.c driven with the same alarms, handlers that set and cancel more).
+diff --git a/host/os.c b/host/os.c
+index db69a89..7099bef 100644
+--- a/host/os.c
++++ b/host/os.c
+@@ -279,6 +279,28 @@ static int run_async_one(void)
+ /* alarms */
+ typedef struct { gptr alarm; u64 fire; u64 period; gptr handler; int used; } HAlarm;
+ static HAlarm alarms[256];
++#ifdef __SWITCH__
++/* Switch: alarm_due ran at every safe point (colo_poll), scanning all 256 slots each time, and deliver_locked too
++ * (the console's Phenac battle profile: 1.8 % of the game thread). Every used slot is below alarm_hi (it only grows),
++ * and alarm_next is never later than the earliest used alarm's fire: exact whenever L is free (set, cancel and
++ * deliver_locked work it out again under L), lower only while deliver_locked runs handlers. Before alarm_next nothing
++ * is due; from it on the slots are scanned as before. */
++static int alarm_hi;
++static u64 alarm_next = ~0ull;
++static inline int alarm_slots(void) { return __atomic_load_n(&alarm_hi, __ATOMIC_ACQUIRE); }
++static inline int alarms_may_be_due(u64 now) { return now >= __atomic_load_n(&alarm_next, __ATOMIC_ACQUIRE); }
++static void alarms_changed_locked(void)   /* (with L held, after slots changed) */
++{
++    u64 next = ~0ull;
++    for (int i = 0; i < alarm_hi; i++) if (alarms[i].used && alarms[i].fire < next) next = alarms[i].fire;
++    __atomic_store_n(&alarm_next, next, __ATOMIC_RELEASE);
++}
++#define ALARM_SLOTS alarm_slots()
++#else
++#define ALARM_SLOTS 256
++#define alarms_may_be_due(now) 1
++#define alarms_changed_locked() ((void)0)
++#endif
+ static void deliver_locked(void);
+ int alarm_due(void);
+ 
+@@ -498,7 +520,7 @@ static void deliver_locked(void)
+         if (ctx) ctx->ie = saved_ie;
+         pthread_mutex_lock(&L);
+         u64 now = colo_time_ticks();
+-        for (int i = 0; i < 256; i++) {
++        for (int i = 0; alarms_may_be_due(now) && i < ALARM_SLOTS; i++) {
+             HAlarm* a = &alarms[i];
+             if (!a->used || a->fire > now) continue;
+             gptr al = a->alarm, h = a->handler;
+@@ -511,6 +533,7 @@ static void deliver_locked(void)
+             pthread_mutex_lock(&L);
+             did = 1;
+         }
++        alarms_changed_locked();   /* (fired ones moved on or freed) */
+         if (!did) break;
+     }
+     pending = (dq_head != dq_tail) || (aq_head != aq_tail) || (pq_head != pq_tail) || alarm_due();
+@@ -603,7 +626,7 @@ static void det_tick_locked(void)
+ static void det_advance_locked(void)
+ {
+     u64 next = det_field_start + det_field_len(), fire = next;
+-    for (int i = 0; i < 256; i++) if (alarms[i].used && alarms[i].fire < fire) fire = alarms[i].fire;
++    for (int i = 0; i < ALARM_SLOTS; i++) if (alarms[i].used && alarms[i].fire < fire) fire = alarms[i].fire;
+     if (fire < next) {
+         if (fire > det_field_start + det_step) det_step = fire - det_field_start;
+         pending = 1; colo_irq_hint = 1;
+@@ -629,23 +652,28 @@ void colo_retrace_tick(void)   /* host timer thread, 60 Hz */
+ int alarm_due(void)
+ {
+     u64 now = colo_time_ticks();
+-    for (int i = 0; i < 256; i++) if (alarms[i].used && alarms[i].fire <= now) return 1;
++    if (!alarms_may_be_due(now)) return 0;
++    for (int i = 0; i < ALARM_SLOTS; i++) if (alarms[i].used && alarms[i].fire <= now) return 1;
+     return 0;
+ }
+ static u64 next_deadline(void)
+ {
+     u64 d = colo_time_ticks() + TIMER_CLOCK / 240;
+-    for (int i = 0; i < 256; i++) if (alarms[i].used && alarms[i].fire < d) d = alarms[i].fire;
++    for (int i = 0; i < ALARM_SLOTS; i++) if (alarms[i].used && alarms[i].fire < d) d = alarms[i].fire;
+     return d;
+ }
+ static void alarm_set(gptr alarm, u64 fire, u64 period, gptr handler)
+ {
+     pthread_mutex_lock(&L);
+     int slot = -1;
+-    for (int i = 0; i < 256; i++) if (alarms[i].used && alarms[i].alarm == alarm) slot = i;
++    for (int i = 0; i < ALARM_SLOTS; i++) if (alarms[i].used && alarms[i].alarm == alarm) slot = i;
+     if (slot < 0) for (int i = 0; i < 256; i++) if (!alarms[i].used) { slot = i; break; }
+     if (slot < 0) colo_fatal("out of alarms");
+     alarms[slot] = (HAlarm){alarm, fire, period, handler, 1};
++#ifdef __SWITCH__
++    if (slot >= alarm_hi) __atomic_store_n(&alarm_hi, slot + 1, __ATOMIC_RELEASE);
++#endif
++    alarms_changed_locked();
+     wr32(alarm, handler);
+     pthread_cond_broadcast(&ev_cv);
+     pthread_mutex_unlock(&L);
+@@ -658,7 +686,8 @@ void OSSetPeriodicAlarm(gptr alarm, s64 start, s64 period, gptr handler) { alarm
+ void OSCancelAlarm(gptr alarm)
+ {
+     pthread_mutex_lock(&L);
+-    for (int i = 0; i < 256; i++) if (alarms[i].used && alarms[i].alarm == alarm) alarms[i].used = 0;
++    for (int i = 0; i < ALARM_SLOTS; i++) if (alarms[i].used && alarms[i].alarm == alarm) alarms[i].used = 0;
++    alarms_changed_locked();
+     pthread_mutex_unlock(&L);
+ }
+ void OSSetAlarmTag(gptr alarm, u32 tag) { (void)alarm; (void)tag; }

@@ -1,0 +1,37 @@
+# why: the in-game screens' foot line draws the Switch button each game button is on after the player's bindings (games/src/host/orrepanel.c orre_button): pad.cpp says which (colo_pad_button_label)
+diff --git a/host/pad.cpp b/host/pad.cpp
+--- a/host/pad.cpp
++++ b/host/pad.cpp
+@@ -855,6 +855,32 @@ void gba_controls(bool blocked)
+ /* controller 1 as a GBA's buttons: a virtual GBA's player is the one at the GameCube (gba_virtual.c) */
+ extern "C" u16 colo_pad_gba_keys(void) { return g_gbaKeys; }
+ 
++#ifdef __SWITCH__
++/* The Switch button a game's button ("A" ... "START") is on after the player's bindings (its first one), as the Switch
++ * prints it: the in-game screens' foot line (games/src/host/orrepanel.c orre_button). SDL names the buttons by place (its
++ * A is the bottom one, the Switch's B). NULL: not on a controller button. */
++extern "C" const char* colo_pad_button_label(const char* game)
++{
++    static const struct { const char* name; int c; } controls[] = {
++        {"A", C_A}, {"B", C_B}, {"X", C_X}, {"Y", C_Y}, {"Z", C_Z}, {"L", C_L}, {"R", C_R}, {"START", C_START}};
++    static const struct { int code; const char* label; } labels[] = {
++        {SDL_CONTROLLER_BUTTON_A, "B"}, {SDL_CONTROLLER_BUTTON_B, "A"}, {SDL_CONTROLLER_BUTTON_X, "Y"},
++        {SDL_CONTROLLER_BUTTON_Y, "X"}, {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, "L"}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, "R"},
++        {SRC_LT, "ZL"}, {SRC_RT, "ZR"}, {SDL_CONTROLLER_BUTTON_START, "+"}, {SDL_CONTROLLER_BUTTON_BACK, "-"},
++        {SDL_CONTROLLER_BUTTON_LEFTSTICK, "LS"}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, "RS"},
++        {SDL_CONTROLLER_BUTTON_DPAD_UP, "\xE2\x86\x91"}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, "\xE2\x86\x93"},
++        {SDL_CONTROLLER_BUTTON_DPAD_LEFT, "\xE2\x86\x90"}, {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, "\xE2\x86\x92"}};
++    for (const auto& c : controls) {
++        if (strcmp(game, c.name)) continue;
++        if (g_np[c.c] <= 0) return nullptr;
++        const int b = first(g_pbind[c.c][0]);   // (a combination: its first button)
++        for (const auto& l : labels) if (l.code == b) return l.label;
++        return nullptr;
++    }
++    return nullptr;
++}
++#endif
++
+ /* Keycap label for the pause-menu Host Online Game shortcut, matching the active input device or prompt style:
+  * Keyboard -> bound Z key (default "Z", or "BKSP"); GameCube -> "Z" (*is_gc = 1); Xbox / Steam Deck -> "VIEW";
+  * PlayStation -> "SHARE" (PS3/PS4) or "CREATE" (PS5); Nintendo Switch -> "−". */

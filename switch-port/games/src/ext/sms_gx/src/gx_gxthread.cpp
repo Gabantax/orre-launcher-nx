@@ -4,8 +4,8 @@
 #include "gx_settings_extra.h"
 #include "gx_warp_menu.h"
 #include "sms_gx/gx_pc.h"
-#include "../../../host/frametrace.h"  // COLO_FT: DEBUG frame trace (host/frametrace.h)
-namespace gx { uint64_t g_dbgItems; }  // COLO_FT: DEBUG, the GX thread's queue items (gx_render.cpp write stats)
+#include "gx_glthread.h"
+#include "../../../host/bottleneck.h"  // COLO_BOTTLENECK
 
 #include <dolphin/gx.h>
 
@@ -94,11 +94,9 @@ void wakeMain() {
     }
 }
 
-int s_ftWhy = FT_WHY_OTHER;  // COLO_FT: what the next wait is for (DEBUG frame trace)
 // The game's thread waits until cond() holds; the sound's interrupts are taken meanwhile (port_wait_*).
 template <class C> void mainWait(const C& cond) {
     if (cond()) return;
-    COLO_FT(FT_G_WAIT_B, unsigned(s_ftWhy)); s_ftWhy = FT_WHY_OTHER;  // COLO_FT
     const double t0 = monoSeconds();
     wakeGx();
     for (int i = 0; i < 4000 && !cond(); i++) relax();
@@ -125,8 +123,8 @@ template <class C> void mainWait(const C& cond) {
         }
         port_wait_end();
     }
-    COLO_FT(FT_G_WAIT_E, 0);  // COLO_FT
     s_waited += monoSeconds() - t0;
+    if (colo_bn_on) colo_bn_add(BN_GAMEWAIT, uint64_t((monoSeconds() - t0) * 19200000.0));  // (ticks)
 }
 
 void* reserveRaw(Thunk fn, size_t bytes) {
@@ -135,7 +133,7 @@ void* reserveRaw(Thunk fn, size_t bytes) {
     size_t at = size_t(s_head % kRing);
     const size_t pad = at + total > kRing ? kRing - at : 0;
     if (s_head + pad + total - s_tailSeen > kRing)  // (the GX thread's word is read only when the ring looks full)
-        s_ftWhy = FT_WHY_SPACE, mainWait([&] { return s_head + pad + total - (s_tailSeen = s_tail.load(std::memory_order_acquire)) <= kRing; });  // COLO_FT: s_ftWhy
+        mainWait([&] { return s_head + pad + total - (s_tailSeen = s_tail.load(std::memory_order_acquire)) <= kRing; });
     if (pad) {
         Header* w = reinterpret_cast<Header*>(s_ring + at);
         w->fn = nullptr;
@@ -196,23 +194,23 @@ void threadMain(std::atomic<int>* ready) {
             if (!more) {
                 std::unique_lock<std::mutex> l(s_mtx);
                 s_gxSleeping.store(true);
-                COLO_FT(FT_X_IDLE_B, 0);  // COLO_FT
                 while (s_published.load(std::memory_order_acquire) == tail && !s_quit.load())
                     s_gxCv.wait_for(l, std::chrono::milliseconds(2));
-                COLO_FT(FT_X_IDLE_E, 0);  // COLO_FT
                 s_gxSleeping.store(false);
             }
             continue;
         }
         const uint64_t t0 = nowNs();
+        const double glWaited0 = colo_bn_on ? gx::glt::waitedSeconds() : 0;
         while (tail != pub) {
             Header* h = reinterpret_cast<Header*>(s_ring + tail % kRing);
-            g_dbgItems++;  // COLO_FT: DEBUG, queue items (patch 59's write stats)
             if (h->fn) h->fn(reinterpret_cast<uint8_t*>(h) + 16);
             tail += h->size;
             s_tail.store(tail, std::memory_order_release);
         }
         s_busyNs.fetch_add(nowNs() - t0, std::memory_order_relaxed);
+        // (the GL thread's only producer while this one runs: what it waited was for the GL thread)
+        if (colo_bn_on) colo_bn_add(BN_GXWAIT_NS, uint64_t((gx::glt::waitedSeconds() - glWaited0) * 1e9));
         wakeMain();  // a producer may wait for space or for a command
     }
 }
@@ -242,7 +240,6 @@ void pipeBytes(const void* bytes, uint32_t n) {
 }
 
 void waitFlag(const std::atomic<int>& done) {
-    s_ftWhy = FT_WHY_SYNC;  // COLO_FT
     mainWait([&] { return done.load(std::memory_order_acquire) != 0; });
 }
 
@@ -260,7 +257,6 @@ void finish() {
     if (!g_running.load() || t_onGx) return;
     pipeClose();
     const uint64_t upto = s_head;
-    s_ftWhy = FT_WHY_FINISH;  // COLO_FT
     mainWait([&] { return s_tail.load(std::memory_order_acquire) >= upto; });
 }
 
@@ -274,7 +270,6 @@ uint16_t waitToken(uint16_t last) {
     if (!g_running.load() || t_onGx) return gx::g.drawSyncToken;
     pipeClose();
     const uint64_t upto = s_head;
-    s_ftWhy = FT_WHY_FINISH;  // COLO_FT
     mainWait([&] {
         return __atomic_load_n(&gx::g.drawSyncToken, __ATOMIC_ACQUIRE) != last || s_tail.load(std::memory_order_acquire) >= upto;
     });
@@ -522,11 +517,8 @@ unsigned int __wrap_GXPC_FifoRun(const void* data, unsigned int size) {
     void* copy = malloc(size);
     if (!copy) return __real_GXPC_FifoRun(data, size);
     memcpy(copy, data, size);
-    COLO_FT(FT_G_RUN, size);  // COLO_FT
     gxt::post([=] {
-        COLO_FT(FT_X_RUN_B, size);  // COLO_FT
         GXPC_FifoRunPlayback(copy, size);
-        COLO_FT(FT_X_RUN_E, 0);  // COLO_FT
         free(copy);
     });
     // at once: a run is a command of a few bytes, and the GX thread wakes by itself only after 16 KiB of them; the
@@ -979,6 +971,14 @@ GXT_ASYNC(GXPC_SetArrayBigEndian, (int attr, int bigEndian), (attr, bigEndian))
 GXT_ASYNC(GXPC_AddBigEndianRange, (const void* p, uint32_t size), (p, size))
 GXT_ASYNC(GXPC_RemoveBigEndianRange, (const void* p), (p))
 GXT_ASYNC(GXPC_SetEdgeAnchor2D, (int on), (on))
+// why: the host calls these on the game's thread at the start and at each floor (host/gx_glue.cpp), and nothing queued
+// them: the first one runs the shader setup (program cache, generic programs), whose GL work then went into the GL
+// thread's queue beside the GX thread's own, and that queue has one writer. With the shader screen gone the game
+// already draws by then: the GL thread ran a torn command right after the first picture (console 2026-12-23,
+// crash-20261223-034052: pc aaaaaaaace99ef7d in glt threadMain; the log's "GL called from another thread (caller
+// shaderSetup)" was this). Run on the GX thread, the game's thread waiting as it did before.
+GXT_SYNC(GXPC_PrepareShaders, (int stage), (stage))
+GXT_SYNC(GXPC_PrepareStage, (int stage), (stage))
 GXT_ASYNC(GXPC_SetStretch2D, (int on), (on))
 GXT_ASYNC(GXPC_SetWide2D, (int on), (on))
 GXT_ASYNC(GXPC_SetHud, (int on), (on))

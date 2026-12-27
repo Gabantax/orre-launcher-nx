@@ -1,0 +1,77 @@
+# why (Switch): the in-game settings menu runs on the game's thread, and gx_settings.cpp queued its GL work (build's
+# driver limits at the menu's first open, set's resize and post-processing) on the GL thread from there, while the GX
+# thread, the GL queue's one producer as long as it runs (gx_glthread.h), queued its own: two producers tore the queue
+# and the GL thread jumped through a garbage command (XD, console, 2026-12-21: instruction abort pc=0x43210000 in
+# glt threadMain, ~1.5 s after "settings: open", a GPU frame dropped before it; GXT_CHECK("GL") logs a place once and had
+# already named shaderSetup). That work now runs on the GX thread, the game's thread waiting for it (gxt::sync), and
+# where it is called without the GX thread. Also 1.5x in the Resolution list (the launcher's and ingame.h ig_convert's
+# 720 lines; the list kept it only while it was in force). Not on the PC.
+# Test: games/tests/settings/run.sh (ThreadSanitizer; who queues each GL command, the list, out-of-range indexes).
+diff --git a/ext/sms_gx/src/gx_settings.cpp b/ext/sms_gx/src/gx_settings.cpp
+--- a/ext/sms_gx/src/gx_settings.cpp
++++ b/ext/sms_gx/src/gx_settings.cpp
+@@ -5,6 +5,9 @@
+ #include "gx_internal.h"
+ #include "gx_glthread.h"
+ #include "sms_gx/gx_pc.h"
++#ifdef __SWITCH__
++#include "gx_gxthread.h"
++#endif
+ 
+ #include "port_settings.h"
+ 
+@@ -60,7 +63,25 @@ float s_scaleOutsideFsr;  // the resolution without FSR 1 or NIS, which the upsc
+ int s_sizesDisplay = -1;  // the display the exclusive sizes were listed for
+ 
+ // The launcher's choices (Picture sharpness and Anti-aliasing), so that what the menu picks is one it can keep.
++#ifdef __SWITCH__
++// (patch 165) the Switch's launcher and its in-game screen also have 1.5x (720 lines, ingame.h ig_convert): a list
++// without it dropped it once another scale was picked
++const float kScales[] = {1, 1.5f, 2, 3, 4, 5, 6};
++#else
+ const float kScales[] = {1, 2, 3, 4, 5, 6};
++#endif
++
++#ifdef __SWITCH__
++// (patch 165) While the GX thread runs it is the GL queue's one producer (gx_glthread.h, gx_gxthread.h). The settings
++// menu runs on the game's thread: its GL work (build's driver limits, set's resize and post-processing) queued from
++// there beside the GX thread's own tore the queue, and the GL thread jumped through a garbage command (XD, console,
++// 2026-12-21: instruction abort at 0x43210000 in glt threadMain right after the menu's first open). That work runs on
++// the GX thread now, the game's thread waiting for it; without the GX thread it runs where it is called.
++template <class F> void onGlProducer(F&& f) {
++    if (gxt::forwardAlways()) gxt::sync("settings", f);
++    else f();
++}
++#endif
+ 
+ bool upscaling(int filter) { return filter == 3 || filter == 4; }
+ 
+@@ -160,6 +181,12 @@ void ensureMonitors() {
+ // On the GL thread: the driver's limits are asked there.
+ void build() {
+     if (s_built) return;
++#ifdef __SWITCH__
++    if (gxt::forwardAlways()) {   // (patch 165) its glt::sync below from the GX thread, the GL queue's producer
++        gxt::sync("settings", [] { build(); });
++        return;
++    }
++#endif
+     s_built = true;
+     glt::sync([] { s_maxAniso = textureMaxAniso(); });
+     const PostSettings post = postSettings();
+@@ -383,7 +410,15 @@ const char* rowValueName(int value) {
+ template <int ID>
+ int rowGet() { return get(ID); }
+ template <int ID>
++#ifdef __SWITCH__
++int rowSet(int value) {
++    int ok = 0;
++    onGlProducer([&] { ok = set(ID, value); });
++    return ok;
++}
++#else
+ int rowSet(int value) { return set(ID, value); }
++#endif
+ 
+ template <int ID>
+ PortSetting row(const char* id, int page, int order, const char* name, const char* hint) {

@@ -17,9 +17,4 @@ fi
 cmake -G Ninja -S "$P/ext/sms_gx" -B "$P/build/sms_gx" \
     -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DCMAKE_BUILD_TYPE=Release -DSMS_GX_BUILD_TESTS=OFF -DSMS_GX_VULKAN=OFF > /dev/null
 ninja -C "$P/build/sms_gx" -j"$JOBS"
-# the GBA core (mGBA, ext/gba_link), for host/gba.c: mGBA as on a Unix (its POSIX file and thread code, which libnx has)
-[ -f "$P/build/gba_link/build.ninja" ] || cmake -G Ninja -S "$P/ext/gba_link" -B "$P/build/gba_link" \
-    -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DCMAKE_BUILD_TYPE=Release -DUNIX=ON \
-    -DCMAKE_C_FLAGS="-D_GNU_SOURCE -D_DEFAULT_SOURCE -DDISABLE_ANON_MMAP -fPIE -I$P/ext/gba_link/switch"
-ninja -C "$P/build/gba_link" -j"$JOBS" colo_gba mgba
 $PY -I "$P/tools/link.py"

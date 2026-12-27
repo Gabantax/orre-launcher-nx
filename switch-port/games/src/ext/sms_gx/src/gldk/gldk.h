@@ -27,6 +27,9 @@ struct InitInfo {
     const char* cacheDir = nullptr;  // where dk-shaders.bin lives (the game's cache folder); null: no cache
     uint32_t width = 1280, height = 720;  // the window's size at the start
     bool headless = false;       // no swapchain: framebuffer 0 is an image of the default size (tests, captures)
+    // the image heap (textures, render targets). why 1024 for the games: the texture pack (SMS_TEXTURE_PACK_MB 640) + texture cache +
+    // render targets; 384 filled up after 5 minutes (HW log 2026-12-17: black textures). The launcher needs far less.
+    uint32_t heapMiB = 1024;
 };
 
 bool init(const InitInfo& info);

@@ -1,0 +1,22 @@
+# why: the in-game Settings screen in the Orre Launcher's look (games/src/host/orresettings.h draws it in place of draw_row and draw): the whole screen, the launcher's rows, gold line, type and foot line
+diff --git a/host/settingsmenu.c b/host/settingsmenu.c
+--- a/host/settingsmenu.c
++++ b/host/settingsmenu.c
+@@ -236,6 +236,7 @@
+ 
+ static int row_count(void) { return colo_settings_rows(page); }
+ 
++#ifndef __SWITCH__
+ static void draw_row(Canvas* c, float u, float pw, float pad, float y, const ColoSettingRow* r, int selected)
+ {
+     const float rh = ROW_H * u, base = y + rh / 2 + 7 * u, right = pw - pad;
+@@ -370,6 +371,9 @@
+     GXPC_GamePanelTop(-1);
+     GXPC_GamePanel(c.px, c.w, c.h, DIM_COLOUR);
+ }
++#else
++#include "orresettings.h"   /* the Orre Launcher's look (games/src/host) */
++#endif
+ 
+ /* the rows' values and the window's size, as one word: something changed it when it changes */
+ static u32 state_signature(int pic_w, int pic_h)

@@ -1,0 +1,397 @@
+# why: every start sat on the "Loading shaders" screen before the game drew anything, also when this console had made
+# every program long ago. On deko3d a program comes from dk-shaders.bin in ~0.7 ms (console log 2026-12-20: 1776 in
+# 1.3 s), cheap enough to load them behind the running game while the player clicks through logos, title and memory
+# card. So on deko3d, once the .prepared list exists and dk-shaders.bin is not empty: no screen. The known programs go
+# to the background load (bgPump, polled without waiting, paced by the frames: more while frames come on time, none for two after a late one); the ones the last start drew first come first
+# (<key cache>.order: each start's first 1536 uses in order, so title and menus lead); a draw that needs one not loaded
+# yet loads it on the spot (never left out, never another program). Programs compiled while playing are added to
+# .prepared, so only a new seed with more than SMS_GX_DK_BACKGROUND_NEW (64) unprepared keys still gets the screen.
+# The first start (no .prepared) and OpenGL/Mesa keep the screen. Clocks: port_boost_bg (horizon.c: CPU 1785, GPU stock) while
+# it runs. Log: "shader start: first game frame ...", "shader background: ...". SMS_GX_DK_BACKGROUND=0: as before.
+# Switch only.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -1767,6 +1767,59 @@ static bool s_genericFallback = false;   // SMS_GX_GENERIC_FALLBACK, made ready
+ // the programs this console prepared (<key cache>.prepared): with the generic fallback, made on the
+ // fly from the driver's cache at their first draw (one a frame, in the background), not all at start
+ static std::unordered_set<ProgramKey, ProgramKeyHash> s_preparedSet;
++#ifdef __SWITCH__
++// (194-sms-gx-switch-dk-shaders-background) deko3d, once this console has its shaders: no screen, they load behind the running game (keyCacheSetup).
++// Game thread only (the thread that runs the GX calls: shaderForCurrentState, shaderWarmFrame), except s_dkMode, which is
++// set before the first job goes to the GL thread and never again (glt::post's queue orders it for that thread).
++extern "C" long sms_gx_dk_cached_stages() __attribute__((weak));   // gldk_shader.cpp: dk-shaders.bin's stages, -1 not deko3d
++extern "C" __attribute__((weak)) void port_boost_bg(int on) { (void)on; }   // horizon.c: the clocks while it loads
++static bool s_dkMode = false;   // deko3d: the background polls links without waiting, draws no prime point
++static bool s_dkBg = false;     // the background load runs
++static FILE* s_dkPrepOut = nullptr;   // <key cache>.prepared, appended as programs land in dk-shaders.bin
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_dkPrepared;
++static FILE* s_dkOrderOut = nullptr;  // <key cache>.order: this start's first uses in order (the next start loads by it)
++static std::unordered_set<ProgramKey, ProgramKeyHash> s_dkOrderSeen;
++static const size_t kDkOrderMax = 1536;
++static size_t s_dkTotal = 0, s_dkFromOrder = 0, s_dkPrepNew = 0;
++static uint32_t s_dkSyncN = 0;
++static double s_dkSyncMs = 0, s_dkSyncWorst = 0;
++static std::chrono::steady_clock::time_point s_dkSetupStart, s_dkBgStart;
++static double s_dkSetupMs = 0;
++static int s_dkFirstFrame = 0;   // 1: the setup is done, the next display frame is the game's first
++// Paced by the frames (dkFrame): a frame may start s_dkAllow programs; the rate grows by one each frame that came on
++// time and halves (with two frames of none) when one came late, so the load takes the frames' spare time only
++// (HW 2026-12-22: 4 a pump cost the first seconds' frame rate). Late: longer than the shortest of the last 32 frames
++// (the display's or the game's pace: 16.7 or 33.3 ms) + 10 % + 1 ms.
++static int s_dkAllow = 0, s_dkRate = 1, s_dkHold = 0;
++static std::chrono::steady_clock::time_point s_dkLastFrame;
++static double s_dkFrameMs[32];
++static uint32_t s_dkFrames = 0;
++static uint32_t s_dkLoadFrames = 0, s_dkLoadLate = 0, s_dkAfterFrames = 0, s_dkAfterLate = 0;
++static double s_dkLoadSecs = 0;
++static std::chrono::steady_clock::time_point s_dkAfterStart;
++static int s_dkAfter = 0;   // 1: counting the frames after the load, as long as it took
++static bool s_dkScreen = false;  // a shader screen was shown this start
++static void dkKeysHeader(FILE* f) {
++    const uint32_t size = sizeof(ProgramKey);
++    fwrite(kKeyMagic, 8, 1, f);
++    fwrite(&size, 4, 1, f);
++}
++static void dkPreparedAdd(const ProgramKey& k) {
++    if (!s_dkPrepOut || !s_dkPrepared.insert(k).second) return;
++    fwrite(&k, sizeof k, 1, s_dkPrepOut);
++    if (++s_dkPrepNew % 16 == 0) fflush(s_dkPrepOut);
++}
++static void dkOrderRecord(const ProgramKey& k) {
++    if (!s_dkOrderOut || !s_dkOrderSeen.insert(k).second) return;
++    fwrite(&k, sizeof k, 1, s_dkOrderOut);
++    if (s_dkOrderSeen.size() % 32 == 0) fflush(s_dkOrderOut);
++    if (s_dkOrderSeen.size() >= kDkOrderMax) {
++        fclose(s_dkOrderOut);
++        s_dkOrderOut = nullptr;
++        s_dkOrderSeen.clear();
++    }
++}
++#endif
+ 
+ // ------------------------------------------------------------------ shader preparation
+ // Before the game draws, the programs this console has not prepared yet (from the port's list and
+@@ -1906,6 +1959,102 @@ static void keyCacheSetup() {
+     for (const ProgramKey& k : keys) if (!preparedSet.count(k)) todo.push_back(k);
+     const char* pe = getenv("SMS_GX_PREPARE");
+     const bool prepare = !(pe && !strcmp(pe, "0"));
++#ifdef __SWITCH__
++    // (194-sms-gx-switch-dk-shaders-background) deko3d loads a program from dk-shaders.bin in under a
++    // millisecond: once this console has prepared its programs (the .prepared list, and the DKSH cache not empty) no
++    // screen, the game starts at once and they load behind it (bgPump), the ones the last start drew first (.order)
++    // first; a draw that needs one not loaded yet loads it on the spot (shaderForCurrentState). Only many new ones
++    // (a new seed: compiles, 100-300 ms each with uam) still get the screen. SMS_GX_DK_BACKGROUND=0: the screen as before.
++    long dkStages = -1;
++    if (&sms_gx_dk_cached_stages) glt::sync([&] { dkStages = sms_gx_dk_cached_stages(); });   // (gldk's own thread)
++    const std::string orderPath = std::string(path) + ".order";
++    if (dkStages >= 0) s_dkMode = true;
++    const char* dkb = getenv("SMS_GX_DK_BACKGROUND");
++    if (s_dkMode && prepare && dkStages > 0 && !prepared.empty() && !s_genericFallback && !(dkb && !strcmp(dkb, "0"))) {
++        const char* nn = getenv("SMS_GX_DK_BACKGROUND_NEW");
++        const size_t newMax = nn && *nn ? size_t(atoi(nn)) : 64;
++        if (todo.size() > newMax) {
++            port_boost(1);
++            prepareShaders(todo, preparedPath, true);
++            port_boost(0);
++            s_dkScreen = true;
++            for (const ProgramKey& k : todo) preparedSet.insert(k);
++        }
++        // the last start's first uses, then the rest as listed
++        std::vector<ProgramKey> order;
++        {
++            std::unordered_set<ProgramKey, ProgramKeyHash> keep;
++            keep.swap(s_keysKnown);
++            readKeys(orderPath.c_str(), order);
++            s_keysKnown.swap(keep);
++        }
++        std::unordered_set<ProgramKey, ProgramKeyHash> known(keys.begin(), keys.end()), queued;
++        std::vector<ProgramKey> queue;
++        for (const ProgramKey& k : order)
++            if (known.count(k) && !s_programs.count(k) && queued.insert(k).second) queue.push_back(k);
++        s_dkFromOrder = queue.size();
++        for (const ProgramKey& k : keys)
++            if (!s_programs.count(k) && queued.insert(k).second) queue.push_back(k);
++        if (const char* bg = getenv("SMS_GX_BACKGROUND")) if (!strcmp(bg, "0")) queue.clear();
++        // The probe: the first 16 loaded now, each timed. The .prepared list says what this console made, not that
++        // dk-shaders.bin still has it (a list from OpenGL days; a gldk change that moved every stage's hash): then they
++        // would be uam compiles of 100-300 ms each at the draws that need them. Too slow: the screen as before.
++        size_t probeN = 0;
++        double probeMs = 0, probeWorst = 0;
++        for (; probeN < queue.size() && probeN < 16; probeN++) {
++            const ProgramKey& key = queue[probeN];
++            const auto p0 = std::chrono::steady_clock::now();
++            std::string vs = genVS(key.k), fs = genFS(key.k);
++            ShaderProgram sp;
++            bool ok = false;
++            glt::sync([&] {
++                GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
++                GLuint p = glCreateProgram();
++                glAttachShader(p, v);
++                glAttachShader(p, f);
++                bindAttributes(p);
++                glLinkProgram(p);
++                GLint st = 0;
++                glGetProgramiv(p, GL_LINK_STATUS, &st);
++                glDeleteShader(v);
++                glDeleteShader(f);
++                if (!st) { glDeleteProgram(p); return; }
++                setupProgram(p, sp, true);
++                ok = true;
++            });
++            if (ok) { sp.id = -1; s_programs.emplace(key, sp); }
++            const double ms = msSince(p0);
++            probeMs += ms;
++            if (ms > probeWorst) probeWorst = ms;
++        }
++        const bool stale = probeN && (probeWorst > 30 || probeMs / double(probeN) > 5);
++        logmsg("shader background: probe %zu programs in %.1f ms, worst %.1f ms%s", probeN, probeMs, probeWorst,
++               stale ? ": dk-shaders.bin lacks them, the screen as before" : "");
++        if (stale) {
++            s_dkFromOrder = 0;
++            goto dkScreen;
++        }
++        queue.erase(queue.begin(), queue.begin() + long(probeN));
++        s_dkFromOrder = s_dkFromOrder > probeN ? s_dkFromOrder - probeN : 0;
++        s_dkPrepared = std::move(preparedSet);
++        if ((s_dkPrepOut = fopen(preparedPath.c_str(), "ab"))) {
++            fseek(s_dkPrepOut, 0, SEEK_END);
++            if (ftell(s_dkPrepOut) == 0) dkKeysHeader(s_dkPrepOut);
++        }
++        if ((s_dkOrderOut = fopen(orderPath.c_str(), "wb"))) dkKeysHeader(s_dkOrderOut);
++        s_dkTotal = queue.size();
++        s_bgQueue = std::move(queue);
++        for (const ProgramKey& k : s_bgQueue) s_bgPending.insert(k);
++        s_bgLeft = int(s_bgQueue.size());
++        s_bgStart = s_dkBgStart = std::chrono::steady_clock::now();
++        s_dkBg = s_dkTotal > 0;
++        logmsg("shader background: %zu programs load behind the game (%zu in the last start's order first, %zu not prepared "
++               "yet), %s", s_dkTotal, s_dkFromOrder, todo.size(), s_dkScreen ? "after a screen for the new ones" : "no shader screen");
++        if (s_dkBg) port_boost_bg(1);
++        return;
++    }
++dkScreen:
++#endif
+     if (!todo.empty() && prepare) { port_boost(1); prepareShaders(todo, preparedPath, true); port_boost(0); }
+     // the prepared ones of earlier starts: from the driver's cache, behind the screen too (a few ms
+     // each), so that no compile is left for the game's frames
+@@ -1936,6 +2085,20 @@ static void keyCacheSetup() {
+     for (const ProgramKey& k : s_bgQueue) s_bgPending.insert(k);
+     s_bgLeft = int(s_bgQueue.size());
+     s_bgStart = std::chrono::steady_clock::now();
++#ifdef __SWITCH__
++    // (194-sms-gx-switch-dk-shaders-background) a start with the screen (the first): its first uses are the
++    // next start's order, and what it compiles while playing is prepared from then on
++    if (s_dkMode && prepare) {
++        s_dkScreen = true;
++        s_dkPrepared = std::move(preparedSet);
++        for (const ProgramKey& k : todo) s_dkPrepared.insert(k);
++        if ((s_dkPrepOut = fopen(preparedPath.c_str(), "ab"))) {
++            fseek(s_dkPrepOut, 0, SEEK_END);
++            if (ftell(s_dkPrepOut) == 0) dkKeysHeader(s_dkPrepOut);
++        }
++        if ((s_dkOrderOut = fopen(orderPath.c_str(), "wb"))) dkKeysHeader(s_dkOrderOut);
++    }
++#endif
+ }
+ 
+ // The background compiles: the GL thread starts a few at a time and Mesa's compiler threads (on the
+@@ -2005,7 +2168,12 @@ static void bgPollOnGl() {  // GL thread
+     for (size_t i = 0; i < s_bgJobs.size();) {
+         BgJob& j = s_bgJobs[i];
+         GLint done = 1;
++#ifdef __SWITCH__
++        // (dk-shaders-background) gldk: a program uam still compiles is asked without waiting (its link status would wait)
++        if (s_parallel || s_dkMode) glGetProgramiv(j.p, kCompletionStatus, &done);
++#else
+         if (s_parallel) glGetProgramiv(j.p, kCompletionStatus, &done);
++#endif
+         if (!done) { i++; continue; }
+         GLint ok = 0;
+         glGetProgramiv(j.p, GL_LINK_STATUS, &ok);
+@@ -2018,9 +2186,17 @@ static void bgPollOnGl() {  // GL thread
+             const double setupMs = msSince(t0);
+             sp.id = -1;
+             const auto t1 = std::chrono::steady_clock::now();
++#ifdef __SWITCH__
++            // (dk-shaders-background) gldk: a linked program's code is in place (no first-draw compile to pay), and the timing's
++            // glFinish would hold the GL thread for the GPU under the running game
++            if (!s_dkMode) primeProgram(j.p);
++            const double drawMs = msSince(t1);
++            if (!s_dkMode && s_bgTimed < 40) {
++#else
+             primeProgram(j.p);
+             const double drawMs = msSince(t1);
+             if (s_bgTimed < 40) {   // (with the GPU's part: waited for here, for the first ones only)
++#endif
+                 const auto t2 = std::chrono::steady_clock::now();
+                 glFinish();
+                 s_bgTimed++;
+@@ -2052,15 +2228,29 @@ static void bgPump() {
+     const auto now = std::chrono::steady_clock::now();
+     if (s_bgUrgent.empty() && now - s_bgLastPump < std::chrono::milliseconds(8)) return;
+     s_bgLastPump = now;
++#ifdef __SWITCH__
++    // (dk-shaders-background) gldk: as many as dkFrame gives this frame (each is ~0.7 ms of GLSL made here and rewritten on
++    // the GL thread), up to 16 in flight (one uam still compiles holds no others back)
++    const int limit = s_dkMode ? 16 : s_parallel ? 6 : 1;
++    int started = 0;
++#else
+     const int limit = s_parallel ? 6 : 1;
++#endif
+     // (with the generic fallback nothing waits for them: one started at a time, so no frame waits either)
+     const bool rush = !s_genericFallback;
+     while ((!s_bgUrgent.empty() || s_bgNext < s_bgQueue.size()) && (s_bgInFlight < limit || (rush && !s_bgUrgent.empty()))) {
++#ifdef __SWITCH__
++        if (s_dkMode && s_bgUrgent.empty() && started >= s_dkAllow) break;   // (this frame's share, dkFrame)
++#endif
+         ProgramKey key;
+         if (!s_bgUrgent.empty()) { key = s_bgUrgent.back(); s_bgUrgent.pop_back(); }
+         else key = s_bgQueue[s_bgNext++];
+         if (s_programs.count(key)) { s_bgLeft--; continue; }
+         s_bgInFlight++;
++#ifdef __SWITCH__
++        started++;
++        if (s_dkMode && s_bgUrgent.empty()) s_dkAllow--;
++#endif
+         struct Src { ProgramKey key; std::string vs, fs; };
+         struct Start {
+             Src* src;   // (queued commands are copied bytewise: the sources go by pointer)
+@@ -2095,15 +2285,78 @@ static void bgDrain() {
+         if (!kv.second.prog) { s_bgFailed.insert(kv.first); continue; }
+         if (s_programs.count(kv.first)) { glDeleteProgram(kv.second.prog); continue; }  // a draw needed it first
+         s_programs.emplace(kv.first, kv.second);
++#ifdef __SWITCH__
++        dkPreparedAdd(kv.first);   // (dk-shaders-background) in dk-shaders.bin now
++#endif
+     }
+ }
+ 
++#ifdef __SWITCH__
++// (194-sms-gx-switch-dk-shaders-background) once a display frame, on the game's thread: the first game frame's
++// time, and the background load goes on (also in frames that draw no new program) until it is done
++static void dkFrame() {
++    if (s_dkFirstFrame == 1) {
++        s_dkFirstFrame = 2;
++        logmsg("shader start: first game frame %.0f ms after the game's first draw (shader setup %.0f ms, %s)",
++               msSince(s_dkSetupStart), s_dkSetupMs,
++               !s_dkMode ? "OpenGL" : s_dkBg ? "deko3d, no shader screen, the programs load in the background" : "deko3d, with the shader screen");
++    }
++    const auto now = std::chrono::steady_clock::now();
++    const double dt = s_dkFrames ? std::chrono::duration<double, std::milli>(now - s_dkLastFrame).count() : 0;
++    s_dkLastFrame = now;
++    bool late = false;
++    if (s_dkFrames++) {
++        s_dkFrameMs[s_dkFrames % 32] = dt;
++        double base = 1e9;
++        for (uint32_t i = 0; i < 32 && i < s_dkFrames - 1; i++) base = std::min(base, s_dkFrameMs[(s_dkFrames - i) % 32]);
++        late = dt > base * 1.1 + 1.0;
++    }
++    if (s_dkAfter == 1) {
++        s_dkAfterFrames++;
++        s_dkAfterLate += late;
++        const double secs = std::chrono::duration<double>(now - s_dkAfterStart).count();
++        if (secs >= s_dkLoadSecs) {
++            s_dkAfter = 2;
++            logmsg("shader background: frames during the load %u in %.1f s (%.1f fps, %u late), after it %u in %.1f s (%.1f fps, "
++                   "%u late)", s_dkLoadFrames, s_dkLoadSecs, s_dkLoadFrames / std::max(s_dkLoadSecs, 0.001), s_dkLoadLate,
++                   s_dkAfterFrames, secs, s_dkAfterFrames / std::max(secs, 0.001), s_dkAfterLate);
++        }
++    }
++    if (!s_dkBg) return;
++    s_dkLoadFrames++;
++    s_dkLoadLate += late;
++    static const int maxRate = [] { const char* e = getenv("SMS_GX_DK_BG_BATCH"); return e && atoi(e) > 0 ? atoi(e) : 8; }();
++    if (late) { s_dkRate = std::max(1, s_dkRate / 2); s_dkHold = 2; }
++    else if (s_dkRate < maxRate) s_dkRate++;
++    s_dkAllow = s_dkHold > 0 ? (s_dkHold--, 0) : s_dkRate;
++    bgDrain();
++    bool drained;
++    { std::lock_guard<std::mutex> l(s_bgLock); drained = s_bgDone.empty(); }
++    if (s_bgLeft.load() > 0 || !drained) return;
++    s_dkBg = false;
++    s_dkAllow = 0;
++    s_dkLoadSecs = msSince(s_dkBgStart) / 1000.0;
++    s_dkAfter = 1;
++    s_dkAfterStart = std::chrono::steady_clock::now();
++    port_boost_bg(0);
++    if (s_dkPrepOut) fflush(s_dkPrepOut);
++    if (s_dkOrderOut) fflush(s_dkOrderOut);
++    logmsg("shader background: %zu programs loaded in %.1f s behind the game (%zu in the last start's order first); "
++           "%u drawn before their turn, loaded on the spot: worst %.1f ms, all together %.1f ms; %zu newly prepared",
++           s_dkTotal, msSince(s_dkBgStart) / 1000.0, s_dkFromOrder, s_dkSyncN, s_dkSyncWorst, s_dkSyncMs, s_dkPrepNew);
++}
++#endif
++
+ // the platform's hook: while on (1), the game's sound interrupts are not taken during the renderer's
+ // waits (the shader screens: no sound plays then, and on the Switch they slowed the compiles tenfold)
+ extern "C" __attribute__((weak)) void port_wait_quiet(int on) { (void)on; }
+ static void lineKeysSetup();
+ 
+ static void shaderSetup() {
++#ifdef __SWITCH__
++    s_dkSetupStart = std::chrono::steady_clock::now();   // (dk-shaders-background) the game's first draw
++    struct SetupDone { ~SetupDone() { s_dkSetupMs = msSince(s_dkSetupStart); s_dkFirstFrame = 1; } } setupDone;
++#endif
+     port_wait_quiet(1);
+     struct Quiet { ~Quiet() { port_wait_quiet(0); } } quiet;
+     glt::sync([] { programCacheLoad(); });
+@@ -2174,6 +2427,9 @@ void shaderPrepareStage(int stage) {
+ // with the known programs not made yet, and takes those finished, never
+ // waiting for one. A draw that needs one still compiling takes it over.
+ void shaderWarmFrame() {
++#ifdef __SWITCH__
++    dkFrame();   // (dk-shaders-background)
++#endif
+     if (s_warmState != 1 || !s_warmWanted || !s_background) return;
+     warmDrain();
+     // a few per frame (each is GLSL made on this thread), and no more in flight
+@@ -2387,6 +2643,9 @@ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin
+     if (s_lastProgram && key == s_lastKey) return s_lastProgram;
+     recordKey(key);
+     keyRecord(key);
++#ifdef __SWITCH__
++    dkOrderRecord(key);   // (dk-shaders-background)
++#endif
+     bgDrain();
+     auto it = s_programs.find(key);
+     if (it != s_programs.end()) {
+@@ -2418,7 +2677,16 @@ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin
+         const int v = depthOnly ? 0 : int(k.numStages) <= kGenericFixed ? 1 + int(k.numStages) : 1;
+         return &s_generic[k.earlyZ ? 1 : 0][v];
+     }
++#ifdef __SWITCH__
++    // (dk-shaders-background) one the background load has not reached yet: loaded now (from dk-shaders.bin, about a millisecond),
++    // never left out or drawn with another
++    const bool dkNow = s_dkBg && s_bgPending.count(key) && !s_bgFailed.count(key);
++    const auto dkT0 = std::chrono::steady_clock::now();
++    bool dkOk = false;
++    if (async && !depthOnly && !s_bgFailed.count(key) && !dkNow) {
++#else
+     if (async && !depthOnly && !s_bgFailed.count(key)) {
++#endif
+         if (s_bgPending.insert(key).second) {
+             s_bgUrgent.push_back(key);
+             if (s_bgLeft++ == 0) s_bgStart = std::chrono::steady_clock::now();
+@@ -2460,7 +2728,21 @@ const ShaderProgram* shaderForCurrentState(bool depthOnly, bool lines, bool skin
+         }
+         setupProgram(p, sp);
+         if (ok) programCacheStore(key, sourceHash(vs, fs), p);
++#ifdef __SWITCH__
++        dkOk = ok != 0;
++#endif
+     });
++#ifdef __SWITCH__
++    if (dkNow) {
++        const double ms = msSince(dkT0);
++        s_dkSyncN++;
++        s_dkSyncMs += ms;
++        if (ms > s_dkSyncWorst) s_dkSyncWorst = ms;
++        if (s_dkSyncN <= 8 || ms > 20)
++            logmsg("shader background: a program drawn before its turn, loaded on the spot in %.1f ms (%u so far)", ms, s_dkSyncN);
++    }
++    if (dkOk && s_dkMode) dkPreparedAdd(key);   // (compiled while playing: in dk-shaders.bin now)
++#endif
+     s_lastKey = key;
+     return s_lastProgram = &(s_programs[key] = sp);
+ }

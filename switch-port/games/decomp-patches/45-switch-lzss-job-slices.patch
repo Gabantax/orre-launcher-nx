@@ -1,0 +1,129 @@
+# Port feature (Switch): the decode job (fn_8018114C, a task the game runs several times a frame; on the console it ran while the system idled) decodes a file in time slices (host/horizon.c colo_lzss_slice_*, COLO_FSYS_SLICE_MS, 3 ms a retrace; 0: the whole file as before): once the slice is used up the decoder puts its state aside and returns, the job stays, and its next turn after the retrace goes on. It decoded a whole file in one call: 9-15 ms of a 16.7 ms frame for each file of a new place, 287 of 2242 loading frames late (console, stock clocks, 2026-12-23). The window and the header, shared with the files decoded outside the job, are put aside too: the output is the same byte for byte. Files decoded outside the job are not sliced.
+diff --git a/src/game/gs_range_8017F2C4.c b/src/game/gs_range_8017F2C4.c
+--- a/src/game/gs_range_8017F2C4.c
++++ b/src/game/gs_range_8017F2C4.c
+@@ -30,6 +30,31 @@
+ 
+ /* (port, Switch: host/bottleneck.c times the decompression) */
+ extern void colo_bn_decomp(int begin);
++/* (port, Switch: the decode job's file in time slices. The job (fn_8018114C) is a task the game runs several times a
++ * frame; on the console it ran while the system idled, here it decoded a whole file in one call: 9-15 ms of a
++ * 16.7 ms frame for each file of a new place (console, stock clocks, 2026-12-23). The job sets colo_lzss_job to 1
++ * for its call: once a retrace's slice (host/horizon.c colo_lzss_slice_*, COLO_FSYS_SLICE_MS, 3; 0: the whole file
++ * as before) is used up, the decoder puts its state aside, sets colo_lzss_job to 2 and returns; the job's next call
++ * with the same file goes on from there. The window and the header are shared with the files decoded outside the
++ * job, which may run in between (and the job's caller sets them up again at each call): both are put aside too, so
++ * the output is the same byte for byte.) */
++extern void colo_lzss_slice_start(void);
++extern int colo_lzss_slice_over(void);
++extern void* memcpy(void* dst, const void* src, u32 n);
++int colo_lzss_job;
++static struct {
++    u8* destination;
++    u8* source;
++    u32 inPos;
++    u32 outPos;
++    u32 r;
++    u32 flags;
++    u32 inEnd;
++    s32 count;
++    int held;
++    u8 window[0x1000];
++    u32 header[4];
++} colo_lzss_held;
+ void fn_8017F2C4(u8* destination, u8* source, u32 size)
+ {
+     colo_bn_decomp(1);
+@@ -51,6 +76,7 @@
+     u8* out;
+     s32 i;
+     s32 count;
++    int sliced;
+ 
+     (void)size;
+     out = destination;
+@@ -62,6 +88,24 @@
+     count = 0;
+     in += 0x10;
+     inEnd = lbl_80453FDC[2] - 0x10;
++    /* (port, Switch: see colo_lzss_job) */
++    sliced = colo_lzss_job == 1;
++    if (sliced) {
++        if (colo_lzss_held.held && colo_lzss_held.destination == destination && colo_lzss_held.source == source &&
++            colo_lzss_held.header[0] == lbl_80453FDC[0] && colo_lzss_held.header[1] == lbl_80453FDC[1] &&
++            colo_lzss_held.header[2] == lbl_80453FDC[2] && colo_lzss_held.header[3] == lbl_80453FDC[3]) {
++            inPos = colo_lzss_held.inPos;
++            outPos = colo_lzss_held.outPos;
++            r = colo_lzss_held.r;
++            flags = colo_lzss_held.flags;
++            inEnd = colo_lzss_held.inEnd;
++            count = colo_lzss_held.count;
++            memcpy(lbl_80452FC8, colo_lzss_held.window, 0x1000);
++            memcpy(lbl_80453FDC, colo_lzss_held.header, sizeof colo_lzss_held.header);
++        }
++        colo_lzss_held.held = 0;
++        colo_lzss_slice_start();
++    }
+ 
+     for (;;) {
+         if (((flags >>= 1) & 0x100) == 0) {
+@@ -98,5 +142,21 @@
+             }
+         }
+         count++;
++        /* (port, Switch: see colo_lzss_job) */
++        if (sliced && (count & 0xFF) == 0 && colo_lzss_slice_over()) {
++            colo_lzss_held.destination = destination;
++            colo_lzss_held.source = source;
++            colo_lzss_held.inPos = inPos;
++            colo_lzss_held.outPos = outPos;
++            colo_lzss_held.r = r;
++            colo_lzss_held.flags = flags;
++            colo_lzss_held.inEnd = inEnd;
++            colo_lzss_held.count = count;
++            memcpy(colo_lzss_held.window, lbl_80452FC8, 0x1000);
++            memcpy(colo_lzss_held.header, lbl_80453FDC, sizeof colo_lzss_held.header);
++            colo_lzss_held.held = 1;
++            colo_lzss_job = 2;
++            return;
++        }
+     }
+ }
+diff --git a/src/game/gs_range_8017FA5C_exact_80180C78.c b/src/game/gs_range_8017FA5C_exact_80180C78.c
+--- a/src/game/gs_range_8017FA5C_exact_80180C78.c
++++ b/src/game/gs_range_8017FA5C_exact_80180C78.c
+@@ -46,6 +46,9 @@
+ 
+ void fn_8018114C(void);
+ void fn_80181094(void);
++/* (port, Switch: this job's file in time slices, gs_range_8017F2C4.c) */
++extern int colo_lzss_job;
++extern int colo_lzss_slice_wait(void);
+ 
+ /* Address: 0x80181224 | size: 0xA0 */
+ void fn_80181224(void)
+@@ -74,13 +77,24 @@
+     u32* tables;
+     FSYSArchiveHeader* archive;
+ 
++    /* (port, Switch: this retrace's slice is used up: at a later turn) */
++    if (colo_lzss_slice_wait()) {
++        return;
++    }
+     archive = lbl_8047B1E4->slot->archiveData;
+     tables = (u32*)((u8*)lbl_8047B1E4->slot->archiveData + archive->tableOffset);
+     offsets = (u32*)((u8*)lbl_8047B1E4->slot->archiveData + tables[0]);
+     entry = (FSYSFileEntry*)((u8*)lbl_8047B1E4->slot->archiveData +
+                              offsets[lbl_8047B1E4->index]);
++    colo_lzss_job = 1;
+     fsysLZSSDecodeJob(lbl_8047B1E4->slot, entry->nameHash, lbl_8047B1E4->compressed,
+                 lbl_8047B1E4->subEntry);
++    /* (port, Switch: the slice ended inside the file: the job stays, its next turn goes on) */
++    if (colo_lzss_job == 2) {
++        colo_lzss_job = 0;
++        return;
++    }
++    colo_lzss_job = 0;
+     lbl_8047B1E4->subEntry->state = 0;
+     lbl_8047B1E4->state = 2;
+     GSgappTerminate(lbl_8047B1E4->app);

@@ -1,0 +1,157 @@
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+index c4e25fe..319f086 100644
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -91,6 +91,15 @@ if(NINTENDO_SWITCH)
+     target_sources(sms_gx PRIVATE src/gx_gputime.cpp)
+     # the GPU beside the CPU: flushes during a frame
+     target_sources(sms_gx PRIVATE src/gx_tegra.cpp)
++    # SMS_GX_BACKEND=deko3d: the GL calls on deko3d (src/gldk). uam (deko3d's shader compiler) comes as the archive
++    # switch/build-uam.sh makes (GLDK_UAM_DIR: its header); the deko3d library is added at the link (tools/link_switch.py)
++    if(DEFINED ENV{GLDK_UAM_DIR})
++        target_sources(sms_gx PRIVATE src/gldk/gldk_device.cpp src/gldk/gldk_draw.cpp src/gldk/gldk_objects.cpp
++                       src/gldk/gldk_rewrite.cpp src/gldk/gldk_shader.cpp)
++        target_include_directories(sms_gx PRIVATE src/gldk $ENV{DEVKITPRO}/libdeko3d/include $ENV{GLDK_UAM_DIR})
++        target_compile_definitions(sms_gx PRIVATE SMS_GX_HAVE_VULKAN=1 SMS_GX_DEKO3D=1)
++        message(STATUS "sms_gx: deko3d backend (SMS_GX_BACKEND=deko3d)")
++    endif()
+ endif()
+ # The SDK functions here that compute in floats round every operation as the
+ # DOL's objects do, which MWCC built without contraction: no host compiler may
+diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
+--- a/ext/sms_gx/src/gx_platform.cpp
++++ b/ext/sms_gx/src/gx_platform.cpp
+@@ -65,7 +65,11 @@
+ #include <SDL_metal.h>
+ #endif
+ #ifdef SMS_GX_HAVE_VULKAN
++#ifdef SMS_GX_DEKO3D
++#include "gldk/gldk_as_glvk.h"  // deko3d (the Switch's own graphics API) takes the Vulkan branches
++#else
+ #include "vk/glvk.h"
++#endif
+ #ifdef SMS_GX_HAVE_SDL2
+ #include <SDL_vulkan.h>
+ #endif
+@@ -193,7 +197,8 @@
+     if (s_wantVulkan < 0) {
+         const char* e = getenv("SMS_GX_BACKEND");
+         // (when Metal could not start: Vulkan is next)
+-        s_wantVulkan = e && (!strcmp(e, "vulkan") || !strcmp(e, "vk") || !strcmp(e, "metal"));
++        s_wantVulkan = e && (!strcmp(e, "vulkan") || !strcmp(e, "vk") || !strcmp(e, "metal") || !strcmp(e, "deko3d"));
++        logmsg("backend asked for: %s", e ? e : "(SMS_GX_BACKEND not set)");
+     }
+ #ifdef SMS_GX_HAVE_VULKAN
+     return s_wantVulkan == 1;
+@@ -743,7 +748,11 @@
+ #endif
+ #ifdef SMS_GX_HAVE_VULKAN
+     if (s_vulkan) {
++#ifdef SMS_GX_DEKO3D
++        SDL_GetWindowSize(s_window, w, h);
++#else
+         SDL_Vulkan_GetDrawableSize(s_window, w, h);
++#endif
+         return;
+     }
+ #endif
+@@ -936,6 +945,11 @@
+ }
+ #endif
+ 
++#ifdef SMS_GX_DEKO3D
++#define GX_SDL_VULKAN_FLAG 0  // gldk draws on the console's own window: SDL only keeps the events
++#else
++#define GX_SDL_VULKAN_FLAG SDL_WINDOW_VULKAN
++#endif
+ // `vulkan` and `metal`: which backend (neither: OpenGL).
+ bool openWindow(float scale, bool vulkan, bool metal = false) {
+     const bool native = vulkan || metal;  // not a GL context
+@@ -1067,7 +1081,7 @@
+     const bool textInput = SDL_IsTextInputActive();
+     if (textInput) SDL_StopTextInput();
+     s_window = SDL_CreateWindow(s_title.c_str(), layout.x, layout.y, layout.w, layout.h,
+-                                (metal ? SDL_WINDOW_METAL : vulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
++                                (metal ? SDL_WINDOW_METAL : vulkan ? GX_SDL_VULKAN_FLAG : SDL_WINDOW_OPENGL) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
+                                 SDL_WINDOW_HIDDEN);
+     if (s_window && textInput) SDL_StartTextInput();
+     if (!s_window) {
+@@ -1254,8 +1268,8 @@
+                (SDL_GetWindowFlags(s_window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP ? "exclusive" : "desktop",
+                display, s_videoDriver, scale, deviceWord);
+     else
+-        logmsg("window %dx%d centered on display %d (%s), internal resolution scale %g, %s ready",
+-               layout.w, layout.h, display, s_videoDriver, scale, deviceWord);
++        logmsg("window %dx%d centered on display %d (%s), internal resolution scale %g, %s ready (SMS_GX_BACKEND=%s, want %d)",
++               layout.w, layout.h, display, s_videoDriver, scale, deviceWord, getenv("SMS_GX_BACKEND") ? getenv("SMS_GX_BACKEND") : "(not set)", int(s_wantVulkan));
+     s_windowFailure = WF_NONE;
+     if (!native) showVulkanNotice();
+     s_mouseCamera = !getenv("SMS_MOUSE_CAMERA") || !*getenv("SMS_MOUSE_CAMERA") || envTrue("SMS_MOUSE_CAMERA");
+@@ -1325,6 +1339,7 @@
+ #if !defined(_WIN32) && !defined(__APPLE__)
+     findDesktop();
+ #endif
++    logmsg("backend: SMS_GX_BACKEND=%s, vulkan branch %d", getenv("SMS_GX_BACKEND") ? getenv("SMS_GX_BACKEND") : "(not set)", int(s_wantVulkan));
+     if (wantMetal()) {
+         if (openWindow(scale, false, true)) return true;
+         if (s_windowFailure != WF_WINDOW) return false;
+@@ -2083,6 +2098,9 @@
+             const gx::PresentJob job = gx::presentPrepare(xfb, w, h);
+             const int fw = w, fh = h;
+             glt::post([=] {
++#ifdef SMS_GX_DEKO3D
++                if (s_vulkan) glvk::setDefaultFramebufferSize(fw, fh);
++#endif
+                 gx::presentDraw(job);
+                 gx::g_presentJob = true;   // (the overlays: gx_internal.h)
+                 modLayerRender(fw, fh);
+@@ -2097,6 +2115,9 @@
+                 extOverlayRender(fw, fh);
+                 gx::g_presentJob = false;
+                 captureWindow(s_frame, fw, fh);
++#ifdef SMS_GX_DEKO3D
++                if (s_vulkan) glvk::present(); else  // (gldk presents on the console's window, not through SDL)
++#endif
+                 SDL_GL_SwapWindow(s_window);
+                 gx::g_presentsShown.fetch_add(1, std::memory_order_release);
+                 glt::signalFlag(s_presentDone);
+diff --git a/host/main.c b/host/main.c
+index 16a3af6..b33a288 100644
+--- a/host/main.c
++++ b/host/main.c
+@@ -471,9 +471,9 @@ static void switch_settings(void)
+     mkdir(COLO_SWITCH_DIR "/cache", 0755);
+     int docked = colo_horizon_docked();
+     static const char* const def[][2] = {
+-        {"SMS_GX_BACKEND", "opengl"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
++        {"SMS_GX_BACKEND", "deko3d"}, {"COLO_FPS", "60"}, {"COLO_FPS_ADAPTIVE", "0"}, {"COLO_WIDESCREEN", "auto"}, {"SMS_ANISO", "4"},
+         {"SMS_FULLSCREEN", "0"},   /* the window is the screen; desktop fullscreen took a 1080p mode in handheld too, cut off */
+-        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "768"}, {"SMS_MSAA", "0"},
++        {"SMS_VSYNC", "1"}, {"SMS_TEXTURE_PACK_MB", "640"}, {"SMS_MSAA", "0"},   /* the pack lives in gldk's image heap (1 GiB), beside the render targets and the texture cache */
+         /* the warm-up's list is another game's (sms_gx came from the Super Mario Sunshine port): this
+          * game's own programs are kept as keys and compiled in the background at start instead */
+         {"SMS_GX_SHADER_WARMUP", "0"}, {"SMS_GX_KEY_CACHE", COLO_SWITCH_DIR "/cache/shader-keys.bin"}, {"SMS_GX_ASYNC_SHADERS", "1"},
+diff --git a/tools/link_switch.py b/tools/link_switch.py
+index 1b9e1ef..7834095 100644
+--- a/tools/link_switch.py
++++ b/tools/link_switch.py
+@@ -215,6 +215,10 @@ def link(g):
+     mesa_dir = os.environ.get('COLO_MESA_LIB', '')
+     mesa = ['-L' + mesa_dir] if mesa_dir and os.path.isdir(mesa_dir) else []
+     print('mesa:', mesa_dir if mesa else "devkitPro's (no shader cache)")
++    # SMS_GX_BACKEND=deko3d (sms_gx's src/gldk): uam (deko3d's shader compiler) as the one object switch/build-uam.sh made, with only
++    # its three entry points visible (its own copy of Mesa's GLSL front end would clash with the Mesa linked here), and deko3d
++    gldk_uam = os.environ.get('COLO_GLDK_UAM', '')
++    gldk = [gldk_uam, '-L' + DKP + '/libdeko3d/lib', '-ldeko3d'] if gldk_uam and os.path.isfile(gldk_uam) else []
+     exe = g['game'].EXE   # colosseum, or xd (tools/game.py)
+     elf = B + '/' + exe + '.elf'
+     # sms_gx's GX thread (gx_gxthread.cpp, SMS_GX_THREAD=1): every __wrap_<name> it defines is linked with
+@@ -230,7 +234,7 @@ def link(g):
+     cmd = g['HOSTCXX'] + ['-specs=' + DKP + '/libnx/switch.specs', '-g'] + g['SWITCH_ARCH'] + ['-o', elf, '-Wl,-Map,' + L + '/host.map',
+            '-Wl,--gc-sections', '-Wl,--wrap=threadCreate'] + ['-Wl,--wrap=' + n for n in gxt] + \
+           ['-Wl,--defsym=%s=%s' % (b, a) for a, b in aliases] + host_objs + gen_objs + [L + '/game_switch.o'] + \
+-          g['GX_LIBS'] + mesa + ['-L' + PORTLIBS + '/lib', '-L' + DKP + '/libnx/lib'] + libs + (['-lz'] if mesa else []) + ['-lmbedtls', '-lmbedx509', '-lmbedcrypto'] + ['-lnx', '-lm']   # (mbedTLS: host/swonline.c's room server)
++          g['GX_LIBS'] + gldk + mesa + ['-L' + PORTLIBS + '/lib', '-L' + DKP + '/libnx/lib'] + libs + (['-lz'] if mesa else []) + ['-lmbedtls', '-lmbedx509', '-lmbedcrypto'] + ['-lnx', '-lm']   # (mbedTLS: host/swonline.c's room server)
+     open(L + '/cmd.rsp', 'w').write(g['rsp'](cmd[len(g['HOSTCXX']):]))
+     r = subprocess.run(g['HOSTCXX'] + ['@' + L + '/cmd.rsp'], capture_output=True, text=True)
+     open(L + '/link.log', 'w').write(r.stderr)

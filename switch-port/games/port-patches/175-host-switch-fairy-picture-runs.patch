@@ -1,0 +1,64 @@
+# why (Switch): the Fairy type's picture (types.c make_picture) took ~52 ms of one frame on the console at the first
+# screen that showed it (2026-12-21, md5 56027084, bn hitch game=59 ms, profile make_picture): each 4x texel looked at its
+# 13 x 13 neighbourhood for the bold text and the outline (~5.8 M tests for the big pill). Now each row's maxima over runs
+# of 0..6 texels are made once and a disc is a run on each of its rows: the same maxima, so the same picture (test:
+# games/tests/loadspikes, both games' sizes, both names' lengths). PC: as before.
+diff --git a/host/types.c b/host/types.c
+--- a/host/types.c
++++ b/host/types.c
+@@ -242,6 +242,47 @@ static gptr make_picture(u32 w, u32 h, float r, const char* text, float height)
+     const int k = SCALE / 2;
+     u8* outline = calloc(bw * bh, 1);
+     if (!outline) { free(cover); free(bold); free(acc); return 0; }
++#ifdef __SWITCH__
++    /* Switch: the same maxima from each row's maxima over runs (a disc is a run of its width on each of its rows): the
++       13 x 13 neighbourhood of each of the 4x texels took ~52 ms on the console at the first Fairy type the game showed
++       (2026-12-21, make_picture). runs[w][y * bw + x] is the most of row y from x - w to x + w (inside the picture). */
++    enum { K = SCALE / 2 + SCALE };
++    u8* runs = malloc((size_t)(K + 1) * bw * bh);
++    if (!runs) { free(cover); free(bold); free(acc); free(outline); return 0; }
++    memcpy(runs, cover, bw * bh);
++    for (u32 run = 1; run <= K; run++) {
++        const u8* narrower = runs + (size_t)(run - 1) * bw * bh;
++        u8* wider = runs + (size_t)run * bw * bh;
++        for (u32 y = 0; y < bh; y++)
++            for (u32 x = 0; x < bw; x++) {
++                u8 v = narrower[y * bw + x], c;
++                if (x >= run && (c = cover[y * bw + x - run]) > v) v = c;
++                if (x + run < bw && (c = cover[y * bw + x + run]) > v) v = c;
++                wider[y * bw + x] = v;
++            }
++    }
++    int half_m[2 * K + 1], half_o[2 * K + 1];   /* each row's run: the widest dx with dx * dx + dy * dy inside the disc */
++    for (int dy = -K; dy <= K; dy++) {
++        int wm = -1, wo = -1;
++        while ((wm + 1) * (wm + 1) + dy * dy <= k * k) wm++;
++        while ((wo + 1) * (wo + 1) + dy * dy <= K * K) wo++;
++        half_m[dy + K] = wm; half_o[dy + K] = wo;
++    }
++    for (int y = 0; y < (int)bh; y++)
++        for (int x = 0; x < (int)bw; x++) {
++            u8 m = 0, o = 0;
++            for (int dy = -K; dy <= K; dy++) {
++                const int yy = y + dy;
++                if (yy < 0 || yy >= (int)bh) continue;
++                if (half_m[dy + K] >= 0) { const u8 c = runs[(size_t)half_m[dy + K] * bw * bh + yy * bw + x]; if (c > m) m = c; }
++                const u8 c = runs[(size_t)half_o[dy + K] * bw * bh + yy * bw + x];
++                if (c > o) o = c;
++            }
++            bold[y * bw + x] = m;
++            outline[y * bw + x] = o;
++        }
++    free(runs);
++#else
+     for (int y = 0; y < (int)bh; y++)
+         for (int x = 0; x < (int)bw; x++) {
+             u8 m = 0, o = 0;
+@@ -256,6 +297,7 @@ static gptr make_picture(u32 w, u32 h, float r, const char* text, float height)
+             bold[y * bw + x] = m;
+             outline[y * bw + x] = o;
+         }
++#endif
+     for (u32 y = 0; y < bh; y++)
+         for (u32 x = 0; x < bw; x++) {
+             float px = x + 0.5f, py = y + 0.5f;

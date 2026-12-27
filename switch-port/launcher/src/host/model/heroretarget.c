@@ -8,6 +8,7 @@
 #pragma GCC optimize("fp-contract=off")   /* a*b+c as two roundings, as JavaScript does them */
 #endif
 #include "heroretarget.h"
+#include "dexhr.h"
 #include "dexhsd.h"
 #include "vec3.h"
 #include "hero-colors-data.h"
@@ -27,7 +28,7 @@ typedef double M4[16];
 
 /* ------------------------------------------------------------------ vectors, 3x3 turns and 4x4 matrices (column-major) */
 
-static double v_len(const double* a) { return hypot(hypot(a[0], a[1]), a[2]); }
+static double v_len(const double* a) { return js_hypot3(a[0], a[1], a[2]); }
 static void v_norm(const double* a, double* o) { const double l = v_len(a) ? v_len(a) : 1; o[0] = a[0] / l; o[1] = a[1] / l; o[2] = a[2] / l; }
 static double v_dist(const double* a, const double* b) { V3 d; v_sub(a, b, d); return v_len(d); }
 
@@ -77,7 +78,7 @@ static void h_rot_of(const double* m, double* out)
 {
     M3 r;
     for (int c = 0; c < 3; c++) {
-        double length = hypot(hypot(m[c * 4], m[c * 4 + 1]), m[c * 4 + 2]);
+        double length = js_hypot3(m[c * 4], m[c * 4 + 1], m[c * 4 + 2]);
         if (length == 0) length = 1;
         for (int k = 0; k < 3; k++) r[c * 3 + k] = m[c * 4 + k] / length;
     }
@@ -106,7 +107,7 @@ static void h_turn_about(const double* axis, const double* from, double angle, d
 {
     double x = axis[0], y = axis[1], z = axis[2];
     if (from) {
-        const double fx = from[0], fy = from[1], fz = from[2], cx_ = y * fz - z * fy, cy_ = z * fx - x * fz, cz_ = x * fy - y * fx, l = hypot(hypot(cx_, cy_), cz_);
+        const double fx = from[0], fy = from[1], fz = from[2], cx_ = y * fz - z * fy, cy_ = z * fx - x * fz, cz_ = x * fy - y * fx, l = js_hypot3(cx_, cy_, cz_);
         x = cx_ / l; y = cy_ / l; z = cz_ / l;
     }
     const double c = cos(angle), s = sin(angle), t = 1 - c;
@@ -310,7 +311,7 @@ static void h_values_for(float* values, int o, const double* parent_world, const
     if (parent_world) { M4 inv; h_invert(parent_world, inv); h_mul4(inv, world, mine); } else memcpy(mine, world, sizeof mine);
     M3 turn;
     for (int c = 0; c < 3; c++) {
-        double l = hypot(hypot(mine[c * 4], mine[c * 4 + 1]), mine[c * 4 + 2]);
+        double l = js_hypot3(mine[c * 4], mine[c * 4 + 1], mine[c * 4 + 2]);
         if (l == 0) l = 1;
         for (int k = 0; k < 3; k++) turn[c * 3 + k] = mine[c * 4 + k] / l;
     }
@@ -444,6 +445,13 @@ static int sk_of(const HrModel* m, Sk* sk)
     if (!sk->world || !sk->parent || !sk->at || !sk->middle || !sk->has_mid || !rest || !draw || !main_joint || !count) goto fail;
     h_rest_values(m, rest);
     h_worlds(m, rest, sk->world);
+    for (int j = 0; m->rest_d && j < nj; j++) {
+        const double* v = m->rest_d + j * 9;
+        M4 local;
+        h_local(v, v + 3, v + 6, local);
+        const int parent = m->joints[j].parent;
+        if (parent >= 0) h_mul4(sk->world + parent * 16, local, sk->world + j * 16); else memcpy(sk->world + j * 16, local, sizeof local);
+    }
     for (int d = 0; d < m->ndraw; d++) {
         double* dm = draw + d * 16;
         memset(dm, 0, sizeof(M4));
@@ -931,3 +939,71 @@ unsigned char* heroretarget_model(DexDisc* d, int xd, int hero, int slot, size_t
     plan_free(&p);
     return payload;
 }
+
+/* ------------------------------------------------------------------ one step at a time (dexhr.h: herofiles.c) */
+int hr_as_drawn(const HrModel* m, HrModel* out) { return h_as_drawn(m, out); }
+int hr_limbs_set(const HrModel* m, float* values, int frames, int pins) { return h_limbs_set(m, values, frames, pins); }
+struct HrPair { Sk ss, ts; Match mt; const HrModel *source, *target; };
+HrPair* hr_match(const HrModel* source, const HrModel* target, char* why, size_t ws)
+{
+    HrPair* p = calloc(1, sizeof *p);
+    if (!p) { snprintf(why, ws, "out of memory"); return NULL; }
+    if (!match_joints(source, target, &p->ss, &p->ts, &p->mt, why, ws)) { free(p); return NULL; }
+    p->source = source; p->target = target;
+    return p;
+}
+void hr_match_free(HrPair* p)
+{
+    if (!p) return;
+    match_free(&p->mt); sk_free(&p->ss); sk_free(&p->ts); free(p);
+}
+int hr_match_map(const HrPair* p, int t) { return p->mt.map[t]; }
+const double* hr_match_source_at(const HrPair* p, int s) { return p->ss.at + s * 3; }
+const double* hr_match_target_at(const HrPair* p, int t) { return p->ts.at + t * 3; }
+double hr_match_target_height(const HrPair* p)
+{
+    double lo = INFINITY, hi = -INFINITY;
+    for (int j = 0; j < p->ts.nj; j++) { lo = fmin(lo, p->ts.world[j * 16 + 13]); hi = fmax(hi, p->ts.world[j * 16 + 13]); }
+    return hi - lo;
+}
+float* hr_match_retarget(const HrPair* p, const float* clip, int frames) { return h_retarget(p->source, clip, frames, p->target, &p->mt); }
+int hr_stands(const HrModel* m, char* why, size_t ws)
+{
+    Sk sk;
+    Limbs limbs;
+    if (!sk_of(m, &sk)) { snprintf(why, ws, "out of memory"); return 0; }
+    const int ok = limbs_of(&sk, &limbs, why, ws);
+    sk_free(&sk);
+    return ok;
+}
+int hr_hips(const HrModel* m)
+{
+    Sk sk;
+    Limbs limbs;
+    char why[64];
+    if (!sk_of(m, &sk)) return -1;
+    const int hips = limbs_of(&sk, &limbs, why, sizeof why) ? limbs.hips : -1;
+    sk_free(&sk);
+    return hips;
+}
+int hr_skeleton(const HrModel* m, HrLimbs* out, double* height, char* why, size_t ws)
+{
+    Sk sk;
+    Limbs* l = malloc(sizeof *l);
+    if (!l || !sk_of(m, &sk)) { free(l); snprintf(why, ws, "out of memory"); return 0; }
+    const int ok = limbs_of(&sk, l, why, ws);
+    if (ok) {
+#define LIST(to_, from_) do { (to_).n = (from_).n; memcpy((to_).v, (from_).v, sizeof(int) * (size_t)(from_).n); } while (0)
+        out->hips = l->hips; out->chest = l->chest;
+        LIST(out->root, l->root); LIST(out->spine, l->spine);
+        for (int i = 0; i < 2; i++) { LIST(out->legs[i], l->legs[i]); LIST(out->arms[i], l->arms[i]); }
+#undef LIST
+        *height = sk.height;
+    }
+    sk_free(&sk); free(l);
+    return ok;
+}
+void hr_match_set_map(HrPair* p, int t, int s) { p->mt.map[t] = s; }
+void hr_match_set_scale(HrPair* p, double scale) { p->mt.scale = scale; }
+int hr_posed(const HrModel* m, const float* values, double* out) { return h_posed(m, values, out); }
+int hr_targets(const HrModel* m, float* values, int frames, const int* map) { return h_targets(m, values, frames, map); }

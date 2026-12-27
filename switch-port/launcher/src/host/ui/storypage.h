@@ -20,7 +20,7 @@ enum { SF_SPECIES, SF_LEVEL, SF_ITEM, SF_ABILITY, SF_NATURE, SF_GENDER, SF_SHADO
 enum { PK_SPECIES, PK_MOVE, PK_SM, PK_ITEM, PK_SHOP, PK_CHEST, PK_TM, PK_VISITOR };
 
 static SeData se;
-static int se_state;                 /* 0 not read, 1 ready, -1 couldn't be (se_why) */
+static int se_state;                 /* 0 not read, 1 ready, -1 couldn't be (se_why), 2 being read (se_job) */
 static char se_game[16], se_why[400];
 static SeStore se_store;
 static int se_cur = -1;              /* the version shown: its place in se_store, -1 the disc as it is */
@@ -40,23 +40,33 @@ static int* se_pick_list;
 static char se_pick_query[48];
 static int se_shoprow;               /* the shop item the menu is for */
 static int se_dirty;
+static int se_shown;                 /* the page has been drawn since it was opened (draw_story) */
 static u64 se_dirty_at;
 static SeAvail se_av;
 static int se_av_key = -1;
 
-static const char* const SE_NATURES[25] = {"Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed", "Impish", "Lax", "Timid", "Hasty",
-    "Serious", "Jolly", "Naive", "Modest", "Mild", "Quiet", "Bashful", "Rash", "Calm", "Gentle", "Sassy", "Careful", "Quirky"};
+/* (shown in the menu language from the player's language pack: shown(), ui/dexlang.h; PKNAME: model/words.h) */
+static const char* const SE_NATURES[25] = {PKNAME("Hardy"), PKNAME("Lonely"), PKNAME("Brave"), PKNAME("Adamant"), PKNAME("Naughty"), PKNAME("Bold"), PKNAME("Docile"), PKNAME("Relaxed"), PKNAME("Impish"), PKNAME("Lax"), PKNAME("Timid"), PKNAME("Hasty"),
+    PKNAME("Serious"), PKNAME("Jolly"), PKNAME("Naive"), PKNAME("Modest"), PKNAME("Mild"), PKNAME("Quiet"), PKNAME("Bashful"), PKNAME("Rash"), PKNAME("Calm"), PKNAME("Gentle"), PKNAME("Sassy"), PKNAME("Careful"), PKNAME("Quirky")};
 static const char* const SE_GENDERS[3] = {"Male", "Female", "Genderless"};
 static const char* const SE_STATS[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
 static const char* const SE_PRICE_NOTE = "A price is the item's own: change it here and it costs that in every shop that sells it, and selling it pays half. An item at 0 is free.";
 
 static const char* se_path(const char* file) { static char p[4][320]; static int i; i = (i + 1) & 3; snprintf(p[i], sizeof p[i], "%s/story/%s", DIR_, file); return p[i]; }
 static SeVersion* se_v(void) { return se_cur >= 0 && se_cur < se_store.n ? se_store.v[se_cur] : NULL; }
-static const char* se_species_name(int id) { const SeSpecies* s = se_species(&se, id); return s ? s->name : "?"; }
-static const char* se_move_name(int id) { const SeMove* m = se_move(&se, id); return id ? m ? m->name : "?" : "—"; }
-static const char* se_item_name(int id) { const SeItem* i = se_item(&se, id); return id ? i ? i->name : "?" : "No item"; }
-/* the views: the field's (chests, TMs, Poké Spots) are there when the data has them (older data.txt, XD's spots only) */
-static int se_view_has(int view) { return view == SV_CHESTS ? se.nchests > 0 : view == SV_TMS ? se.ntms > 0 : view == SV_SPOTS ? se.nspots > 0 : 1; }
+/* the names as shown: the menu language's from the player's language pack (dexlang.h), else the data's English */
+static const char* se_species_name(int id) { const SeSpecies* s = se_species(&se, id); return s ? dl_show_as(DL_NAME, s->name) : "?"; }
+static const char* se_move_name(int id) { const SeMove* m = se_move(&se, id); return id ? m ? dl_show_as(DL_MOVE, m->name) : "?" : "—"; }
+static const char* se_item_name(int id) { const SeItem* i = se_item(&se, id); return id ? i ? dl_show_as(DL_ITEM, i->name) : "?" : "No item"; }
+/* the views: the field's (chests, TMs, Poké Spots) are there when the data has them (older data.txt, XD's spots only) and
+ * the game build plays them (se.extras: LNC_GAME_STORYEXTRAS; without it se_compile leaves them out, so they aren't offered) */
+static int se_view_has(int view)
+{
+    if (view >= SV_CHESTS && !se.extras) return 0;
+    return view == SV_CHESTS ? se.nchests > 0 : view == SV_TMS ? se.ntms > 0 : view == SV_SPOTS ? se.nspots > 0 : 1;
+}
+/* what this game build doesn't play (shown where an edit of it would be lost at Play) */
+#define SE_NO_EXTRAS "This game build does not play battle quotes, shiny opponents, chests, TMs or Poké Spots yet."
 static int se_view_step(int dir)   /* ZL / ZR: the next view shown */
 {
     int v = se_view;
@@ -66,10 +76,11 @@ static int se_view_step(int dir)   /* ZL / ZR: the next view shown */
 /* what an item needs to be had (story-editor-page.js itemNeeds) */
 static const char* se_item_needs(const SeItem* it)
 {
-    if (!se.extras) return "an update of the game (Play page)";
+    /* (the PC's "an update of the game (Play page)": the Switch has no such update; a build without the field edits shows no chests) */
+    if (!se.extras) return "a game build that plays chests";
     if (!it) return "later battle rules";
-    if (!strcmp(it->group, "machines")) return "an updated game and the move's generation";
-    if (!strcmp(it->group, "balls")) return "an updated game";
+    if (!strcmp(it->group, "machines")) return "the move's generation (Settings → Later generations)";
+    if (!strcmp(it->group, "balls")) return "a game build that plays chests";
     if (!strcmp(it->group, "gen4")) return "Diamond and Pearl (Gen 4) battle rules or later";
     if (!strcmp(it->group, "gen6")) return "X and Y (Gen 6) battle rules or later, or the Gen 6 items rule";
     if (!strcmp(it->group, "mega")) return "X and Y (Gen 6) battle rules or later, or the Mega Evolution rule";
@@ -119,9 +130,47 @@ static void se_flush(void)
     if (!se_store_save(&se, &se_store, se_path("versions.txt"))) say("The Story editor's versions couldn't be saved: is the SD card full?");
     se_dirty = 0;
 }
+/* data.txt read on a thread of its own (se_load: no globals; ~100 ms on the console for Colosseum's 1.3 MB, on the page's
+ * first frame before), started a moment after a game is shown (se_preload) or at the page's first frame; taken here */
+static struct {
+    pthread_t th;
+    int on, done, ok;
+    char path[320], why[400];
+    SeData d;
+    u64 ms;
+} se_job;
+static void* se_worker(void* arg)
+{
+    (void)arg;
+    const u64 t0 = armGetSystemTick();
+    memset(&se_job.d, 0, sizeof se_job.d);
+    se_job.why[0] = 0;
+    se_job.ok = se_load(&se_job.d, se_job.path, se_job.why, sizeof se_job.why);
+    se_job.ms = armTicksToNs(armGetSystemTick() - t0) / 1000000;
+    __atomic_store_n(&se_job.done, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+static void se_job_start(void)   /* (for gm, se_game set: se_state 2) */
+{
+    snprintf(se_job.path, sizeof se_job.path, "%s", se_path("data.txt"));
+    se_job.done = 0;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 512 * 1024);   /* (as the other workers') */
+    se_job.on = pthread_create(&se_job.th, &a, se_worker, NULL) == 0;
+    pthread_attr_destroy(&a);
+    if (!se_job.on) se_worker(NULL);   /* (no thread: read here, as it was) */
+    se_state = 2;
+}
+static void se_job_stop(void)   /* waits for it and drops what it read */
+{
+    if (se_job.on) { pthread_join(se_job.th, NULL); se_job.on = 0; }
+    se_free(&se_job.d);   /* (zeroed once the page took it: nothing then) */
+}
 static void se_close_modal(void);
 static void story_close(void)   /* (another game shown, or the launcher's end) */
 {
+    se_job_stop();
     se_flush();
     se_modal = 0;
     se_store_free(&se_store);
@@ -133,16 +182,24 @@ static void story_close(void)   /* (another game shown, or the launcher's end) *
     tf_free();
     se_state = 0; se_game[0] = 0; se_cur = -1;
 }
-static int se_ready(void)
+/* 1 ready, 0 not (se_why), 2 still being read (only when !wait) */
+static int se_take(int wait)
 {
-    if (se_state && !strcmp(se_game, gm->id)) return se_state == 1;
-    story_close();
-    snprintf(se_game, sizeof se_game, "%s", gm->id);
+    if (se_state && !strcmp(se_game, gm->id) && se_state != 2) return se_state == 1;
+    if (se_state != 2 || strcmp(se_game, gm->id)) {
+        story_close();
+        snprintf(se_game, sizeof se_game, "%s", gm->id);
+        se_job_start();
+    }
+    if (!wait && !__atomic_load_n(&se_job.done, __ATOMIC_ACQUIRE)) return 2;
+    if (se_job.on) { pthread_join(se_job.th, NULL); se_job.on = 0; }
     se_state = -1;
+    if (!se_job.ok) { snprintf(se_why, sizeof se_why, "%s", se_job.why); colo_log("launcher: the Story editor: %s\n", se_why); return 0; }
+    se = se_job.d;   /* (the page's own now) */
+    memset(&se_job.d, 0, sizeof se_job.d);
     const u64 t0 = armGetSystemTick();
-    if (!se_load(&se, se_path("data.txt"), se_why, sizeof se_why)) { colo_log("launcher: the Story editor: %s\n", se_why); return 0; }
     if (strcmp(se.game, gm->id)) {
-        snprintf(se_why, sizeof se_why, "The Story editor's data on the SD card is %s's, not this game's: make it again with switch-port/sd-extras.js.", se.game);
+        snprintf(se_why, sizeof se_why, TRF("The Story editor's data on the SD card is %s's, not this game's: make it again with switch-port/sd-extras.js."), se.game);
         se_free(&se);
         return 0;
     }
@@ -153,7 +210,7 @@ static int se_ready(void)
         remove(se_path("import.txt"));
         se_dirty = 1;
         se_flush();
-        if (added) say("%d Story editor version%s from the PC added.", added, added == 1 ? "" : "s");
+        if (added) say("%d Story editor version%s from the PC added or updated.", added, added == 1 ? "" : "s");
     }
     se_state = 1;
     if (!se_view_has(se_view)) se_view = SV_PLACES;   /* (another game's data has no chests, TMs or spots, or XD's no spots) */
@@ -163,9 +220,22 @@ static int se_ready(void)
     if (se_cur < 0 && se_store.n) se_cur = 0;
     se_room = se.nrooms ? 0 : -1;
     se_open_area = se.nareas ? 0 : -1;
-    colo_log("launcher: the Story editor: %d trainers, %d Shadow Pokémon, %d shops, %d versions, read in %llu ms\n", se.ntrainers, se.nshadows, se.nshops,
-             se_store.n, (unsigned long long)(armTicksToNs(armGetSystemTick() - t0) / 1000000));
+    colo_log("launcher: the Story editor: %d trainers, %d Shadow Pokémon, %d shops, %d versions, read in %llu ms (its thread), taken in %llu ms\n", se.ntrainers,
+             se.nshadows, se.nshops, se_store.n, (unsigned long long)se_job.ms, (unsigned long long)(armTicksToNs(armGetSystemTick() - t0) / 1000000));
     return 1;
+}
+static int se_ready(void) { return se_take(1) == 1; }
+/* Each frame (draw): the shown game's data.txt read in the background 2 s after it is shown, so the page opens on it. */
+static void se_preload(void)
+{
+    static char game[16];
+    static Uint32 since;
+    static int asked;   /* (once a game shown: a missing data.txt isn't asked for every frame) */
+    if (se_state && !strcmp(se_game, gm->id)) return;
+    if (strcmp(game, gm->id)) { snprintf(game, sizeof game, "%s", gm->id); since = SDL_GetTicks(); asked = 0; return; }
+    if (asked || SDL_GetTicks() - since < 2000) return;
+    asked = 1;
+    if (file_there(se_path("data.txt"))) se_take(0);
 }
 static void se_changed(void)
 {
@@ -243,12 +313,14 @@ static int se_match(const char* hay, const char* q)
     for (const char* h = hay; *h; h++) if (!strncasecmp(h, q, strlen(q))) return 1;
     return 0;
 }
+/* the search: by the shown name or the English one */
+static int se_match_species(int id, const char* q) { const SeSpecies* s = se_species(&se, id); return s && (se_match(s->name, q) || se_match(se_species_name(id), q)); }
 static int se_card_matches(int c)
 {
     const SeCard* card = &se.cards[c];
     if (se_match(card->name, se_query) || se_match(card->cls, se_query) || se_match(se.rooms[card->room].name, se_query) || se_match(se.areas[card->area].name, se_query)) return 1;
     for (int g = card->stage; g < card->stage + card->nstage; g++)
-        for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_of(&se, se_v(), se.stages[g].t[0], k); if (m && se_match(se_species_name(m->species), se_query)) return 1; }
+        for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_of(&se, se_v(), se.stages[g].t[0], k); if (m && se_match_species(m->species, se_query)) return 1; }
     return 0;
 }
 static int se_shadow_holder(int id, int* k)   /* the first trainer met with it */
@@ -271,7 +343,7 @@ static void se_nav_make(void)
     } else if (se_view == SV_SHADOWS) {
         for (int i = 0; i < se.nshadows && se_nav_n < max; i++) {
             const SeMember* m = se_v() && se_v()->has_shadow[se.shadows[i].id] ? &se_v()->shadows[se.shadows[i].id] : &se.shadows[i].member;
-            if (se_match(se_species_name(m->species), se_query)) se_nav_row[se_nav_n++] = se.shadows[i].id;
+            if (se_match_species(m->species, se_query)) se_nav_row[se_nav_n++] = se.shadows[i].id;
         }
     } else if (se_view >= SV_CHESTS) {
         const int n = se_view == SV_CHESTS ? se.nchests : se_view == SV_TMS ? se.ntms : se.nspots;
@@ -325,8 +397,11 @@ static void se_sprite(int species, float x, float y, float s)
 static void se_badge(float x, float y, const char* label, unsigned bg, unsigned fg)   /* at its left edge; gives its width */
 {
     const float w = text_width(F_TINY, label) + 18;
-    fill_round(x, y, w, 22, 11, bg, 255);
-    text(F_TINY, x + w / 2, y + 3, fg, 255, CENTER, label);
+    if (skin) ui_badge_draw(&(UiBadge){x, y - 2, w, label, F_TINY, bg, fg});
+    else {
+        fill_round(x, y, w, 22, 11, bg, 255);
+        text(F_TINY, x + w / 2, y + 3, fg, 255, CENTER, label);
+    }
 }
 #define SE_SHADOW_C 0x7a4fb5
 
@@ -344,15 +419,15 @@ static void se_tile(int t, int k, float x, float y, float w, float h)
     char line[160];
     snprintf(line, sizeof line, "%s", se_species_name(m->species));
     text(F_BODY, x + 66, y + 8, off ? C->muted : C->text, 255, LEFT, fit(F_BODY, line, w - 150));
-    snprintf(line, sizeof line, "Lv %d", m->level);
+    snprintf(line, sizeof line, TRF("Lv %d"), m->level);
     text(F_SMALL, x + w - 12, y + 10, C->label, 255, RIGHT, line);
     int l = 0;
     line[0] = 0;
     for (int i = 0; i < 4; i++) if (m->moves[i]) l += snprintf(line + l, sizeof line - l, "%s%s", l ? " · " : "", se_move_name(m->moves[i]));
     text(F_TINY, x + 66, y + 34, C->label, 255, LEFT, fit(F_TINY, l ? line : "No moves", w - 78));
-    if (edited && o && o->species) snprintf(line, sizeof line, "was %s Lv %d", se_species_name(o->species), o->level);
-    else snprintf(line, sizeof line, "%s", edited ? "added" : m->item ? se_item_name(m->item) : "");
-    if (off) snprintf(line, sizeof line, "its generation is off: the disc's plays");
+    if (edited && o && o->species) snprintf(line, sizeof line, TRF("was %s Lv %d"), se_species_name(o->species), o->level);
+    else snprintf(line, sizeof line, "%s", edited ? TR("added") : m->item ? se_item_name(m->item) : "");
+    if (off) snprintf(line, sizeof line, TRF("its generation is off: the disc's plays"));
     text(F_TINY, x + 66, y + 54, edited || off ? ld->pal->play : C->muted, 255, LEFT, fit(F_TINY, line, w - 150));
     if (shadow) se_badge(x + w - 74, y + h - 30, "Shadow", SE_SHADOW_C, 0xffffff);
     else if (m->shiny) se_badge(x + w - 66, y + h - 30, "Shiny", ld->pal->play, 0xffffff);
@@ -364,7 +439,7 @@ static void se_version_bar(float x, float y)
     SeVersion* v = se_v();
     const float vw = 340;
     char name[80];
-    snprintf(name, sizeof name, "%s%s", v ? v->name : "The disc as it is", v && !strcmp(v->id, se_store.active) ? "  ▸ played" : "");
+    snprintf(name, sizeof name, "%s%s", v ? v->name : TR("The disc as it is"), v && !strcmp(v->id, se_store.active) ? TR("  ▸ played") : "");
     stepper(I_SE_VERSION, 0, x, y, vw, 44, F_BODY, 16, C->label, fit(F_BODY, name, vw - 70), 1, 0);
     float bx = x + vw + 12;
     static const char* const B[4] = {"New", "Copy", "Rename", "Delete"};
@@ -376,23 +451,32 @@ static void se_version_bar(float x, float y)
     if (v) check(I_SE_PLAY, 0, bx + 12, y + 9, "Play with this version", !strcmp(v->id, se_store.active));
 }
 
+/* the version has edits this game build doesn't play (from the PC: the Switch's editor doesn't offer them without se.extras) */
+static int se_has_extras(const SeVersion* v)
+{
+    if (!v) return 0;
+    const SeSummary m = se_summarize(&se, v);
+    if (m.quotes || m.chests || m.tms || m.spots) return 1;
+    for (int t = 0; t < se.ntrainers; t++) if (v->has_team[t]) for (int k = 0; k < SE_TEAM; k++) if (v->teams[t][k].species && v->teams[t][k].shiny) return 1;
+    return 0;
+}
 static void se_status(float x, float y, float w)
 {
     SeVersion* v = se_v();
     char s[400];
-    if (!se.extras) snprintf(s, sizeof s, "Update the game on the Play page to use battle quotes, shiny opponents, chests, TMs and Poké Spots. Your edits are still saved.");
-    else if (!v) snprintf(s, sizeof s, "Your first change starts a version of your own. Until then, the game plays as it does on the disc.");
+    if (!v) snprintf(s, sizeof s, TRF("Your first change starts a version of your own. Until then, the game plays as it does on the disc."));
+    else if (!se.extras && se_has_extras(v)) snprintf(s, sizeof s, "%s %s", TR(SE_NO_EXTRAS), TR("This version's edits of them stay saved and play once it does."));
     else {
         const SeSummary m = se_summarize(&se, v);
         const SeVersion* a = se_store_active(&se_store);
-        int l = snprintf(s, sizeof s, "%d trainer%s, %d Shadow Pokémon, %d shop%s%s", m.trainers, m.trainers == 1 ? "" : "s", m.shadows, m.shops, m.shops == 1 ? "" : "s",
-                         m.prices ? ", prices" : "");
-        if (m.quotes) l += snprintf(s + l, sizeof s - (size_t)l, ", %d trainer%s with quotes", m.quotes, m.quotes == 1 ? "" : "s");
-        if (m.chests) l += snprintf(s + l, sizeof s - (size_t)l, ", %d chest%s", m.chests, m.chests == 1 ? "" : "s");
-        if (m.tms) l += snprintf(s + l, sizeof s - (size_t)l, ", %d TM%s", m.tms, m.tms == 1 ? "" : "s");
-        if (m.spots) l += snprintf(s + l, sizeof s - (size_t)l, ", %d Poké Spot%s", m.spots, m.spots == 1 ? "" : "s");
-        snprintf(s + l, sizeof s - (size_t)l, " changed. %s", a == v ? "You play with this version, except in online co-op, which plays the disc as it is."
-                 : a ? "You play with another version." : "You play without edits: turn on Play with this version to use it.");
+        int l = snprintf(s, sizeof s, TRF("%d trainer%s, %d Shadow Pokémon, %d shop%s%s"), m.trainers, m.trainers == 1 ? "" : "s", m.shadows, m.shops, m.shops == 1 ? "" : "s",
+                         m.prices ? TR(", prices") : "");
+        if (m.quotes) l += snprintf(s + l, sizeof s - (size_t)l, TRF(", %d trainer%s with quotes"), m.quotes, m.quotes == 1 ? "" : "s");
+        if (m.chests) l += snprintf(s + l, sizeof s - (size_t)l, TRF(", %d chest%s"), m.chests, m.chests == 1 ? "" : "s");
+        if (m.tms) l += snprintf(s + l, sizeof s - (size_t)l, TRF(", %d TM%s"), m.tms, m.tms == 1 ? "" : "s");
+        if (m.spots) l += snprintf(s + l, sizeof s - (size_t)l, TRF(", %d Poké Spot%s"), m.spots, m.spots == 1 ? "" : "s");
+        snprintf(s + l, sizeof s - (size_t)l, TRF(" changed. %s"), a == v ? TR("You play with this version.")
+                 : a ? TR("You play with another version.") : TR("You play without edits: turn on Play with this version to use it."));
     }
     text(F_SMALL, x, y, C->muted, 255, LEFT, fit(F_SMALL, s, w));
 }
@@ -437,11 +521,11 @@ static void se_draw_nav(float x, float y, float w, float h)
         } else if (se_view == SV_SHADOWS) {
             const SeMember* m = se_v() && se_v()->has_shadow[r] ? &se_v()->shadows[r] : &se_shadow(&se, r)->member;
             se_sprite(m->species, x + 10, ry + 2, 40);
-            snprintf(s, sizeof s, "%s  Lv %d", se_species_name(m->species), m->level);
+            snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
             text(F_BODY, x + 58, ry + 2, C->text, 255, LEFT, fit(F_BODY, s, w - 90));
             int k = 0;
             const int t = se_shadow_holder(r, &k);
-            snprintf(s, sizeof s, "#%d · %s", r, t >= 0 ? se.trainers[t].name : "Not in a battle");
+            snprintf(s, sizeof s, "#%d · %s", r, t >= 0 ? se.trainers[t].name : TR("Not in a battle"));
             text(F_TINY, x + 58, ry + 24, C->muted, 255, LEFT, fit(F_TINY, s, w - 90));
             if (se_shadow_edited(&se, se_v(), r)) se_dot(x + w - 26, ry + 18);
         } else if (se_view >= SV_CHESTS) {
@@ -453,7 +537,7 @@ static void se_draw_nav(float x, float y, float w, float h)
             const uint16_t* items;
             const int n = se_shop_items(&se, se_v(), r, &items);
             text(F_BODY, x + 18, ry + 2, C->text, 255, LEFT, fit(F_BODY, sh->name, w - 50));
-            snprintf(s, sizeof s, "%d item%s", n, n == 1 ? "" : "s");
+            snprintf(s, sizeof s, TRF("%d item%s"), n, n == 1 ? "" : "s");
             text(F_TINY, x + 18, ry + 24, C->muted, 255, LEFT, s);
             if (se_shop_edited(&se, se_v(), r)) se_dot(x + w - 26, ry + 18);
         }
@@ -483,7 +567,7 @@ static void se_draw_cards(float x, float y, float w, float h)
         const int face = se_face(se.stages[c->stage].t[0]), fx = face ? 48 : 0;   /* the trainer's portrait (trainerfaces.h) */
         if (face) tf_draw(face, x + 10, ry + 6, 38);
         text(F_BODY, x + 18 + fx, ry + 3, C->text, 255, LEFT, fit(F_BODY, c->name, w - 50 - fx));
-        snprintf(s, sizeof s, "%s%s", c->cls, c->nstage > 1 ? " · battled more than once" : "");
+        snprintf(s, sizeof s, "%s%s", c->cls, c->nstage > 1 ? TR(" · battled more than once") : "");
         text(F_TINY, x + 18 + fx, ry + 26, C->muted, 255, LEFT, fit(F_TINY, s, w - 50 - fx));
         if (se_card_edited(r->card + i)) se_dot(x + w - 26, ry + 20);
     }
@@ -501,9 +585,9 @@ static void se_draw_card(float x, float y, float w, float h)
     const float hx = face ? 76 : 0;
     if (face) tf_draw(face, x, y - 4, 64);
     text(F_LABEL, x + hx, y, C->text, 255, LEFT, fit(F_LABEL, card->name, w - 270 - hx));
-    snprintf(s, sizeof s, "%s%s%s", card->cls, g->with[0] ? " · with " : "", g->with);
+    snprintf(s, sizeof s, "%s%s%s", card->cls, g->with[0] ? TR(" · with ") : "", g->with);
     text(F_SMALL, x + hx, y + 28, C->muted, 255, LEFT, fit(F_SMALL, s, w - 270 - hx));
-    button(I_SE_FIELD, SF_QUOTES, x + w - 262, y, 144, 40, se_quoted(se_v(), t) ? "Quotes ●" : "Quotes", 1);   /* the trainer's battle lines (a dialog) */
+    button(I_SE_FIELD, SF_QUOTES, x + w - 262, y, 144, 40, se_quoted(se_v(), t) ? "Quotes ●" : "Quotes", se.extras);   /* the trainer's battle lines (a dialog; greyed: this game build plays none) */
     if (se_trainer_edited(&se, se_v(), t)) button(I_SE_RESET, 0, x + w - 110, y, 110, 40, "Reset", 1);
     y += 58;
     if (card->nstage > 1) {
@@ -514,7 +598,7 @@ static void se_draw_card(float x, float y, float w, float h)
         for (int i = 0; i < ns; i++) {
             int lo = 101, hi = 0;
             for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_of(&se, se_v(), se.stages[card->stage + i].t[0], k); if (m) { lo = m->level < lo ? m->level : lo; hi = m->level > hi ? m->level : hi; } }
-            if (hi) snprintf(lab[i], sizeof lab[i], "%d%s  Lv %d%s", i + 1, i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", lo, lo == hi ? "" : "+");
+            if (hi) snprintf(lab[i], sizeof lab[i], TRF("%d%s  Lv %d%s"), i + 1, i == 0 ? TR("st") : i == 1 ? TR("nd") : i == 2 ? TR("rd") : TR("th"), lo, lo == hi ? "" : "+");
             else snprintf(lab[i], sizeof lab[i], "%d", i + 1);
             lp[i] = lab[i];
         }
@@ -526,7 +610,7 @@ static void se_draw_card(float x, float y, float w, float h)
         int sk = -1;
         for (int k = 0; k < SE_TEAM; k++) if (se.trainers[g->t[0]].team[k].species && se.trainers[g->t[0]].team[k].shadow) { sk = k; break; }
         const SeMember* sm = sk >= 0 ? se_member_of(&se, se_v(), g->t[0], sk) : NULL;
-        snprintf(s, sizeof s, "Shadow %s", sm ? se_species_name(sm->species) : "");
+        snprintf(s, sizeof s, TRF("Shadow %s"), sm ? se_species_name(sm->species) : "");
         text(F_TINY, x, y + 9, C->muted, 255, LEFT, fit(F_TINY, s, 120));
         tabs_s(I_SE_AFTER, (const char* const[]){"Not snagged yet", "Already snagged"}, 2, se_after, x + 130, y, 150, 0, 9, 7, TAB_STYLE(.h = 32, .font = F_TINY, .gap = 6));
         y += 40;
@@ -540,7 +624,7 @@ static void se_draw_card(float x, float y, float w, float h)
         y += 40;
     }
     if (se.trainers[t].shared[0]) {
-        snprintf(s, sizeof s, "%s also battle%s with this same team on the disc, so a change here shows in their battles too.", se.trainers[t].shared, strchr(se.trainers[t].shared, ',') || strstr(se.trainers[t].shared, " and ") ? "" : "s");
+        snprintf(s, sizeof s, TRF("%s also battle%s with this same team on the disc, so a change here shows in their battles too."), se.trainers[t].shared, strchr(se.trainers[t].shared, ',') || strstr(se.trainers[t].shared, " and ") ? "" : "s");
         y += text_wrap(F_TINY, x, y, w, C->muted, 255, s, 1) + 8;
     }
     /* the six places, two a row */
@@ -567,14 +651,14 @@ static void se_draw_shadow(float x, float y, float w)
     const int t = se_shadow_holder(sh->id, &k);
     const SeMember* m = se_v() && se_v()->has_shadow[sh->id] ? &se_v()->shadows[sh->id] : &sh->member;
     char s[600];
-    snprintf(s, sizeof s, "Shadow Pokémon #%d", sh->id);
+    snprintf(s, sizeof s, TRF("Shadow Pokémon #%d"), sh->id);
     group_title(x, y, s);
-    snprintf(s, sizeof s, "%s  Lv %d", se_species_name(m->species), m->level);
+    snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
     text(F_H2, x, y + 20, C->text, 255, LEFT, s);
     y += 66;
     text_wrap(F_SMALL, x, y, w, C->muted, 255, "A Shadow Pokémon is one Pokémon wherever it's met: a change to it shows in every battle it's in, and in the Snag List.", 1);
     y += 48;
-    int l = snprintf(s, sizeof s, "Battled by: ");
+    int l = snprintf(s, sizeof s, TRF("Battled by: "));
     int met = 0;
     for (int c = 0; c < se.ncards && l < (int)sizeof s - 80; c++) {
         int has = 0;
@@ -582,7 +666,7 @@ static void se_draw_shadow(float x, float y, float w)
             for (int j = 0; j < SE_TEAM; j++) { const SeMember* q = &se.trainers[se.stages[g].t[0]].team[j]; if (q->species && q->shadow == sh->id) has = 1; }
         if (has) l += snprintf(s + l, sizeof s - l, "%s%s (%s)", met++ ? ", " : "", se.cards[c].name, se.areas[se.cards[c].area].name);
     }
-    if (!met) snprintf(s, sizeof s, "Not in a battle.");
+    if (!met) snprintf(s, sizeof s, TRF("Not in a battle."));
     y += text_wrap(F_SMALL, x, y, w, C->label, 255, s, 1) + 14;
     if (sh->fixed && sh->note[0]) y += text_wrap(F_SMALL, x, y, w, ld->pal->play, 255, sh->note, 1) + 14;
     if (t >= 0) se_tile(t, k, x, y, fminf(w, 520), 82);
@@ -614,8 +698,8 @@ static void se_draw_shop(float x, float y, float w, float h)
         int price, cp;
         se_item_price(&se, se_v(), items[i], &price, &cp);
         const int value = coupons ? cp : price;
-        if (coupons) snprintf(s, sizeof s, value ? "%d coupons" : "free", value);
-        else snprintf(s, sizeof s, value ? "₽%d" : "free", value);
+        if (coupons) snprintf(s, sizeof s, value ? TRF("%d coupons") : TRF("free"), value);
+        else snprintf(s, sizeof s, value ? "₽%d" : TRF("free"), value);
         int edited = 0;
         if (se_v()) for (int k = 0; k < se_v()->nprices; k++) edited |= se_v()->prices[k].item == items[i];
         text(F_BODY, x + w - 70, ry + 9, edited ? ld->pal->play : C->label, 255, RIGHT, s);
@@ -649,7 +733,7 @@ static void se_draw_field(float x, float y, float w, float h)
     text(F_H2, x, y, C->text, 255, LEFT, fit(F_H2, se_field_title(se_view, i), w - 150));
     if (se_field_edited(se_view, i)) button(I_SE_FIELD, SF_FV_RESET, x + w - 120, y - 2, 120, 40, "Reset", 1);
     y += 44;
-    snprintf(s, sizeof s, "On the disc · %s", se_field_label(se_view, i, 1));
+    snprintf(s, sizeof s, TRF("On the disc · %s"), se_field_label(se_view, i, 1));
     text(F_SMALL, x, y, C->muted, 255, LEFT, fit(F_SMALL, s, w));
     y += 36;
     if (view == 0) {
@@ -660,13 +744,13 @@ static void se_draw_field(float x, float y, float w, float h)
         snprintf(s, sizeof s, "%d", count);
         se_value(SF_FV_COUNT, x, y, w, 44, "Quantity", s, 1); y += 52;
         if (!a->items[(uint16_t)item]) {
-            snprintf(s, sizeof s, "This chest keeps its original contents until you have %s.", se_item_needs(se_item(&se, item)));
+            snprintf(s, sizeof s, TRF("This chest keeps its original contents until you have %s."), TR(se_item_needs(se_item(&se, item))));
             text_wrap(F_TINY, x, y, w, ld->pal->play, 255, s, 1);
         }
     } else if (view == 1) {
         const int move = se_tm_get(&se, ver, i);
         y += text_wrap(F_TINY, x, y, w, C->muted, 255, "Changing TM01–50 affects every copy and keeps the same learners. TM51–184 have fixed moves. Add them under Shops or Chests.", 1) + 10;
-        snprintf(s, sizeof s, "%s%s", se_move_name(move), a->moves[(uint16_t)move] ? "" : " (off)");
+        snprintf(s, sizeof s, "%s%s", se_move_name(move), a->moves[(uint16_t)move] ? "" : TR(" (off)"));
         se_value(SF_FV_MOVE, x, y, w, 44, "Move taught", s, 0); y += 52;
         if (!a->moves[(uint16_t)move]) text_wrap(F_TINY, x, y, w, ld->pal->play, 255, "Enable this move's generation to replace the original move.", 1);
     } else {
@@ -684,14 +768,14 @@ static void se_draw_field(float x, float y, float w, float h)
             LIST_EACH(k, first, rows, count) {
                 const float ry = list_row(I_SE_SHOPROW, k, x, y, w, rh, k, first, 0, 1);
                 se_sprite(sp[k], x + 10, ry + 1, 38);
-                snprintf(s, sizeof s, "%s%s", se_species_name(sp[k]), a->species[sp[k]] ? "" : " (off)");
+                snprintf(s, sizeof s, "%s%s", se_species_name(sp[k]), a->species[sp[k]] ? "" : TR(" (off)"));
                 text(F_BODY, x + 58, ry + 7, a->species[sp[k]] ? C->text : C->muted, 255, LEFT, fit(F_BODY, s, w - 200));
                 text(F_TINY, x + w - 20, ry + 12, C->muted, 255, RIGHT, "A  Remove");
             }
         }
         const float by = bottom + 14;
         button(I_SE_FIELD, SF_FV_ADD, x, by, 220, 44, "+ Add a visitor", edited ? count < SE_MAX_VISITORS : 1);
-        snprintf(s, sizeof s, "%d of %d visitors selected. Without an enabled visitor, this spot uses your usual settings.", edited ? count : 0, SE_MAX_VISITORS);
+        snprintf(s, sizeof s, TRF("%d of %d visitors selected. Without an enabled visitor, this spot uses your usual settings."), edited ? count : 0, SE_MAX_VISITORS);
         text_wrap(F_TINY, x, by + 56, w, C->muted, 255, s, 1);
     }
 }
@@ -713,13 +797,13 @@ static void se_draw_editor(void)
     const int edited = !se_same(o && o->species ? o : &e, m);
     char s[400], v[160];
     se_sprite(m->species, px0 + 24, py0 + 18, 64);
-    snprintf(s, sizeof s, "%s  Lv %d", se_species_name(m->species), m->level);
+    snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
     text(F_H2, px0 + 100, py0 + 20, C->text, 255, LEFT, s);
     if (shadow) {
         int battles = 0;
         for (int g = 0; g < se.nstages; g++) for (int j = 0; j < SE_TEAM; j++) { const SeMember* q = &se.trainers[se.stages[g].t[0]].team[j]; battles += q->species && q->shadow == o->shadow; }
-        snprintf(s, sizeof s, "Shadow Pokémon #%d · the same %s, and in the Snag List", se.trainers[se_edit_t].team[se_edit_k].shadow, battles > 1 ? "in all its battles" : "wherever it's met");
-    } else snprintf(s, sizeof s, "%s · slot %d%s", se.trainers[se_edit_t].name, se_edit_k + 1, added ? " · a Shadow Pokémon you added" : "");
+        snprintf(s, sizeof s, TRF("Shadow Pokémon #%d · the same %s, and in the Snag List"), se.trainers[se_edit_t].team[se_edit_k].shadow, battles > 1 ? TR("in all its battles") : TR("wherever it's met"));
+    } else snprintf(s, sizeof s, TRF("%s · slot %d%s"), se.trainers[se_edit_t].name, se_edit_k + 1, added ? TR(" · a Shadow Pokémon you added") : "");
     text(F_SMALL, px0 + 100, py0 + 56, C->muted, 255, LEFT, fit(F_SMALL, s, 620));
     float bx = px0 + pw - 24;
     bx -= 110; button(I_SE_FIELD, SF_DONE, bx, py0 + 24, 110, 44, "Done", 1);
@@ -737,9 +821,9 @@ static void se_draw_editor(void)
     se_value(SF_LEVEL, lx, y, lw, rh, "Level", v, 1); y += rh + gap;
     se_value(SF_ITEM, lx, y, lw, rh, "Held item", se_item_name(m->item), 0); y += rh + gap;
     const SeSpecies* sp = se_species(&se, m->species);
-    if (m->ability < 0) snprintf(v, sizeof v, "Random");
-    else if (m->ability == 2) snprintf(v, sizeof v, "Hidden ability%s", se_avail_now()->hidden ? "" : " (off)");
-    else snprintf(v, sizeof v, "%s", sp && sp->abil[m->ability][0] ? sp->abil[m->ability] : m->ability ? "Ability 2" : "Ability 1");
+    if (m->ability < 0) snprintf(v, sizeof v, TRF("Random"));
+    else if (m->ability == 2) snprintf(v, sizeof v, TRF("Hidden ability%s"), se_avail_now()->hidden ? "" : TR(" (off)"));
+    else snprintf(v, sizeof v, "%s", sp && sp->abil[m->ability][0] ? sp->abil[m->ability] : m->ability ? TR("Ability 2") : TR("Ability 1"));
     se_value(SF_ABILITY, lx, y, lw, rh, "Ability", v, 1); y += rh + gap;
     se_value(SF_NATURE, lx, y, lw, rh, "Nature", m->nature < 0 ? "Random" : SE_NATURES[m->nature % 25], 1); y += rh + gap;
     if (se.xd && m->nature < 0) { text(F_SMALL, lx, y + 12, C->label, 255, LEFT, "Gender"); text(F_SMALL, lx + lw * 0.38f + 14, y + 12, C->muted, 255, LEFT, "rolled with the nature"); }
@@ -747,7 +831,7 @@ static void se_draw_editor(void)
     y += rh + gap;
     if (se_can_add_shadow()) {
         const int used = se_added_shadows(&se, se_v()), full = !added && used >= se_added_limit(&se);
-        snprintf(v, sizeof v, "Shadow Pokémon (%d of %d added)", used, se_added_limit(&se));
+        snprintf(v, sizeof v, TRF("Shadow Pokémon (%d of %d added)"), used, se_added_limit(&se));
         if (full) text(F_SMALL, lx, y + 4, C->muted, 255, LEFT, fit(F_SMALL, "All the Shadow Pokémon the game has room for are in this version.", lw));
         else check(I_SE_FIELD, SF_SHADOW, lx, y + 4, v, added);
         y += rh + gap;
@@ -760,12 +844,12 @@ static void se_draw_editor(void)
     text(F_SMALL, qx, qy - 26, C->title, 255, LEFT, "MOVES");
     for (int i = 0; i < 4; i++) {
         const int moff = m->moves[i] && !se_avail_now()->moves[(uint16_t)m->moves[i]];
-        snprintf(v, sizeof v, "%s%s", se_move_name(m->moves[i]), moff ? " (off)" : "");
+        snprintf(v, sizeof v, "%s%s", se_move_name(m->moves[i]), moff ? TR(" (off)") : "");
         se_value(SF_MOVE + i, qx, qy, qw, rh, NULL, v, 0);
         qy += rh + gap;
     }
     button(I_SE_FIELD, SF_LEARN, qx, qy, 240, 40, "Use level-up moves", 1);
-    if (!shadow && !added) check(I_SE_FIELD, SF_SHINY, qx + 262, qy + 6, "Shiny", m->shiny);
+    if (!shadow && !added && se.extras) check(I_SE_FIELD, SF_SHINY, qx + 262, qy + 6, "Shiny", m->shiny);   /* (a build without shiny opponents: not offered) */
     qy += 52;
     if (se.xd && (shadow || added) && m->has_sm) {
         text(F_SMALL, qx, qy, C->title, 255, LEFT, "SHADOW MOVES");
@@ -781,19 +865,19 @@ static void se_draw_editor(void)
     const float cw = (pw - 60 - 80) / 6;
     text(F_SMALL, lx, sy + 12, C->label, 255, LEFT, "IVs");
     if (!m->has_ivs) text(F_SMALL, lx + 80, sy + 12, C->muted, 255, LEFT, se.xd ? "Rolled by the game." : "Random, as the game rolls them.");
-    else for (int i = 0; i < 6; i++) { snprintf(v, sizeof v, "%s %d", SE_STATS[i], m->ivs[i]); se_value(SF_IV + i, lx + 80 + i * cw, sy, cw - 8, 40, NULL, v, 0); }
+    else for (int i = 0; i < 6; i++) { snprintf(v, sizeof v, "%s %d", TR(SE_STATS[i]), m->ivs[i]); se_value(SF_IV + i, lx + 80 + i * cw, sy, cw - 8, 40, NULL, v, 0); }
     sy += 50;
     text(F_SMALL, lx, sy + 12, C->label, 255, LEFT, "EVs");
     if (se.xd && m->nature < 0) text(F_SMALL, lx + 80, sy + 12, C->muted, 255, LEFT, "With a random nature, XD rolls its gender, IVs and EVs too.");
-    else for (int i = 0; i < 6; i++) { snprintf(v, sizeof v, "%s %d", SE_STATS[i], m->evs[i]); se_value(SF_EV + i, lx + 80 + i * cw, sy, cw - 8, 40, NULL, v, 0); }
+    else for (int i = 0; i < 6; i++) { snprintf(v, sizeof v, "%s %d", TR(SE_STATS[i]), m->evs[i]); se_value(SF_EV + i, lx + 80 + i * cw, sy, cw - 8, 40, NULL, v, 0); }
     sy += 50;
     /* why something doesn't play as shown */
     s[0] = 0;
-    if (!se_species_on(m->species)) snprintf(s, sizeof s, "%s's generation is off under Settings → Later generations, so the disc's Pokémon battles in its place until you turn it on.", se_species_name(m->species));
-    else if (m->item && !se_avail_now()->items[(uint16_t)m->item]) snprintf(s, sizeof s, "%s is held in battle only with later battle rules (Settings → Later generations). Until then this Pokémon holds no item; the version keeps it.", se_item_name(m->item));
-    else if (m->ability == 2 && !se_avail_now()->hidden) snprintf(s, sizeof s, "It has its hidden ability with Hidden abilities on (battle rules of a later generation). Until then it has its first ability; the version keeps it.");
-    else if (m->shiny && !se.extras) snprintf(s, sizeof s, "Shiny opponents need an updated game (Play page). Until then it is not shiny; the version keeps it.");
-    else if (added) snprintf(s, sizeof s, "A Shadow Pokémon you add can be snagged like the story's: once it is, this trainer battles with it as an ordinary Pokémon.");
+    if (!se_species_on(m->species)) snprintf(s, sizeof s, TRF("%s's generation is off under Settings → Later generations, so the disc's Pokémon battles in its place until you turn it on."), se_species_name(m->species));
+    else if (m->item && !se_avail_now()->items[(uint16_t)m->item]) snprintf(s, sizeof s, TRF("%s is held in battle only with later battle rules (Settings → Later generations). Until then this Pokémon holds no item; the version keeps it."), se_item_name(m->item));
+    else if (m->ability == 2 && !se_avail_now()->hidden) snprintf(s, sizeof s, TRF("It has its hidden ability with Hidden abilities on (battle rules of a later generation). Until then it has its first ability; the version keeps it."));
+    else if (m->shiny && !se.extras) snprintf(s, sizeof s, "%s %s", TR(SE_NO_EXTRAS), TR("It plays as it is, not shiny; the version keeps it shiny."));
+    else if (added) snprintf(s, sizeof s, TRF("A Shadow Pokémon you add can be snagged like the story's: once it is, this trainer battles with it as an ordinary Pokémon."));
     else if (fixed && fixed->fixed) snprintf(s, sizeof s, "%s", fixed->note);
     if (s[0]) text_wrap(F_TINY, lx, sy + 2, pw - 60, ld->pal->play, 255, s, 1);
     else text(F_TINY, lx, sy + 2, C->muted, 255, LEFT, "←→ change a value · A choose or type it · B done");
@@ -906,13 +990,13 @@ static void se_pick_row(int i, float ry, float lx, float lw)
     char s[160] = "";
     if (species_like) se_sprite(id, lx + 10, ry + 1, 38);
     text(F_BODY, lx + (species_like ? 58 : 18), ry + 7, C->text, 255, LEFT, fit(F_BODY, name, lw - 280));
-    if (species_like) { const SeSpecies* sp = se_species(&se, id); if (sp && sp->gen) snprintf(s, sizeof s, "%s", sp->gen == 4 ? "Generation 4" : sp->gen == 6 ? "Generations 5 and 6" : "Generation 7"); }
+    if (species_like) { const SeSpecies* sp = se_species(&se, id); if (sp && sp->gen) snprintf(s, sizeof s, "%s", sp->gen == 4 ? TR("Generation 4") : sp->gen == 6 ? TR("Generations 5 and 6") : TR("Generation 7")); }
     else if (item_like) {
         const SeItem* it = se_item(&se, id);
         int l = 0;
-        if (it && it->group[0]) l = snprintf(s, sizeof s, "%s%s", !strcmp(it->group, "mega") ? "Mega Stone" : !strcmp(it->group, "z") ? "Z-Crystal" : !strcmp(it->group, "machines") ? "Game Corner TM" : !strcmp(it->group, "balls") ? "Game Corner Poké Ball" : !strcmp(it->group, "gen4") ? "Generation 4" : !strcmp(it->group, "gen6") ? "Generations 5 and 6" : "Generation 7", a->items[id] ? "" : ", off");
+        if (it && it->group[0]) l = snprintf(s, sizeof s, "%s%s", !strcmp(it->group, "mega") ? TR("Mega Stone") : !strcmp(it->group, "z") ? TR("Z-Crystal") : !strcmp(it->group, "machines") ? TR("Game Corner TM") : !strcmp(it->group, "balls") ? TR("Game Corner Poké Ball") : !strcmp(it->group, "gen4") ? TR("Generation 4") : !strcmp(it->group, "gen6") ? TR("Generations 5 and 6") : TR("Generation 7"), a->items[id] ? "" : TR(", off"));
         if (se_pick_kind == PK_SHOP && it) snprintf(s + l, sizeof s - l, "%s₽%d", l ? " · " : "", it->price);
-    } else if (id && !a->moves[id]) snprintf(s, sizeof s, "off");
+    } else if (id && !a->moves[id]) snprintf(s, sizeof s, TRF("off"));
     text(F_TINY, lx + lw - 18, ry + 11, C->muted, 255, RIGHT, s);
 }
 
@@ -944,7 +1028,7 @@ static void se_draw_quotes(void)
     modal(px0, py0, pw, ph);
     if (se_edit_t < 0) { se_close_modal(); return; }
     char s[200];
-    snprintf(s, sizeof s, "Battle quotes · %s", se.trainers[se_edit_t].name);
+    snprintf(s, sizeof s, TRF("Battle quotes · %s"), se.trainers[se_edit_t].name);
     text(F_LABEL, px0 + 28, py0 + 22, C->text, 255, LEFT, fit(F_LABEL, s, pw - 56));
     text_wrap(F_TINY, px0 + 28, py0 + 62, pw - 56, C->muted, 255, "Use up to 28 characters per line. Leave a line blank for the original dialogue. Some battles skip these scenes.", 1);
     static const char* const L[3] = {"Before battle", "Trainer wins", "Trainer loses"};
@@ -961,11 +1045,22 @@ static void draw_story(void)
     float sx, sy, sw, sh;
     page_head(&sx, &sy, &sw, &sh, T_story_title, NULL);
     const float x = sx + 28, top = sy + 18, bottom = sy + sh - 16;
-    if (!se_ready()) {
-        text_wrap(F_BODY, x, top + 56, sw - 64, C->muted, 255, se_why, 1);
+    frame_step("story: sheet");   /* (why: the slow-frame line names the page's parts, 2026-12-23 HW: its in and out) */
+    const int ready = se_take(0);
+    frame_step("story: data");
+    if (ready != 1) {
+        text_wrap(F_BODY, x, top + 56, sw - 64, C->muted, 255, ready == 2 ? TR("Reading the Story editor's data…") : se_why, 1);
         return;
     }
-    dx_load();   /* (the disc's sprites) */
+    /* the disc's sprites (and the menu language's names): not on the page's first frame, which shows without them */
+    if (se_shown) {
+        const u64 t0 = armGetSystemTick();
+        dx_load();
+        const u64 ms = armTicksToNs(armGetSystemTick() - t0) / 1000000;
+        if (ms >= 5) colo_log("launcher: the Story editor: the disc's Pokédex and names read for its sprites in %llu ms\n", (unsigned long long)ms);
+    }
+    se_shown = 1;
+    frame_step("story: pokédex");
     if (se_dirty && armTicksToNs(armGetSystemTick() - se_dirty_at) > 1500000000ull && !se_modal) se_flush();
     se_version_bar(x + 200, top);
     se_status(x, top + 56, sw - 60);
@@ -1005,7 +1100,7 @@ static int se_number(const char* header, int value, int max, int* out)
     if (R_FAILED(swkbdCreate(&kbd, 0))) { say("The keyboard couldn't open."); return 0; }
     swkbdConfigMakePresetDefault(&kbd);
     swkbdConfigSetType(&kbd, SwkbdType_NumPad);
-    swkbdConfigSetHeaderText(&kbd, header);
+    swkbdConfigSetHeaderText(&kbd, TR(header));
     char init[16], s[16] = "";
     snprintf(init, sizeof init, "%d", value);
     swkbdConfigSetInitialText(&kbd, init);
@@ -1114,14 +1209,14 @@ static void se_field(int field)
         return;
     case SF_ABILITY: case SF_NATURE: case SF_GENDER: se_adjust(field, 1); return;
     case SF_SHINY:
-        if (!(m = se_change_begin(&partner))) return;
+        if (!se.extras || !(m = se_change_begin(&partner))) return;
         if (!m->add_shadow && !se_editing_shadow()) m->shiny = !m->shiny;   /* (a Shadow Pokémon is never shiny) */
         se_change_end(partner);
         return;
     case SF_QUOTES:   /* a trainer's battle quotes: the card's */
         {
             const int c = se_card_now();
-            if (c < 0) return;
+            if (c < 0 || !se.extras) return;
             se_edit_t = se_card_trainer(c);
             se_open_modal(4);
         }
@@ -1208,7 +1303,7 @@ static void se_field(int field)
     else if ((field >= SF_IV && field < SF_EV + 6) && se_edit_member()) {
         const int iv = field < SF_EV, i = iv ? field - SF_IV : field - SF_EV;
         char h[48];
-        snprintf(h, sizeof h, "%s %s (0 to %d)", iv ? "IV" : "EV", SE_STATS[i], iv ? 31 : se.ev_max);
+        snprintf(h, sizeof h, TRF("%s %s (0 to %d)"), iv ? TR("IV") : TR("EV"), TR(SE_STATS[i]), iv ? 31 : se.ev_max);
         if (!se_number(h, iv ? se_edit_member()->ivs[i] : se_edit_member()->evs[i], iv ? 31 : se.ev_max, &n)) return;
         if (!(m = se_change_begin(&partner))) return;
         if (iv) m->ivs[i] = (int16_t)n; else m->evs[i] = (int16_t)n;
@@ -1301,7 +1396,7 @@ static void se_activate(int kind, int arg, int dir)
         if (arg == 0 || arg == 1) {
             if (se_store.n >= SE_MAX_VERSIONS) { say("50 versions is the most: delete one first."); break; }
             if (arg == 1 && !v) break;
-            if (arg == 1) { char b[SE_NAME + 8]; snprintf(b, sizeof b, "%.35s copy", v->name); se_unique_name(&se_store, b, name, sizeof name); }
+            if (arg == 1) { char b[SE_NAME + 8]; snprintf(b, sizeof b, TRF("%.35s copy"), v->name); se_unique_name(&se_store, b, name, sizeof name); }
             else se_unique_name(&se_store, "My edits", name, sizeof name);
             SeVersion* nv = arg == 1 ? se_version_copy(&se, v, name) : se_version_new(&se, name);
             if (!nv) break;
@@ -1452,7 +1547,7 @@ static int se_direction(int dir)
     return 0;
 }
 /* the page left (L / R, B): its dialogs closed, the versions kept */
-static void se_leave(void) { se_modal = 0; se_flush(); }
+static void se_leave(void) { se_modal = 0; se_shown = 0; se_flush(); }
 /* B: a dialog closes, then the page */
 static int se_back(void)
 {

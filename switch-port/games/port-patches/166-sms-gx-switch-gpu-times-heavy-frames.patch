@@ -1,0 +1,74 @@
+# why (Switch): SMS_GX_GPU_TIMES measures one frame in 600, and XD's attacks last a few frames (console 2026-12-21,
+# xd-t.log: GPU 15.7-38.9 ms in frames of 263-852 draws, 210-792 blended): a 3-minute battle log had none of them, so
+# which programs an attack costs was a guess. SMS_GX_GPU_TIMES_BLENDED=N also measures the frame after one with N or
+# more blended batches, at most one in 120 frames; its report says so. Unset: nothing changes. A debug aid.
+diff --git a/ext/sms_gx/src/gx_gputime.cpp b/ext/sms_gx/src/gx_gputime.cpp
+--- a/ext/sms_gx/src/gx_gputime.cpp
++++ b/ext/sms_gx/src/gx_gputime.cpp
+@@ -46,6 +46,7 @@ struct Sample {
+     uint32_t sub[kMarks]; // (patch 125, deko3d) gldk's submits so far at each mark: an interval across one may hold GPU idle
+     int n = 0;
+     int efbPixels = 0;    // the scaled EFB's pixels (overdraw = fragments / this)
++    uint32_t heavy = 0;   // (patch 166) measured for SMS_GX_GPU_TIMES_BLENDED: the frame before's blended batches
+ };
+ 
+ typedef void(APIENTRY* QueryCounterFn)(GLuint, GLenum);
+@@ -68,6 +69,19 @@ int s_on = -1;
+ int s_state = 0;  // 0: waiting for the next frame to measure, 1: measuring one, 2: waiting to read it
+ uint32_t s_frames = 0, s_at = 600;
+ Sample* s_cur = nullptr;
++// why (patch 166, SMS_GX_GPU_TIMES_BLENDED=N, off without it): one frame in 600 is measured, and XD's attacks last a few
++// frames (console 2026-12-21: GPU 15-39 ms in frames of 600-850 draws): a 3-minute battle log had none of them. With N,
++// the frame after one with N or more blended batches is measured as well, at most one such frame in 120; its report
++// says so. Without the variable nothing changes.
++int s_heavyAt = -1;
++uint32_t s_blendedNow = 0, s_heavyNext = 0;
++int heavyAt() {
++    if (s_heavyAt < 0) {
++        const char* e = getenv("SMS_GX_GPU_TIMES_BLENDED");
++        s_heavyAt = e ? std::max(0, atoi(e)) : 0;
++    }
++    return s_heavyAt;
++}
+ 
+ int64_t nowNs() {
+     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+@@ -187,6 +201,8 @@ void report(Sample* s) {  // on the GL thread
+         }
+         order.push_back(i);
+     }
++    if (s->heavy)
++        logmsg("gpu times: (SMS_GX_GPU_TIMES_BLENDED) the frame below follows one with %u blended batches", s->heavy);
+     logmsg("gpu times: frame %.2f ms on the GPU: batches %.2f ms (%d; blended %.2f ms in %d), copies %.2f ms (%d); "
+            "the GPU trailed the GL thread by %.2f ms at the end (most %.2f)",
+            double(t[size_t(n - 1)] - t[0]) / 1e6, batches, nb, blended, nbl, copies, nc, lag(n - 1), mostLag);
+@@ -289,6 +305,7 @@ void gputimeBatch(unsigned prog, uint32_t indices, bool blend, int stages, int t
+     m.alpha = !alphaHasDiscard(ac) ? 0 : alphaPassesAll(ac) ? 2 : 1;
+     m.zwrite = (g.bp[BP_ZMODE] & 0x11) == 0x11;
+     mark(m);
++    if (blend) s_blendedNow++;  // (patch 166)
+ }
+ 
+ static Mark s_copyInfo{COPY, false, 0, 0, -1, 0, 0, 0, 0};
+@@ -305,6 +322,9 @@ void gputimeCopy(bool display) {
+         mark(s_copyInfo);
+         return;
+     }
++    const uint32_t blended = s_blendedNow;  // (patch 166) the frame that ends here
++    s_blendedNow = 0;
++    const bool heavy = heavyAt() && blended >= uint32_t(heavyAt()) && s_frames >= s_heavyNext;
+     if (s_state == 1) {
+         Mark d = s_copyInfo;
+         d.kind = DISPLAY;
+@@ -317,8 +337,10 @@ void gputimeCopy(bool display) {
+         glt::post([s] { report(s); });
+         s_state = 0;
+         s_at = s_frames + 600;
+-    } else if (s_state == 0 && s_frames >= s_at) {
++        s_heavyNext = s_frames + 120;
++    } else if (s_state == 0 && (s_frames >= s_at || heavy)) {
+         s_cur = new Sample;
++        s_cur->heavy = s_frames >= s_at ? 0 : blended;
+         int ew = 0, eh = 0;
+         rendererEfbSize(&ew, &eh);
+         s_cur->efbPixels = ew * eh;

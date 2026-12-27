@@ -2,42 +2,59 @@
  * would load, and the chosen Pokémon's stats, moves and facts. The save is read by teambuild.c (tb_save_read, checked against
  * save-pokemon.js by launcher/test/savepokemon-test.sh); names, types and sprites are the Pokédex's (the disc) and the team
  * builder's (battle/data.txt), the widgets are ui.h's. Read when the page opens: a save changes only in a game, whose exit
- * ends the process. One translation unit with launcher.c, after teampage.h. */
+ * ends the process. One translation unit with launcher.c, after pkedit.h. */
 
 /* ---------------------------------------------------------------- state
- * What the page knows: the saves read, which view is open (trade, online, import, e-Reader, Shadowtrade), the focused slot. */
+ * What the page knows: the saves read, which view is open (trade, import, e-Reader), the focused slot. */
 static int pk_national(int species);
 static void pk_utf8(const TbMon* m, char* out, size_t n);
 static TbSave pks, pks2;           /* this game's save, and the other game's (the trade) */
 static int pk_state, pk2_state;               /* 1 read, 0 no save, -1 damaged (pk_why) */
 static char pk_why[160];
 static int pk_box;                 /* the box shown */
-static int pk_trade;               /* 0 no trade, 1 choosing from this save, 2 from the other game's, 3 asking, 4 choosing what to offer online */
-static void pk_online_action(int what);
+static int pk_trade;               /* 0 no trade, 1 choosing from this save, 2 from the other game's, 3 asking */
 static void pk_import_close(void);
-static int pk_sh;                  /* [Shadowtrade] 0 not shown, 1 the Shadowtrade page, 2 choosing the Shadow Pokémon to send */
-static int pk_online;              /* Online Trades: 0 none, 1 the menu, 2 in a trade room (swonline.c) */
-static TbMon pk_omine;             /* what this player offers there */
 static int pk_ec;                  /* the e-Reader cards list is shown (Colosseum only) */
 static int pk_ec_page;
 static int pk_import;              /* import from a GBA save: 0 none, 1 choosing the file, 2 looking through it, 3 asking */
 static TbSave pksi;                /* the file as a save */
+static int pk_ipick[3];            /* the Pokémon picked from it: area (0 party), box, slot */
 static TbSave* pkv(void) { return pk_import >= 2 ? &pksi : pk_trade == 2 ? &pks2 : &pks; }
 static int pkv_state(void) { return pk_import >= 2 ? 1 : pk_trade == 2 ? pk2_state : pk_state; }
 /* pk_sel (declared in launcher.c): the focused slot: 0-5 the party, 100 + n the shown box's */
 
-/* a view changed: the focus goes back to the first item (the items are new) */
-static void pk_refocus(void) { focused_kind = -1; focus[page] = 0; }
+/* a view changed: the focus goes back to the first item (the items are new; focus_want: on purpose, focuskeep.h follows
+ * no control of the view before) */
+static void pk_refocus(void) { focused_kind = -1; focus[page] = 0; focus_want(-1, -1); }
+/* back in the view a button or a slot opened: the focus on it again (B, Cancel, Back) */
+static void pk_refocus_on(int kind, int arg) { pk_refocus(); focus_want(kind, arg); }
 /* a trade step (0 none, 1-4 as pk_trade) with the first box and slot shown */
 static void pk_goto(int trade) { pk_trade = trade; pk_box = 0; pk_sel = 0; pk_refocus(); }
 
 static int pk_xd_of(const LGameCtx* g) { return !strcmp(g->id, "xd"); }
+
+/* the save file a game uses: the slot its host/card.c card-slot names, beside the card folders (card-a, card-a-2...) */
+static void save_dat_path_of(const LGameCtx* g, char* path, size_t n)
+{
+    char dir[400], slotf[420];
+    snprintf(dir, sizeof dir, "%s%s", g->dir, g->saves);
+    char* cut = strrchr(dir, '/');
+    snprintf(slotf, sizeof slotf, "%.*s/card-slot", cut ? (int)(cut - dir) : 0, dir);
+    int slot = 1;
+    FILE* f = fopen(slotf, "r");
+    if (f) { if (fscanf(f, "%d", &slot) != 1 || slot < 1 || slot > 99) slot = 1; fclose(f); }
+    const char* file = !strcmp(g->id, "xd") ? "PokemonXD.dat" : "pokemon_colosseum.dat";
+    if (slot > 1) snprintf(path, n, "%s-%d/%s", dir, slot, file);
+    else snprintf(path, n, "%s/%s", dir, file);
+}
+static void save_dat_path(char* path, size_t n) { save_dat_path_of(gm, path, n); }
 
 /* a game's save as a card to write (NULL and why when it can't be opened); the callers close it */
 static TbCard* pk_open(LGameCtx* g, char* why, size_t n)
 {
     char path[460];
     save_dat_path_of(g, path, sizeof path);
+    pk_opens++;   /* (pk_read: the save read again) */
     return tb_card_open(path, pk_xd_of(g), why, n);
 }
 
@@ -59,33 +76,50 @@ static const TbMon* pk_mon(int sel)
     return pk_box < v->nbox && sel - 100 < TB_BOX ? &v->box[pk_box].mon[sel - 100] : NULL;
 }
 
-static void pk_read(void)
+/* why: each visit read and decoded the save again, 38-67 ms of one frame on the console (HW log 2026-12-22). It is read
+ * again only when it may have changed: another file (game, slot), its size or time, a write through pk_open (this
+ * page's edits, trades), the Saves tab's (card_changes: restore, delete, import), or pk_read(1) (after an import). */
+static char pk_c_path[460];
+static long long pk_c_size, pk_c_mtime;
+static unsigned pk_c_opens, pk_c_changes;
+static int pk_c_xd = -1;
+static void pk_read_as(int force)
 {
     char path[460];
     save_dat_path(path, sizeof path);
+    struct stat st;
+    const int there = !stat(path, &st);
+    const long long size = there ? (long long)st.st_size : -1, mtime = there ? (long long)st.st_mtime : -1;
+    if (!force && pk_c_xd == this_xd() && !strcmp(pk_c_path, path) && pk_c_size == size && pk_c_mtime == mtime && pk_c_opens == pk_opens
+        && pk_c_changes == card_changes) return;   /* (pks and pk_state as read last time) */
+    snprintf(pk_c_path, sizeof pk_c_path, "%s", path);
+    pk_c_size = size; pk_c_mtime = mtime; pk_c_opens = pk_opens; pk_c_changes = card_changes; pk_c_xd = this_xd();
     tb_save_free(&pks);
+    if (!force && bl_take_save(path, this_xd(), size, mtime, &pks, &pk_state, pk_why, sizeof pk_why)) {   /* (bgload.h: read on its thread) */
+        colo_log("launcher: pokémon page: %s: %d (%d boxes, read at the start)\n", path, pk_state, pks.nbox);
+        return;
+    }
     pk_state = tb_save_read(path, this_xd(), &pks, pk_why, sizeof pk_why);
     colo_log("launcher: pokémon page: %s: %d (%d boxes)\n", path, pk_state, pks.nbox);
 }
+static void pk_read(void) { pk_read_as(0); }
 
-static int pk_sync(void);
 static void pk_enter(void)
 {
-    if (pk_online) { colo_trade_leave(); pk_online = 0; }
     if (pk_import) pk_import_close();
     pk_ec = 0;
-    pk_sh = 0;   /* [Shadowtrade] */
-    pk_sync();   /* (an online trade cut short is finished first) */
     pk_read();
+    piece("the save");   /* (launcher.c go(): the visit's pieces) */
     pk_box = 0;
     pk_sel = 0;
     pk_trade = 0;
     tp_ready();   /* (names and moves: battle/data.txt) */
+    piece("battle data");
     dx_load();
+    piece("the Pokédex");
 }
 
-/* the page left: the trade room too (a trade under way is in the journal and finished at the next visit) */
-static void pk_leave(void) { if (pk_online) { colo_trade_leave(); pk_online = 0; pk_trade = 0; } if (pk_import) pk_import_close(); }
+static void pk_leave(void) { if (pk_import) pk_import_close(); }
 
 static void pk_box_step(int d)
 {
@@ -93,10 +127,10 @@ static void pk_box_step(int d)
     if (pkv_state() == 1 && pkv()->nbox > 0) pk_box = (pk_box + d + pkv()->nbox) % pkv()->nbox;
 }
 
-static int tp_here(void) { return (page == P_ONLINE && online_mode == 1) || (page == P_POKEMON && tp_virtual); }
+static int tp_here(void) { return page == P_POKEMON && tp_modal; }
 
 /* ---------------------------------------------------------------- editing
- * The team builder's editor (teampage.h) on this one Pokémon, then written to the save (teambuild.c tb_card_edit) */
+ * The editor (pkedit.h) on this one Pokémon, then written to the save (teambuild.c tb_card_edit) */
 static TbMon pk_vmon;
 static int pk_vplace[3];
 
@@ -140,8 +174,6 @@ static void pk_edit_open(int sel)
     tp_vlevel = m->level;
     pk_vmon = *m;
     pk_vplace[0] = sel < 100 ? 0 : 1; pk_vplace[1] = sel < 100 ? 0 : pk_box; pk_vplace[2] = sel < 100 ? sel : sel - 100;
-    tp_virtual = 1;
-    tp_slot = 0;
     tp_open(1);
 }
 
@@ -172,7 +204,7 @@ static void pk_save_edit(void)
     if (mv_diff) { e.moves_set = 1; for (int i = 0; i < 4; i++) { e.move[i] = s->moves[i]; e.ups[i] = -1; } any = 1; }
     if (ev_diff) { e.evs_set = 1; for (int i = 0; i < 6; i++) e.evs[i] = s->evs[i]; any = 1; }
     if (iv_diff) { e.ivs_set = 1; for (int i = 0; i < 6; i++) e.ivs[i] = s->ivs[i]; any = 1; }
-    if (!any) { say("Nothing changed."); tp_virtual = 0; tp_modal = 0; focused_kind = -1; return; }
+    if (!any) { say("Nothing changed."); tp_modal = 0; focused_kind = -1; return; }
     char why[240], err[240] = "";
     TbCard* c = pk_open(gm, why, sizeof why);
     if (!c) { say("%s", why); return; }
@@ -187,8 +219,7 @@ static void pk_save_edit(void)
     tb_card_close(c);
     colo_log("launcher: pokémon page: edited %s box %d slot %d\n", pk_vplace[0] ? "box" : "party", pk_vplace[1], pk_vplace[2]);
     const int box = pk_box, sel = pk_sel;
-    tp_virtual = 0; tp_modal = 0; focused_kind = -1;
-    tps_for = NULL;   /* (the Story party reads the save again) */
+    tp_modal = 0; focused_kind = -1;
     pk_enter();
     pk_box = box < pks.nbox ? box : 0; pk_sel = sel;
     say("Saved to your save.");
@@ -220,21 +251,23 @@ static void pk_trade_start(void)
 
 static int pk_trade_back(void)
 {
-    if (pk_ec) { pk_ec = 0; pk_refocus(); return 1; }
-    if (pk_import == 3) { pk_import = 2; pk_refocus(); return 1; }
-    if (pk_import) { pk_import_close(); return 1; }
-    if (pk_trade == 4) { pk_goto(0); return 1; }
-    if (pk_online == 1 || (pk_online == 2 && !pk_trade)) { pk_online_action(15); return 1; }
+    if (pk_ec) { pk_ec = 0; pk_refocus_on(I_PK_TRADE, 40); return 1; }
+    if (pk_import == 3) {   /* (on the Pokémon picked: pk_ipick, area box slot) */
+        pk_import = 2; pk_box = pk_ipick[1]; pk_sel = pk_ipick[0] ? 100 + pk_ipick[2] : pk_ipick[2];
+        pk_refocus_on(I_PK_SLOT, pk_sel);
+        return 1;
+    }
+    if (pk_import) { pk_import_close(); pk_refocus_on(I_PK_TRADE, 20); return 1; }
     if (!pk_trade) return 0;
-    if (pk_trade == 1) pk_trade_cancel();
-    else { pk_trade--; pk_box = pk_pick[pk_trade - 1].box; pk_sel = pk_pick[pk_trade - 1].sel; pk_refocus(); }
+    if (pk_trade == 1) { pk_trade_cancel(); pk_refocus_on(I_PK_TRADE, 0); }
+    else { pk_trade--; pk_box = pk_pick[pk_trade - 1].box; pk_sel = pk_pick[pk_trade - 1].sel; pk_refocus_on(I_PK_SLOT, pk_sel); }
     return 1;
 }
 
 /* a pick: why it can't go (the PC's tradeProblem and the other game's problems), or it is kept */
 static void pk_trade_pick(int sel)
 {
-    const int online = pk_trade == 4, mine = pk_trade == 1 || online;
+    const int mine = pk_trade == 1;
     const TbMon* m = pk_mon(sel);
     LGameCtx* g = mine ? gm : pk_other(), *to = mine ? pk_other() : gm;
     if (!m || !m->species) return;
@@ -255,15 +288,9 @@ static void pk_trade_pick(int sel)
     const int got = tb_card_get(c, area, pk_box, slot, k->row);
     tb_card_close(c);
     if (!got) { say("That Pokémon isn't in the save any more."); return; }
-    if (online) {
-        char why2[160];
-        if (!colo_trade_offer(k->row, got, area, pk_box, slot, why2, sizeof why2)) { say("%s", why2); return; }
-        pk_omine = *m; pk_goto(0);
-        return;
-    }
     TbReceiver r; pk_receiver(&r);
     uint8_t out[0x138]; char problems[8][160];
-    if (tb_trade_convert(pk_xd_of(g), k->row, &r, pk_xd_of(to), out, problems, 8)) { say("%s can't take it: %s", to->name, problems[0]); return; }
+    if (tb_trade_convert(pk_xd_of(g), k->row, &r, pk_xd_of(to), out, problems, 8)) { say("%s can't take it: %s", to->name, TR(problems[0])); return; }
     k->sel = sel; k->box = pk_box; k->area = area; k->slot = slot; k->xd = pk_xd_of(g); k->mon = *m;
     pk_goto(pk_trade + 1);
 }
@@ -276,7 +303,7 @@ static void pk_ident(const uint8_t* row, int xd, int* species, uint32_t* rnd, ui
     *trainer = (uint32_t)t[0] << 24 | (uint32_t)t[1] << 16 | (uint32_t)t[2] << 8 | t[3];
 }
 
-/* what a game shows when it starts next: the arrival of the Pokémon it got (a file the game reads: games/port-patches 99i) */
+/* what a game shows when it starts next: the arrival of the Pokémon it got (a file the game reads: games/port-patches 107) */
 static void pk_arrival_add(const LGameCtx* g, const uint8_t* bytes, int area, int box, int slot, const char* from, const uint8_t* partner)
 {
     u32 r[2];
@@ -303,8 +330,8 @@ static const char* pk_trade_do(void)
     TbReceiver r; pk_receiver(&r);
     uint8_t for_b[0x138], for_a[0x138];
     char problems[8][160];
-    if (tb_trade_convert(xa, pk_pick[0].row, &r, xb, for_b, problems, 8)) { snprintf(msg, sizeof msg, "%s can't take it: %s", B->name, problems[0]); return msg; }
-    if (tb_trade_convert(xb, pk_pick[1].row, &r, xa, for_a, problems, 8)) { snprintf(msg, sizeof msg, "%s can't take it: %s", A->name, problems[0]); return msg; }
+    if (tb_trade_convert(xa, pk_pick[0].row, &r, xb, for_b, problems, 8)) { snprintf(msg, sizeof msg, TRF("%s can't take it: %s"), B->name, TR(problems[0])); return msg; }
+    if (tb_trade_convert(xb, pk_pick[1].row, &r, xa, for_a, problems, 8)) { snprintf(msg, sizeof msg, TRF("%s can't take it: %s"), A->name, TR(problems[0])); return msg; }
     int sa, sb; uint32_t ra, rb, ta, tb_;
     pk_ident(pk_pick[0].row, xa, &sa, &ra, &ta);
     pk_ident(pk_pick[1].row, xb, &sb, &rb, &tb_);
@@ -317,7 +344,7 @@ static const char* pk_trade_do(void)
     if (!cb) { snprintf(msg, sizeof msg, "%s", why); return msg; }
     int g = tb_card_give(cb, for_b, &a, &b, &s);
     b_a = a; b_b = b; b_s = s;
-    if (g != 1) { tb_card_close(cb); snprintf(msg, sizeof msg, g == 2 ? "%s has that Pokémon already." : "%s's party and PC boxes are full.", B->name); return msg; }
+    if (g != 1) { tb_card_close(cb); snprintf(msg, sizeof msg, g == 2 ? TRF("%s has that Pokémon already.") : TRF("%s's party and PC boxes are full."), B->name); return msg; }
     if (!tb_card_commit(cb, why, sizeof why)) { tb_card_close(cb); snprintf(msg, sizeof msg, "%s", why); return msg; }
     tb_card_close(cb);
     /* 2: this save lets its Pokémon go and is given the other's */
@@ -326,7 +353,7 @@ static const char* pk_trade_do(void)
     uint8_t gone[0x138];
     if (!ca) ok = 0;
     else if (!tb_card_take(ca, pk_pick[0].area, pk_pick[0].box, pk_pick[0].slot, sa, ra, ta, gone, err, sizeof err)) { ok = 0; snprintf(why, sizeof why, "%s", err); }
-    else if (tb_card_give(ca, for_a, &a, &b, &s) != 1) { ok = 0; snprintf(why, sizeof why, "%s is full.", A->name); }
+    else if (tb_card_give(ca, for_a, &a, &b, &s) != 1) { ok = 0; snprintf(why, sizeof why, TRF("%s is full."), A->name); }
     else { a_a = a; a_b = b; a_s = s; if (!tb_card_commit(ca, why, sizeof why)) ok = 0; }
     if (ca) tb_card_close(ca);
     if (!ok) {   /* (this save is as it was: the copy given to the other one goes back out) */
@@ -335,7 +362,7 @@ static const char* pk_trade_do(void)
         uint8_t o2[0x138];
         const int undone = c2 && tb_card_take(c2, 0, 0, 0, s2, r2, t2, o2, err, sizeof err) && tb_card_commit(c2, err, sizeof err);
         if (c2) tb_card_close(c2);
-        snprintf(msg, sizeof msg, "%s Nothing was traded%s.", why, undone ? "" : " (the other save keeps a copy: nothing is lost)");
+        snprintf(msg, sizeof msg, TRF("%s Nothing was traded%s."), why, undone ? "" : TR(" (the other save keeps a copy: nothing is lost)"));
         return msg;
     }
     /* 3: the other save lets its own go */
@@ -345,11 +372,11 @@ static const char* pk_trade_do(void)
     if (cb) tb_card_close(cb);
     if (done) {   /* each game shows what it got when it starts next (the trade evolution too) */
         char from_a[48], from_b[48];
-        snprintf(from_a, sizeof from_a, "your %s save", xa ? "XD" : "Colosseum"); snprintf(from_b, sizeof from_b, "your %s save", xb ? "XD" : "Colosseum");
+        snprintf(from_a, sizeof from_a, TRF("your %s save"), xa ? "XD" : "Colosseum"); snprintf(from_b, sizeof from_b, TRF("your %s save"), xb ? "XD" : "Colosseum");
         pk_arrival_add(B, for_b, b_a, b_b, b_s, from_a, pk_pick[1].row);
         pk_arrival_add(A, for_a, a_a, a_b, a_s, from_b, pk_pick[0].row);
     }
-    if (!done) { snprintf(msg, sizeof msg, "Both saves have both Pokémon now: the other one couldn't let its own go (%s). Nothing is lost; trade again or release it.", err[0] ? err : why); return msg; }
+    if (!done) { snprintf(msg, sizeof msg, TRF("Both saves have both Pokémon now: the other one couldn't let its own go (%s). Nothing is lost; trade again or release it."), TR(err[0] ? err : why)); return msg; }
     return NULL;
 }
 
@@ -363,9 +390,8 @@ static void pk_trade_confirm(void)
     if (bad) { say("%s", bad); pk_trade_cancel(); pk_enter(); return; }
     colo_log("launcher: pokémon page: traded %s for %s\n", a, b);
     pk_trade_cancel();
-    tps_for = NULL;
     pk_enter();
-    say("Traded %s for %s.", a, b);
+    say("Traded %s for %s.", dl_show_as(DL_NAME, a), dl_show_as(DL_NAME, b));
 }
 
 /* what is traded, side by side: the sprite, the name, level, item and moves */
@@ -377,154 +403,16 @@ static void pk_brief(float x, float y, float w, const char* owner, const TbMon* 
     SDL_Texture* t = pk_national(m->species) <= 386 ? dx_sprite(pk_national(m->species)) : NULL;
     if (t) SDL_RenderCopyF(ren, t, NULL, &(SDL_FRect){x + 16, y + 36, 72, 72});
     char nick[64]; pk_utf8(m, nick, sizeof nick);
-    text(F_H2, x + 100, y + 38, C->text, 255, LEFT, fit(F_H2, nick[0] ? nick : sp ? sp->name : "?", w - 116));
-    char line[96]; snprintf(line, sizeof line, "%s  ·  Level %d", sp ? sp->name : "?", m->level);
+    const char* species = sp ? dl_show_as(DL_NAME, sp->name) : "?";   /* (the menu language's: dexlang.h) */
+    text(F_H2, x + 100, y + 38, C->text, 255, LEFT, fit(F_H2, nick[0] ? nick : species, w - 116));
+    char line[96]; snprintf(line, sizeof line, TRF("%s  ·  Level %d"), species, m->level);
     text(F_SMALL, x + 100, y + 78, C->muted, 255, LEFT, line);
     const TbItem* it = m->item ? tb_item_any(&tp, m->item) : NULL;
-    snprintf(line, sizeof line, "Holds %s", m->item ? (it ? it->name : "an item") : "nothing");
+    snprintf(line, sizeof line, TRF("Holds %s"), m->item ? (it ? dl_show_as(DL_ITEM, it->name) : TR("an item")) : TR("nothing"));
     text(F_SMALL, x + 16, y + 122, C->label, 255, LEFT, line);
     for (int k = 0; k < 4; k++) {
         const TbMove* mv = m->moves[k] ? tb_move_any(&tp, m->moves[k]) : NULL;
-        text(F_SMALL, x + 16 + (k % 2) * (w / 2 - 8), y + 156 + (k / 2) * 30, m->moves[k] ? C->label : C->muted, 255, LEFT, m->moves[k] ? (mv ? mv->name : "?") : "—");
-    }
-}
-
-/* ---------------------------------------------------------------- Online Trades
- * src/online-trades.js; the room and the journal are swonline.c's, the save is this page's: the hooks below. */
-static LGameCtx* pkh_ctx(int xd) { for (int i = 0; i < ngctx; i++) if (pk_xd_of(&gctx[i]) == xd) return &gctx[i]; return gm; }
-
-/* where a Pokémon is in a card (a party slot or a box), by who it is: 1 and its place */
-static int pkh_find(TbCard* c, int xd, const uint8_t* row, int* area, int* box, int* slot)
-{
-    int s0; uint32_t r0, t0;
-    pk_ident(row, xd, &s0, &r0, &t0);
-    uint8_t cur[0x138];
-    for (int a = 0; a < 2; a++)
-        for (int b = 0; b < (a ? tb_card_nbox(c) : 1); b++)
-            for (int i = 0; i < (a ? TB_BOX : TB_PARTY); i++) {
-                if (!tb_card_get(c, a, b, i, cur)) continue;
-                int s1; uint32_t r1, t1;
-                pk_ident(cur, xd, &s1, &r1, &t1);
-                if (s1 == s0 && r1 == r0 && t1 == t0) { *area = a; *box = b; *slot = i; return 1; }
-            }
-    return 0;
-}
-
-static int pkh_take(int xd, const uint8_t* row, int area, int box, int slot, char* err, size_t n)
-{
-    LGameCtx* g = pkh_ctx(xd);
-    char why[200];
-    TbCard* c = pk_open(g, why, sizeof why);
-    if (!c) { snprintf(err, n, "%s", why); return 0; }
-    uint8_t cur[0x138];
-    const int len = tb_card_get(c, area, box, slot, cur);
-    if (len != (xd ? 0xc4 : 0x138) || memcmp(cur, row, (size_t)len)) { tb_card_close(c); return -1; }   /* changed since it was offered */
-    if (pk_backup_of(g, "before-trade") < 0) { tb_card_close(c); snprintf(err, n, "The backup of your save failed: nothing was traded."); return 0; }
-    int s; uint32_t r, t;
-    pk_ident(row, xd, &s, &r, &t);
-    uint8_t gone[0x138];
-    err[0] = 0;
-    int ok = tb_card_take(c, area, box, slot, s, r, t, gone, err, n);
-    if (ok) ok = tb_card_commit(c, err, n);
-    tb_card_close(c);
-    return ok;
-}
-
-static int pkh_has(int xd, const uint8_t* row)
-{
-    char why[200];
-    TbCard* c = pk_open(pkh_ctx(xd), why, sizeof why);
-    if (!c) return -1;
-    int a, b, s;
-    const int found = pkh_find(c, xd, row, &a, &b, &s);
-    tb_card_close(c);
-    return found;
-}
-
-static int pkh_give(int xd, const uint8_t* row, int* area, int* box, int* slot, char* err, size_t n)
-{
-    LGameCtx* g = pkh_ctx(xd);
-    char why[200];
-    TbCard* c = pk_open(g, why, sizeof why);
-    if (!c) { snprintf(err, n, "%s", why); return 0; }
-    if (pk_backup_of(g, "before-trade") < 0) { tb_card_close(c); snprintf(err, n, "The backup of your save failed: nothing was traded."); return 0; }
-    int g1 = tb_card_give(c, row, area, box, slot);
-    if (g1 == 1 && !tb_card_commit(c, err, n)) g1 = 0;
-    else if (!g1) snprintf(err, n, "Your party and PC boxes are full: make room for the Pokémon you're getting.");
-    tb_card_close(c);
-    return g1;
-}
-
-static int pkh_convert(int to_xd, int from_xd, const uint8_t* row, uint8_t* out, char* problem, size_t n)
-{
-    TbReceiver r; pk_receiver(&r);   /* (this game's settings: the other game's are the Online page's, once it is chosen) */
-    char problems[8][160];
-    if (!tb_trade_convert(from_xd, row, &r, to_xd, out, problems, 8)) return 0;
-    snprintf(problem, n, "%s", problems[0]);
-    return 1;
-}
-
-static void pkh_arrive(int xd, const uint8_t* row, int area, int box, int slot, const char* from, const uint8_t* partner)
-{
-    pk_arrival_add(pkh_ctx(xd), row, area, box, slot, from, partner);
-}
-
-static const ColoTradeHooks pk_hooks = { pkh_take, pkh_has, pkh_give, pkh_convert, pkh_arrive };
-
-static int pk_sync(void)
-{
-    const int left = colo_trade_sync(&pk_hooks);
-    if (left) say("%d online trade%s not finished yet: it's kept safe and finished when the server can be reached.", left, left == 1 ? " is" : "s are");
-    return left;
-}
-
-/* the room: its messages read, a finished trade shown, a closed room left */
-static void pk_online_tick(void)
-{
-    static char was[16], shown[200];
-    colo_trade_poll();
-    const ColoTrade* v = colo_trade_view();
-    if (!v->open) {
-        pk_online = 0; pk_trade = 0; was[0] = 0;
-        if (v->notice[0]) say("%s", v->notice);
-        return;
-    }
-    if (!v->mine_offered) memset(&pk_omine, 0, sizeof pk_omine);
-    if (was[0] && !v->stage[0]) { pk_read(); say("Trade finished. The game shows what came when it starts."); }
-    snprintf(was, sizeof was, "%s", v->stage);
-    if (v->notice[0] && strcmp(shown, v->notice)) { snprintf(shown, sizeof shown, "%s", v->notice); say("%s", v->notice); }
-}
-
-static void pk_online_action(int what)
-{
-    char why[200];
-    const ColoTrade* v = colo_trade_view();
-    switch (what) {
-    case 10:
-        if (pk_state != 1) { say("Your save has to exist first: play and save the game once."); return; }
-        if (!tp_ready()) { say("%s", tp_why); return; }
-        pk_online = 1; pk_refocus();
-        break;
-    case 11: case 12: {
-        char in[32] = "", code[8];
-        if (what == 12) {
-            if (!keyboard("A trade code", "The code the other player's launcher shows: six letters and digits, the dash is added for you", "KQ7-M2D", "", 7, in, sizeof in)) return;
-            if (!colo_online_code(in, code)) { say("\"%s\" isn't a trade code: one is six letters and digits, like KQ7-M2D.", in); return; }
-        }
-        if (!colo_trade_open(&pk_hooks, this_xd(), online_name, what == 12 ? code : NULL, why, sizeof why)) { say("%s", why); return; }
-        pk_online = 2; pk_trade = 0; memset(&pk_omine, 0, sizeof pk_omine); pk_refocus();
-        break;
-    }
-    case 13: pk_goto(4); break;
-    case 14:
-        if (v->you_ready) colo_trade_unready();
-        else if (!colo_trade_ready(why, sizeof why)) say("%s", why);
-        break;
-    case 15:
-        if (v->stage[0]) { say("A trade is under way: it can't be left now."); return; }
-        colo_trade_leave(); pk_online = 0; pk_trade = 0; pk_refocus();
-        break;
-    case 16: colo_trade_unoffer(); memset(&pk_omine, 0, sizeof pk_omine); break;
+        text(F_SMALL, x + 16 + (k % 2) * (w / 2 - 8), y + 156 + (k / 2) * 30, m->moves[k] ? C->label : C->muted, 255, LEFT, m->moves[k] ? (mv ? dl_show_as(DL_MOVE, mv->name) : "?") : "—");
     }
 }
 
@@ -536,7 +424,7 @@ static void pk_corner(float sx, float sw, float top, int arg, const char* label)
     button(I_PK_TRADE, arg, sx + sw - 32 - 150, top - 4, 150, 38, label, 1);
 }
 
-/* a row of the e-Reader's and Shadowtrade's lists (52 high, sw - 64 wide): title at its left, sub (or NULL: the title
+/* a row of the e-Reader's list (52 high, sw - 64 wide): title at its left, sub (or NULL: the title
  * centred) under it, and a 180 wide button at its right when label is given (a tap on it is arg); texts come cut to fit (fit()) */
 static void pk_list_row(float x, float y, float w, unsigned fillc, unsigned tcol, const char* title, const char* sub, int arg, const char* label)
 {
@@ -553,58 +441,13 @@ static void pk_prev_next(int kind, float xl, float xr, float y)
     tab(kind, 1, xr, y, 44, 34, 9, F_BODY, 4, ">", 0);
 }
 
-static void pk_online_draw(float x, float top, float sw)
-{
-    if (pk_online == 1) {
-        text_wrap(F_BODY, x, top + 52, sw - 64, C->label, 255,
-                  "Trade with a friend over the internet, Colosseum with XD too. One of you makes a trade code and shares it, the other joins with it. "
-                  "Each picks a Pokémon from this save, you see each other's, and once both are ready the two swap.", 1);
-        button(I_PK_TRADE, 11, x, top + 190, 300, 54, "Make a trade code", 1);
-        button(I_PK_TRADE, 12, x + 330, top + 190, 300, 54, "Join with a code", 1);
-        button(I_PK_TRADE, 15, x + 660, top + 190, 160, 54, "Back", 1);
-        text_wrap(F_TINY, x, top + 270, sw - 64, C->muted, 255, "The trade is written down before your save changes, so a Pokémon is never lost: a trade cut short is finished at the next start of this page. Your save is backed up first.", 1);
-        return;
-    }
-    const ColoTrade* v = colo_trade_view();
-    char line[160];
-    snprintf(line, sizeof line, "Trade code  %.3s-%.3s", v->code, v->code[0] ? v->code + 3 : "");
-    text(F_H2, x + 190, top, C->text, 255, LEFT, line);
-    if (v->lost) snprintf(line, sizeof line, "Connection lost, trying to get back in…");
-    else if (!v->peer_present) snprintf(line, sizeof line, v->host ? "Share the code. Waiting for the other player…" : "Waiting for the other player…");
-    else snprintf(line, sizeof line, "%s%s%s", v->peer_name, v->peer_xd ? " (XD)" : " (Colosseum)", v->peer_ready ? " is ready" : "");
-    text(F_SMALL, x, top + 44, C->muted, 255, LEFT, line);
-    const float w = (sw - 64 - 40) / 2, by = top + 76;
-    if (v->mine_offered && pk_omine.species) pk_brief(x, by, w, "You offer", &pk_omine);
-    else { group_box(x, by, w, 250); text(F_BODY, x + 20, by + 100, C->muted, 255, LEFT, v->mine_offered ? "Your Pokémon is offered." : "Choose a Pokémon to offer."); }
-    char owner[64];
-    snprintf(owner, sizeof owner, "%s offers", v->peer_name[0] ? v->peer_name : "The other player");
-    if (v->peer_offer && v->peer_made_len) {
-        TbMon m;
-        tb_mon_from_row(&m, this_xd(), v->peer_made);
-        pk_brief(x + w + 40, by, w, owner, &m);
-    } else {
-        group_box(x + w + 40, by, w, 250);
-        text_wrap(F_BODY, x + w + 60, by + 90, w - 40, v->peer_offer ? C->label : C->muted, 255, v->peer_offer ? v->peer_problem : "Waiting for their offer.", 1);
-    }
-    float bx = x;
-    const int busy = v->stage[0] != 0;
-    if (!busy) {
-        button(I_PK_TRADE, 13, bx, by + 270, 260, 50, v->mine_offered ? "Change my Pokémon" : "Choose a Pokémon", 1); bx += 280;
-        if (v->mine_offered) { button(I_PK_TRADE, 16, bx, by + 270, 200, 50, "Take it back", 1); bx += 220; }
-        if (v->can_ready || v->you_ready) { button(I_PK_TRADE, 14, bx, by + 270, 200, 50, v->you_ready ? "Not ready" : "Ready", 1); bx += 220; }
-        button(I_PK_TRADE, 15, bx, by + 270, 160, 50, "Leave", 1);
-    }
-    const char* info = busy ? "The trade is under way. Don't close the launcher." : v->accepted == 0 ? v->refused : v->message;
-    if (busy || v->accepted == 0 || v->message[0]) text_wrap(F_SMALL, x, by + 336, sw - 64, C->label, 255, info[0] ? info : "The other player's game can't take it.", 1);
-}
-
 /* ---------------------------------------------------------------- import from a GBA, DS or 3DS save
  * The PC launcher's save-import.js, teambuild.c tb_import_*: the file is only read; one Pokémon is copied over. */
 static TbImport* pk_im;      /* a GBA save, or */
 static DsImport* pk_dim;     /* a DS or 3DS save (importds.c) */
 static DsTables* pk_dt;      /* what those are read against (battle/later-import.txt) */
 static char pk_files[16][64];
-static int pk_nfiles, pk_ipick[3];
+static int pk_nfiles;
 static char pk_inotes[8][DS_NOTE];
 static int pk_nnotes;
 static uint8_t pk_ibytes[0x138];
@@ -643,7 +486,7 @@ static void pk_import_file(int k)
     struct stat st;
     if (stat(path, &st) == 0 && ds_import_handles((size_t)st.st_size)) {   /* a DS or 3DS save, by its size */
         if (!pk_dt) pk_dt = ds_tables_load(ORRE_DIR "/battle/later-import.txt", why, sizeof why);
-        if (!pk_dt) { say("%s: run sd-extras.js to put battle/later-import.txt on the SD card.", why); return; }
+        if (!pk_dt) { say("%s: run sd-extras.js to put battle/later-import.txt on the SD card.", TR(why)); return; }
         pk_dim = ds_import_open(pk_dt, path, why, sizeof why);
         if (!pk_dim) { say("%s", why); return; }
         tb_save_free(&pksi);
@@ -690,7 +533,7 @@ static void pk_import_do(void)
     tb_card_close(c);
     if (g == 2) say("That Pokémon is already in your save.");
     else if (!g) say("Your party and PC boxes are full: make room first.");
-    else { say("Imported. It is in %s.", a == 0 ? "your party" : "a PC box"); tps_for = NULL; pk_read(); }
+    else { say("Imported. It is in %s.", a == 0 ? TR("your party") : TR("a PC box")); pk_read_as(1); }
     pk_import = 2; pk_refocus();
 }
 
@@ -764,10 +607,10 @@ static void pk_ec_draw(float x, float top, float sw)
         const float y = top + 108 + r * 60;
         const int chosen = !strcmp(pk_ec_next, c->file);
         char label[120], sub[120];
-        if (c->stadium) { snprintf(label, sizeof label, "%s", c->name); snprintf(sub, sizeof sub, "Sets where the battles are"); }
+        if (c->stadium) { snprintf(label, sizeof label, "%s", c->name); snprintf(sub, sizeof sub, TRF("Sets where the battles are")); }
         else {
             snprintf(label, sizeof label, "%03d %s", c->number, c->trainer);
-            if (c->next < 0) snprintf(sub, sizeof sub, "Every level won"); else snprintf(sub, sizeof sub, "Next: %s", c->level_names[c->next]);
+            if (c->next < 0) snprintf(sub, sizeof sub, TRF("Every level won")); else snprintf(sub, sizeof sub, TRF("Next: %s"), c->level_names[c->next]);
         }
         pk_list_row(x, y, sw - 64, chosen ? C->group_line : C->group, C->text, fit(F_BODY, label, 420), sub, 50 + r, chosen ? "Next scan" : "Scan next");
         if (!c->stadium) for (int l = 0; l < c->levels; l++) {
@@ -782,25 +625,21 @@ static void pk_ec_draw(float x, float top, float sw)
     }
 }
 
-static void pk_sh_action(int arg);   /* [Shadowtrade] */
 static void pk_activate(int kind, int arg, int dir)
 {
     (void)dir;
     if (kind == I_PK_BOX) pk_box_step(arg);
     else if (kind == I_PK_SLOT) { if (pk_import == 2) pk_import_pick(arg); else if (pk_trade) pk_trade_pick(arg); else pk_edit_open(arg); }
     else if (kind == I_PK_TRADE) {
-        if (arg >= 60) pk_sh_action(arg);   /* [Shadowtrade] */
-        else if (arg == 40) pk_ec_open();
-        else if (arg == 41) { pk_ec = 0; pk_refocus(); }
+        if (arg == 40) pk_ec_open();
+        else if (arg == 41 || arg == 24) pk_trade_back();   /* (Back: as B) */
+        else if (arg == 22) { pk_import_close(); pk_refocus_on(I_PK_TRADE, 20); }
+        else if (!arg && pk_trade) { pk_trade_cancel(); pk_refocus_on(I_PK_TRADE, 0); }
         else if (arg >= 50 && arg < 60) pk_ec_pick(pk_ec_page * 7 + arg - 50);
         else if (arg == 20) pk_import_list();
-        else if (arg == 22) pk_import_close();
         else if (arg == 23) pk_import_do();
-        else if (arg == 24) { pk_import = 2; pk_refocus(); }
         else if (arg >= 30 && arg < 46) pk_import_file(arg - 30);
-        else if (arg >= 10) pk_online_action(arg);
         else if (arg == 1) pk_trade_confirm();
-        else if (pk_trade) pk_trade_cancel();
         else pk_trade_start();
     }
 }
@@ -826,7 +665,7 @@ static void pk_cell(float x, float y, int arg, const TbMon* m)
             const int national = pk_national(m->species);
             SDL_Texture* t = national <= 386 ? dx_sprite(national) : NULL;
             if (t) SDL_RenderCopyF(ren, t, NULL, &(SDL_FRect){x + 6, y + 2, 48, 48});
-            else text(F_TINY, x + s / 2, y + 14, C->label, 255, CENTER, tb_species_any(&tp, m->species) ? tb_species_any(&tp, m->species)->name : "?");
+            else text(F_TINY, x + s / 2, y + 14, C->label, 255, CENTER, tb_species_any(&tp, m->species) ? dl_show_as(DL_NAME, tb_species_any(&tp, m->species)->name) : "?");
             char lv[8]; snprintf(lv, sizeof lv, "L%d", m->level);
             text(F_TINY, x + 6, y + 40, C->muted, 255, LEFT, lv);
         }
@@ -851,14 +690,14 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
     const int national = pk_national(m->species);
     const DexMon* dm = dx_mon(national);
     char nick[64]; pk_utf8(m, nick, sizeof nick);
-    const char* species = sp ? sp->name : "?";
+    const char* species = sp ? dl_show_as(DL_NAME, sp->name) : "?";   /* (the names: the menu language's, dexlang.h) */
     /* the heading: sprite, the nickname (or the species), then the species and level, the types, the marks */
     SDL_Texture* t = national <= 386 && !m->egg ? dx_sprite(national) : NULL;
     if (t) SDL_RenderCopyF(ren, t, NULL, &(SDL_FRect){x, y, 96, 96});
     const float hx = x + 108;
     text(F_H2, hx, y + 2, C->text, 255, LEFT, m->egg ? "Egg" : nick[0] ? nick : species);
     char line[96];
-    snprintf(line, sizeof line, "%s  ·  Level %d", species, m->level);
+    snprintf(line, sizeof line, TRF("%s  ·  Level %d"), species, m->level);
     text(F_SMALL, hx, y + 40, C->muted, 255, LEFT, m->egg ? "" : line);
     float tx = hx;
     for (int k = 0; dm && k < 2; k++) if (dm->types[k][0]) {
@@ -871,7 +710,7 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
     if (m->egg) return;
 
     /* the stats (the Pokédex's bars): what the Pokémon has, with its IVs and EVs beside */
-    static const char* const STAT[6] = {"HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"};
+    static const char* const STAT[6] = {"HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed "};   /* (a space after: its own line in the language file, the stat is Initiative, not the settings' Speed = Tempo) */
     const float half = (w - 24) / 2, sy = y + 112;
     TbSet set; memset(&set, 0, sizeof set);
     set.species = (int16_t)m->species; set.nature = (int16_t)(m->rnd % 25);
@@ -882,10 +721,10 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
     for (int k = 0; k < 6; k++) {
         const float r = sy + 20 + k * 22;
         stat_bar(x, r, x + 76, half - 76 - 120, STAT[k], have[k], 400, ld->pal->play);
-        char iv[24]; snprintf(iv, sizeof iv, "IV %d  EV %d", m->ivs[k], m->evs[k]);
+        char iv[24]; snprintf(iv, sizeof iv, TRF("IV %d  EV %d"), m->ivs[k], m->evs[k]);
         text(F_TINY, x + half, r + 1, C->muted, 255, RIGHT, iv);
     }
-    char hp[32]; snprintf(hp, sizeof hp, "HP %d / %d", m->hp, m->max_hp);
+    char hp[32]; snprintf(hp, sizeof hp, TRF("HP %d / %d"), m->hp, m->max_hp);
     text(F_TINY, x, sy + 20 + 6 * 22 + 4, C->label, 255, LEFT, hp);
 
     /* the moves, then the facts */
@@ -899,192 +738,26 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
         const unsigned col = mv && mv->type[0] ? dx_type_color(mv->type) : C->muted;
         fill_round(mx + 6, r + 6, 14, 14, 7, col, 255);
         char name[48];
-        if (mv) snprintf(name, sizeof name, "%s", mv->name); else snprintf(name, sizeof name, "Move #%d", m->moves[k]);
+        if (mv) snprintf(name, sizeof name, "%s", dl_show_as(DL_MOVE, mv->name)); else snprintf(name, sizeof name, TRF("Move #%d"), m->moves[k]);
         text(F_SMALL, mx + 28, r + 3, C->label, 255, LEFT, name);
         if (mv && mv->pp) {
-            char pp[16]; snprintf(pp, sizeof pp, "PP %d", mv->pp + mv->pp * m->ups[k] / 5);
+            char pp[16]; snprintf(pp, sizeof pp, TRF("PP %d"), mv->pp + mv->pp * m->ups[k] / 5);
             text(F_TINY, mx + half - 12, r + 6, C->muted, 255, RIGHT, pp);
         }
     }
     const TbItem* it = m->item ? tb_item_any(&tp, m->item) : NULL;
     const char* ability = "—";
-    for (int a = 0; sp && a < sp->nab; a++) if (sp->ab[a].slot == m->ability) ability = sp->ab[a].name;
-    char nature[64]; tb_nature_label((int)(m->rnd % 25), nature, sizeof nature);
+    for (int a = 0; sp && a < sp->nab; a++) if (sp->ab[a].slot == m->ability) ability = dl_show_as(DL_ABILITY, sp->ab[a].name);
+    char nature[64]; tp_nature((int)(m->rnd % 25), nature, sizeof nature);
     const char* ball = "—";
-    for (int b = 0; b < tp.nballs; b++) if (tp.balls[b].id == m->ball) ball = tp.balls[b].name;
+    for (int b = 0; b < tp.nballs; b++) if (tp.balls[b].id == m->ball) ball = dl_show_as(DL_ITEM, tp.balls[b].name);
     char fr[16]; snprintf(fr, sizeof fr, "%d", m->friendship);
     const char* const FACT_L[5] = {"Item", "Ability", "Nature", "Friendship", "Ball"};
-    const char* const FACT[5] = {m->item ? (it ? it->name : "?") : "None", ability, nature, fr, ball};
+    const char* const FACT[5] = {m->item ? (it ? dl_show_as(DL_ITEM, it->name) : "?") : "None", ability, nature, fr, ball};
     float fy = sy + 20 + 4 * 30 + 10;
     for (int k = 0; k < 5; k++) {
         text(F_TINY, mx, fy + k * 20 + 1, C->muted, 255, LEFT, FACT_L[k]);
         text(F_TINY, mx + 92, fy + k * 20 + 1, C->label, 255, LEFT, FACT[k]);
-    }
-}
-
-/* ---------------------------------------------------------------- [Shadowtrade]
- * The PC's src/shadowtrade.js: a Wonder Trade for Shadow Pokémon. The journal and the server are
- * shadowtrade_client.c's, the save is shadowtrade_card.c's (the card, with a backup first), the rules and the conversion between
- * the games are shadowtrade_pool.c's and shadowtrade_convert.c's: all checked against the PC's code by launcher/test/shadowtrade-*.sh.
- * This page only asks. The server is spoken to through swonline.c's https connection (the certificate is checked: colo_post_json),
- * and nothing is sent to an address that isn't https. The journal is ORRE_DIR/shadowtrade/state.json, shared by both games; a
- * game's trades are finished while that game's page is open, so the other game's wait (nothing is lost: a Pokémon is in the
- * journal before it leaves the save, and comes back if the server never confirmed it). The network calls wait on this thread. */
-#include "shadowtrade_card.h"
-
-static ShClient pk_shc;
-static int pk_shc_ok;
-static ShCard pk_shcard[2];        /* by game: 0 Colosseum, 1 XD */
-static int pk_shcard_ok[2];
-static struct { int area, box, slot; const char* problem; char label[96]; } pk_sh_list[40];
-static int pk_sh_nlist;
-
-static int pk_sh_backup(void* user, const char* reason) { return pk_backup_of(user, reason); }
-static int pk_sh_http(void* user, const char* url, const char* body, int* status, char** reply, char* why, size_t n)
-{
-    (void)user;
-    const char* path = strstr(url, "/v1/shadowtrade/");
-    if (!path) { snprintf(why, n, "The Shadowtrade address is wrong."); return 0; }
-    *reply = colo_post_json(path, body, status, why, n);
-    return *reply != NULL;
-}
-static void pk_sh_log(void* env, const char* line) { (void)env; colo_log("launcher: %s\n", line); }
-/* what the game takes: the chosen game's settings (the other game's wait until its page is open, and tell the server it takes none) */
-static int pk_sh_takes(void* env, int xd, int what)
-{
-    (void)env;
-    if (xd != (this_xd() ? 1 : 0)) return 0;
-    return what == 0 ? row_on("generation4Pokemon") : what == 1 ? row_on("generation6Pokemon") : row_on("generation7Pokemon");
-}
-static void pk_sh_rand(void* env, uint8_t* out, size_t n) { (void)env; randomGet(out, n); }
-static int64_t pk_sh_now(void* env) { (void)env; return (int64_t)time(NULL) * 1000; }
-static ShAccess* pk_sh_access_for(void* user, int xd) { (void)user; return xd == (this_xd() ? 1 : 0) && pk_shcard_ok[xd] ? &pk_shcard[xd].access : NULL; }
-
-/* this game's card and the journal, made when the page is opened */
-static void pk_sh_prepare(void)
-{
-    const int xd = this_xd() ? 1 : 0;
-    char path[460];
-    if (pk_shcard_ok[xd]) sh_card_close(&pk_shcard[xd]);
-    save_dat_path(path, sizeof path);
-    sh_card_open(&pk_shcard[xd], path, xd, pk_sh_backup, gm);
-    pk_shcard_ok[xd] = 1;
-    if (pk_shc_ok) return;
-    memset(&pk_shc, 0, sizeof pk_shc);
-    mkdir(ORRE_DIR "/shadowtrade", 0755);
-    snprintf(pk_shc.folder, sizeof pk_shc.folder, "%s", ORRE_DIR "/shadowtrade");
-    colo_online_server_url(pk_shc.url, sizeof pk_shc.url);
-    pk_shc.http = (ShHttp){ NULL, pk_sh_http };
-    pk_shc.log = pk_sh_log; pk_shc.takes = pk_sh_takes; pk_shc.rand_bytes = pk_sh_rand; pk_shc.now_ms = pk_sh_now;
-    sh_client_open(&pk_shc);
-    pk_shc_ok = 1;
-}
-
-static void pk_sh_sync(void)
-{
-    colo_online_net(1);
-    sh_client_sync(&pk_shc, pk_sh_access_for, NULL);
-    pk_read();   /* (what arrived is in the save now) */
-}
-
-/* the Shadow Pokémon of this game's save: the ones that can go first, then why the others can't */
-static void pk_sh_build_list(void)
-{
-    pk_sh_nlist = 0;
-    ShAccess* a = pk_sh_access_for(NULL, this_xd() ? 1 : 0);
-    ShCtx* ctx = a ? a->read(a->user) : NULL;
-    if (!ctx) return;
-    for (int pass = 0; pass < 2; pass++)
-        for (int area = 0; area < 2; area++)
-            for (int box = 0; box < (area ? pks.nbox : 1); box++)
-                for (int slot = 0; slot < (area ? TB_BOX : TB_PARTY); slot++) {
-                    const TbMon* m = area ? &pks.box[box].mon[slot] : &pks.party[slot];
-                    if (!m->species || !m->shadow || pk_sh_nlist >= 40) continue;
-                    const char* problem = sh_offer_problem(ctx, area ? SH_AREA_BOX : SH_AREA_PARTY, box, slot);
-                    if ((problem != NULL) != pass) continue;
-                    char nick[40];
-                    pk_utf8(m, nick, sizeof nick);
-                    const TbSpecies* sp = tb_species_any(&tp, m->species);
-                    char where[24];
-                    if (area) snprintf(where, sizeof where, "box %d", box + 1); else snprintf(where, sizeof where, "party");
-                    snprintf(pk_sh_list[pk_sh_nlist].label, sizeof pk_sh_list[0].label, "%s (%s)  L%d  %s", nick[0] ? nick : sp ? sp->name : "?", sp ? sp->name : "?", m->level, where);
-                    pk_sh_list[pk_sh_nlist].area = area ? SH_AREA_BOX : SH_AREA_PARTY; pk_sh_list[pk_sh_nlist].box = box; pk_sh_list[pk_sh_nlist].slot = slot;
-                    pk_sh_list[pk_sh_nlist++].problem = problem;
-                }
-}
-
-static void pk_sh_action(int arg)
-{
-    if (arg == 60) {
-        if (pk_state != 1) { say("Your save has to exist first: play and save the game once."); return; }
-        if (!tp_ready()) { say("%s", tp_why); return; }
-        pk_sh_prepare();
-        pk_sh = 1; pk_refocus();
-        pk_sh_sync();
-    } else if (arg == 61) { pk_sh_sync(); say("Checked the Shadowtrade server."); }
-    else if (arg == 62) { pk_sh_build_list(); pk_sh = 2; pk_refocus(); }
-    else if (arg == 63) { pk_sh = 1; pk_refocus(); }
-    else if (arg == 64) { pk_sh = 0; pk_refocus(); pk_read(); }
-    else if (arg >= 70 && arg < 100) {
-        const Json* journal = j_get(pk_shc.state, "journal");
-        char err[400];
-        if (!journal || arg - 70 >= journal->n) return;
-        colo_online_net(1);
-        if (sh_client_cancel(&pk_shc, j_text(journal->v[arg - 70], "tradeId", ""), pk_sh_access_for, NULL, err, sizeof err)) say("Cancelled: the Pokémon comes back to your save.");
-        else say("%s", err);
-        pk_read();
-    } else if (arg >= 100 && arg < 140) {
-        const int k = arg - 100;
-        char err[400];
-        if (k >= pk_sh_nlist) return;
-        if (pk_sh_list[k].problem) { say("%s", pk_sh_list[k].problem); return; }
-        ShAccess* a = pk_sh_access_for(NULL, this_xd() ? 1 : 0);
-        if (!a) return;
-        colo_online_net(1);
-        if (sh_client_offer(&pk_shc, a, pk_sh_list[k].area, pk_sh_list[k].box, pk_sh_list[k].slot, err, sizeof err)) say("Sent: it is in the pool now, and what another trainer sends comes back to you.");
-        else say("%s", err);
-        pk_read();
-        pk_sh = 1; pk_refocus();
-    }
-}
-
-static void pk_sh_draw(float sx, float sy, float sw)
-{
-    const float x = sx + 32, top = sy + 20;   /* (the title is draw_pokemon's) */
-    if (pk_sh == 2) {
-        pk_corner(sx, sw, top, 63, "Back");
-        text_wrap(F_SMALL, x, top + 46, sw - 64, C->muted, 255,
-                  "Choose the Shadow Pokémon to send. It leaves your save for the pool, and the one another trainer sent comes back in its place. One that was traded in to you can go on; one that was edited can't. Your save is backed up first.", 1);
-        if (!pk_sh_nlist) text(F_BODY, x, top + 130, C->muted, 255, LEFT, "There is no Shadow Pokémon in this save.");
-        for (int k = 0; k < pk_sh_nlist && k < 7; k++) {
-            const float y = top + 110 + k * 60;
-            const char* problem = pk_sh_list[k].problem;
-            pk_list_row(x, y, sw - 64, C->group, problem ? C->muted : C->text, fit(F_BODY, pk_sh_list[k].label, 560),
-                        problem ? fit(F_TINY, problem, sw - 64 - 32) : NULL, 100 + k, problem ? NULL : "Send");
-        }
-        return;
-    }
-    pk_corner(sx, sw, top, 64, "Back");
-    button(I_PK_TRADE, 62, sx + sw - 32 - 150 - 250, top - 4, 230, 38, "Send a Shadow Pokémon", 1);
-    button(I_PK_TRADE, 61, sx + sw - 32 - 150 - 250 - 190, top - 4, 170, 38, "Check again", 1);
-    text_wrap(F_SMALL, x, top + 46, sw - 64, C->muted, 255,
-              "Swap a Shadow Pokémon with another trainer's, from either game. Yours is written into a journal before it leaves your save, and comes back if the server never confirms it: it is never in two places or lost on the way. The server is reached over https only.", 1);
-    const Json* journal = pk_shc_ok ? j_get(pk_shc.state, "journal") : NULL;
-    if (!journal || !journal->n) { text(F_BODY, x, top + 130, C->muted, 255, LEFT, "No trade under way."); return; }
-    static const struct { const char* stage; const char* text; } STAGES[] = {
-        { "taking", "being taken out of your save" }, { "taken", "out of your save, not sent yet" }, { "waiting", "waiting for another trainer" },
-        { "received", "arrived, going into your save" }, { "giving", "going into your save" }, { "given", "in your save, telling the server" } };
-    for (int i = 0; i < journal->n && i < 7; i++) {
-        const Json* e = journal->v[i];
-        const char* stage = j_text(e, "stage", "");
-        const Json* sm = j_get(j_get(e, "sent"), "summary");
-        char label[160], state[100] = "";
-        const TbSpecies* sp = tb_species_any(&tp, (int)j_number(sm, "species", 0));
-        snprintf(label, sizeof label, "%s  %s  L%d  (%s)", j_text(e, "game", "") [0] == 'x' ? "XD" : "Colosseum", j_text(sm, "nickname", sp ? sp->name : "?"), (int)j_number(sm, "level", 0), sp ? sp->name : "?");
-        for (size_t k = 0; k < sizeof STAGES / sizeof *STAGES; k++) if (!strcmp(STAGES[k].stage, stage)) snprintf(state, sizeof state, "%s", STAGES[k].text);
-        const float y = top + 110 + i * 60;
-        pk_list_row(x, y, sw - 64, C->group, C->text, fit(F_BODY, label, 560), fit(F_TINY, j_truthy(e, "message") ? j_text(e, "message", "") : state, sw - 64 - 32 - 200),
-                    70 + i, !strcmp(stage, "taken") || !strcmp(stage, "waiting") ? "Cancel" : NULL);
     }
 }
 
@@ -1093,8 +766,7 @@ static void draw_pokemon(void)
     float sx, sy, sw, sh;
     sheet(&sx, &sy, &sw, &sh);
     const float x = sx + 32, top = sy + 20;
-    if (pk_online == 2) pk_online_tick();
-    page_title(x, top, pk_sh ? "Shadowtrade" : pk_online ? "Online trade" : pk_import ? "Import" : pk_trade ? "Trade" : "Pokémon", NULL);   /* [Shadowtrade] */
+    page_title(x, top, pk_import ? "Import" : pk_trade ? "Trade" : "Pokémon", NULL);
     if (pk_state != 1) {
         text_wrap(F_BODY, x, top + 52, sw - 64, C->muted, 255,
                   pk_state < 0 ? "Your save can't be read. Restore a backup from the Saves tab."
@@ -1108,7 +780,6 @@ static void draw_pokemon(void)
         pk_ec_draw(x, top, sw);
         return;
     }
-    if (pk_sh) { pk_sh_draw(sx, sy, sw); return; }   /* [Shadowtrade] */
     if (pk_import == 1) {
         text_wrap(F_BODY, x, top + 52, sw - 64, C->label, 255,
                   "Pick a save to copy a Pokémon from: a GBA (Ruby, Sapphire, Emerald, FireRed, LeafGreen), DS (Diamond, Pearl, Platinum, Black, White and the second ones) or decrypted 3DS save (X, Y, Omega Ruby, Alpha Sapphire, Sun, Moon, Ultra Sun, Ultra Moon). Copy it into sdmc:/switch/orre-launcher/import/ first. "
@@ -1126,7 +797,6 @@ static void draw_pokemon(void)
         button(I_PK_TRADE, 24, x + 280, top + 370, 140, 48, "Back", 1);
         return;
     }
-    if (pk_online == 1 || (pk_online == 2 && pk_trade != 4)) { pk_online_draw(x, top, sw); return; }
     if (pk_trade == 3) {   /* both are picked: asking */
         text(F_BODY, x, top + 50, C->label, 255, LEFT, "Swap these two? Each save is backed up first.");
         const float w = (sw - 64 - 40) / 2;
@@ -1139,18 +809,17 @@ static void draw_pokemon(void)
     }
     TbSave* v = pkv();
     char who[96];
-    if (pk_trade == 4) snprintf(who, sizeof who, "Choose the Pokémon to offer.  B: back");
-    else if (pk_import) snprintf(who, sizeof who, "%s, %s: choose a Pokémon.  B: back", pk_dim ? ds_import_game(pk_dim) : tb_import_game(pk_im), pk_dim ? ds_import_trainer(pk_dim) : tb_import_trainer(pk_im));
-    else if (pk_trade) snprintf(who, sizeof who, "Choose a Pokémon from %s's save.  B: back", pk_trade == 1 ? gm->name : other->name);
+    if (pk_import) snprintf(who, sizeof who, TRF("%s, %s: choose a Pokémon.  B: back"), pk_dim ? ds_import_game(pk_dim) : tb_import_game(pk_im), pk_dim ? ds_import_trainer(pk_dim) : tb_import_trainer(pk_im));
+    else if (pk_trade) snprintf(who, sizeof who, TRF("Choose a Pokémon from %s's save.  B: back"), pk_trade == 1 ? gm->name : other->name);
     else snprintf(who, sizeof who, "%s", pks.trainer);
     text(F_SMALL, x + (pk_trade ? 120 : 140), top + 9, C->muted, 255, LEFT, who);
     if (pk_import) pk_corner(sx, sw, top, 22, "Cancel");
     else if (pk_trade) pk_corner(sx, sw, top, 0, "Cancel");
     else {   /* the ways into the other views, from the right edge to the left, 170 apart */
         const struct { int arg; const char* label; int shown; } ways[] = {
-            {0, "Trade", other != NULL}, {10, "Online", 1}, {20, "Import", 1}, {60, "Shadowtrade", 1}, {40, "e-Reader", !this_xd()}};   /* [Shadowtrade] */
+            {0, "Trade", other != NULL}, {20, "Import", 1}, {40, "e-Reader", !this_xd()}};
         float bx = sx + sw - 32 - 150;
-        for (int k = 0; k < 5; k++) if (ways[k].shown) { button(I_PK_TRADE, ways[k].arg, bx, top - 4, 150, 38, ways[k].label, 1); bx -= 170; }
+        for (int k = 0; k < 3; k++) if (ways[k].shown) { button(I_PK_TRADE, ways[k].arg, bx, top - 4, 150, 38, ways[k].label, 1); bx -= 170; }
     }
 
     const float lw = 420, by = top + 48;
@@ -1166,6 +835,6 @@ static void draw_pokemon(void)
     for (int k = 0; k < TB_BOX; k++) pk_cell(x + 20 + (k % 6) * 64, gy + 10 + (k / 6) * 64, 100 + k, &v->box[pk_box].mon[k]);
 
     pk_detail(pk_mon(pk_sel), x + lw + 28, by, sx + sw - 32 - (x + lw + 28));
-    if (tp_state != 1) text(F_TINY, x, sy + sh - 28, C->muted, 255, LEFT, "Names and moves come from battle/data.txt (the team builder's data).");
+    if (tp_state != 1) text(F_TINY, x, sy + sh - 28, C->muted, 255, LEFT, "Names and moves come from battle/data.txt (the Pokémon editor's data).");
     if (tp_modal) tp_draw_modal();   /* (the editor) */
 }

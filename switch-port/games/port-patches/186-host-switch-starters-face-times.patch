@@ -1,0 +1,71 @@
+# why (Switch): the player says the starter picker's faces "take a moment"; the log said nothing about how long. With
+# COLO_STARTERS_LOG=1 the picker now logs when the page the cursor shows has all its faces and when a quarter, half,
+# three quarters and all of the Pokemon have theirs, in ms from the question and in the menu daemon's frames, so a run on
+# the console (or Citron) gives the numbers a change to the faces' loading is measured by. Logging only; the PC unchanged.
+diff --git a/host/starters.c b/host/starters.c
+--- a/host/starters.c
++++ b/host/starters.c
+@@ -848,12 +848,54 @@
+     PRINT(PANEL_X + 8, info_y + 46, 0xFFFFFF00u | (a * 0xB0 / 255), MSG(M_HINT));
+ }
+ 
++#ifdef __SWITCH__
++/* COLO_STARTERS_LOG=1: how long the faces take from the question on (wall clock and the menu daemon's frames): when the
++ * page the cursor shows has all its faces, and when a quarter, half, three quarters and all of the Pokemon have theirs
++ * (a face copied, or none to show). Logging only. */
++#include <time.h>
++static double ft_t0;
++static u32 ft_frames, ft_step;
++static int ft_page;
++static double ft_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
++static void face_times_start(void)
++{
++    ft_t0 = ft_now(); ft_frames = 0; ft_step = 0; ft_page = 0;
++    if (logging()) colo_log("starters: asking, %u Pokemon to choose from\n", pool_n);
++}
++static void face_times(void)
++{
++    if (!logging() || ft_step > 4 || !pool_n) return;
++    ft_frames++;
++    u32 shown = 0, page = 0, done = 0;
++    for (s32 r = 0; r < ROWS; r++)
++        for (s32 c = 0; c < COLS; c++) {
++            s32 i = (pick.top + r) * COLS + c;
++            if (i >= (s32)pool_n) break;
++            shown++; page += faces[pool[i]] != 0;
++        }
++    for (u32 i = 0; i < pool_n; i++) done += faces[pool[i]] != 0;
++    if (!ft_page && page == shown) {
++        ft_page = 1;
++        colo_log("starters: the page's %u faces after %.0f ms (%u frames)\n", shown, ft_now() - ft_t0, ft_frames);
++    }
++    while (ft_step <= 4 && done * 4 >= pool_n * ft_step) {
++        if (ft_step) colo_log("starters: %u of %u faces after %.0f ms (%u frames)\n", done, pool_n, ft_now() - ft_t0, ft_frames);
++        ft_step++;
++    }
++}
++#define FACE_TIMES() face_times()
++#define FACE_TIMES_START() face_times_start()
++#else
++#define FACE_TIMES() ((void)0)
++#define FACE_TIMES_START() ((void)0)
++#endif
++
+ /* The menu daemon's pass, before the windows: faces loaded, and the picker under the windows. */
+ extern void __real_menuOffScreenDraw(void);
+ void __wrap_menuOffScreenDraw(void)
+ {
+     __real_menuOffScreenDraw();
+-    if (pick.loading) load_faces();
++    if (pick.loading) { load_faces(); FACE_TIMES(); }
+ #if !COLO_XD
+     { extern void colo_player_draw(void); colo_player_draw(); }   /* Play as's picker (host/player.c) */
+ #else
+@@ -1009,6 +1051,7 @@
+     pick.top = pick.at / COLS - 1;
+     keep_cursor_shown();
+     pick.loading = 1;   /* from the question on, so the first page is there when the picker opens */
++    FACE_TIMES_START();
+     begin_or_choose();
+     pick.loading = 0;
+     wait_for_faces();

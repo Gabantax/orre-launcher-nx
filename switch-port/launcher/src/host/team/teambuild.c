@@ -1,16 +1,16 @@
-/* Online battles' parties and rooms (teambuild.h): src/team-sets.js, src/parties.js and src/formats.js in C. */
+/* The save's Pokémon and what can be done with them (teambuild.h): the PC launcher's save code in C. */
 #include "teambuild.h"
 #ifdef __SWITCH__
 #include "launcher_text.h"   /* (LNC_GAME_*: what the pinned game can do, gen.js) */
 #else                        /* (the PC tests: everything on) */
 #define LNC_GAME_BALLS 16
-#define LNC_GAME_PICKTIME 1
-#define LNC_GAME_MOVECOMBOS 1
 #endif
 #include "bytes.h"
+#include "words.h"   /* (its messages in the menu language) */
 #include "fsutil.h"
 #include "gamenums.h"
-#include "launcher_tables.h"   /* the PC launcher's lists, made by gen.js (tables.js): RESTRICTED, MECH, FORMS, GROWTH_NAMES, G3_ORDERS, GBA_*... */
+#include "launcher_tables.h"   /* the PC launcher's lists, made by gen.js (tables.js): FORMS, GROWTH_NAMES, G3_ORDERS, GBA_*... */
+#include "colo_sha1.h"   /* sha1 (shared with save/gciimport.c) */
 #include <dirent.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -71,8 +71,8 @@ int tb_load(TbData* d, const char* path, char* why, size_t why_n)
         memset(d->g[g].it_index, 0xff, sizeof d->g[g].it_index);
     }
     d->text = fs_read_all(path, NULL);
-    if (!d->text) { snprintf(why, why_n, "no team builder data (%s): make it on a PC with switch-port/sd-extras.js", path); return 0; }
-    if (strncmp(d->text, "TB\t1", 4)) { snprintf(why, why_n, "%s is from another sd-extras.js: make it again", path); free(d->text); d->text = NULL; return 0; }
+    if (!d->text) { snprintf(why, why_n, words("no team builder data (%s): make it on a PC with switch-port/sd-extras.js"), path); return 0; }
+    if (strncmp(d->text, "TB\t1", 4)) { snprintf(why, why_n, words("%s is from another sd-extras.js: make it again"), path); free(d->text); d->text = NULL; return 0; }
     int caps[TB_NGEN][3] = {{0}};
     TbGen* g = NULL;
     int gi = -1;
@@ -139,7 +139,7 @@ int tb_load(TbData* d, const char* path, char* why, size_t why_n)
         }
         line = next;
     }
-    if (!d->g[TB_G3].nsp) { snprintf(why, why_n, "%s has no Pokémon: make it again with switch-port/sd-extras.js", path); tb_free(d); return 0; }
+    if (!d->g[TB_G3].nsp) { snprintf(why, why_n, words("%s has no Pokémon: make it again with switch-port/sd-extras.js"), path); tb_free(d); return 0; }
     return 1;
 nomem:
     snprintf(why, why_n, "not enough memory for the team builder's data");
@@ -207,9 +207,13 @@ const char* tb_learns(const TbData* d, int generation, int fairy, int species, i
 /* ------------------------------------------------------------------ sets (team-sets.js) */
 const char* const TB_STATS[6] = {"HP", "Atk", "Def", "SpA", "SpD", "Spe"};
 const char* const TB_STAT_NAMES[6] = {"HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed"};
-const char* const TB_NATURES[25] = {"Hardy", "Lonely", "Brave", "Adamant", "Naughty", "Bold", "Docile", "Relaxed", "Impish", "Lax",
-    "Timid", "Hasty", "Serious", "Jolly", "Naive", "Modest", "Mild", "Quiet", "Bashful", "Rash",
-    "Calm", "Gentle", "Sassy", "Careful", "Quirky"};
+/* (PKNAME: the menu language's names come from the player's language pack, ui/dexlang.h, not from launcher/i18n-template.js) */
+#ifndef PKNAME
+#define PKNAME(s) (s)
+#endif
+const char* const TB_NATURES[25] = {PKNAME("Hardy"), PKNAME("Lonely"), PKNAME("Brave"), PKNAME("Adamant"), PKNAME("Naughty"), PKNAME("Bold"), PKNAME("Docile"), PKNAME("Relaxed"), PKNAME("Impish"), PKNAME("Lax"),
+    PKNAME("Timid"), PKNAME("Hasty"), PKNAME("Serious"), PKNAME("Jolly"), PKNAME("Naive"), PKNAME("Modest"), PKNAME("Mild"), PKNAME("Quiet"), PKNAME("Bashful"), PKNAME("Rash"),
+    PKNAME("Calm"), PKNAME("Gentle"), PKNAME("Sassy"), PKNAME("Careful"), PKNAME("Quirky")};
 static const int NATURE_STATS[5] = {1, 2, 5, 3, 4};
 #define EV_MAX 252
 #define EV_TOTAL 510
@@ -217,8 +221,6 @@ static const int NATURE_STATS[5] = {1, 2, 5, 3, 4};
 #define MOVE_LAST 0x162
 #define BALLS LNC_GAME_BALLS
 #define BALL 4
-#define TRAINER 0u
-#define PP_UPS 3
 #define HIDDEN_ABILITY 2
 static const int FAIRY_MOVES[7] = {577, 580, 586, 587, 588, 608, 611};
 static int fairy_move(int id) { for (int i = 0; i < 7; i++) if (FAIRY_MOVES[i] == id) return 1; return 0; }
@@ -229,9 +231,6 @@ int tb_valid_species(int id, int generation)
         || (generation >= 6 && id >= 520 && id <= 791) || (generation >= 7 && id >= 792 && id <= 887);
 }
 int tb_last_move(int generation) { return generation >= 7 ? 745 : generation >= 6 ? 624 : generation >= 4 ? 470 : MOVE_LAST; }
-int tb_species_generation(int id) { return id >= 792 && id <= 887 ? 7 : id >= 520 && id <= 791 ? 6 : id >= 413 && id <= 519 ? 4 : 3; }
-int tb_move_generation(int id) { return id > 624 && id <= 745 ? 7 : id > 470 && id <= 624 && !fairy_move(id) ? 6 : id > MOVE_LAST && id <= 470 ? 4 : 3; }
-int tb_item_generation(int id) { return id >= 0x2EC && id <= 0x30F ? 7 : id >= 0x28A && id <= 0x2EB ? 6 : id == 175 || (id >= 0x224 && id <= 0x289) ? 4 : 3; }
 
 static int nature_effect(int nature, int* up, int* down)
 {
@@ -361,53 +360,6 @@ int tb_hp_spreads(const char* type, int fixed_power, int group, int16_t out[TB_H
     return n;
 }
 
-/* the set's name text for seedOf: its nickname's UTF-16 units */
-static uint32_t seed_of(const TbSet* s, int slot)
-{
-    char head[80];
-    snprintf(head, sizeof head, "%d:%d:%d:%s:%s:", slot, s->species, s->nature, s->gender == 'M' ? "M" : s->gender == 'F' ? "F" : "",
-             s->shiny ? "true" : "false");
-    uint32_t h = 2166136261u;
-    for (const char* p = head; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
-    for (int i = 0; i < s->nnick; i++) h = (h ^ s->nick[i]) * 16777619u;
-    return h;
-}
-
-uint32_t tb_personality(const TbSet* s, int ratio, int slot)
-{
-    uint32_t state = seed_of(s, slot);
-    if (!state) state = 0x9e3779b9u;
-#define NEXT() (state ^= state << 13, state ^= state >> 17, state ^= state << 5, state)
-    char g[2];
-    const int ng = tb_genders(ratio, g);
-    char wanted = 0;
-    for (int i = 0; i < ng; i++) if (g[i] == s->gender) wanted = s->gender;
-    for (int tries = 0; tries < 200000; tries++) {
-        const uint32_t low = NEXT() & 0xffff;
-        const uint32_t high = s->shiny ? (low ^ (TRAINER >> 16) ^ (TRAINER & 0xffff) ^ (NEXT() & 7)) : NEXT() >> 16;
-        const uint32_t pid = (high << 16) | low;
-        if (pid % 25 != (uint32_t)s->nature) continue;
-        if (!s->shiny && (((TRAINER >> 16) ^ (TRAINER & 0xffff) ^ high ^ low) < 8)) continue;
-        if (wanted && ng == 2 && (((low & 0xff) < (uint32_t)ratio) ? 'F' : 'M') != wanted) continue;
-        return pid;
-    }
-#undef NEXT
-    return (uint32_t)s->nature;
-}
-
-void tb_wire(const TbSet* s, int ratio, int slot, char* out, size_t n)
-{
-    size_t o = (size_t)snprintf(out, n, "[%d,%u,%u,%d,%d,%d,%d", s->species, tb_personality(s, ratio, slot), TRAINER, s->ball, s->ability,
-                                s->item, s->friendship);
-    for (int i = 0; i < 4 && o < n; i++) o += (size_t)snprintf(out + o, n - o, s->moves[i] ? ",%d,%d" : ",0,0", s->moves[i], PP_UPS);
-    for (int i = 0; i < 6 && o < n; i++) o += (size_t)snprintf(out + o, n - o, ",%d", s->ivs[i]);
-    for (int i = 0; i < 6 && o < n; i++) o += (size_t)snprintf(out + o, n - o, ",%d", s->evs[i]);
-    if (o < n) o += (size_t)snprintf(out + o, n - o, ",\"");
-    if (!s->nnick && o < n) o += (size_t)snprintf(out + o, n - o, "-");
-    for (int i = 0; i < s->nnick && o < n; i++) o += (size_t)snprintf(out + o, n - o, "%04x", s->nick[i]);
-    if (o < n) snprintf(out + o, n - o, "\"]");
-}
-
 void tb_nick_utf8(const TbSet* s, char* out, size_t n)
 {
     size_t o = 0;
@@ -438,913 +390,7 @@ void tb_nick_set(TbSet* s, const char* in)
     }
 }
 
-/* ------------------------------------------------------------------ room rules (formats.js) */
-const char* const TB_FORMAT_IDS[TBF_N] = {"casual", "orre", "hoenn", "gen3ou"};
-const char* const TB_FORMAT_NAMES[TBF_N] = {"Casual", "Orre Colosseum", "Hoenn Stadium", "Gen 3 OU"};
-const int TB_TURN_TIMES[8] = {0, 15, 30, 45, 60, 75, 90, 99};
-const int TB_BATTLE_TIMES[8] = {0, 5, 10, 15, 20, 30, 45, 60};
-const int TB_PICK_TIMES[8] = {0, 30, 45, 60, 90, 120, 180, 300};   /* formats.js PICK_TIMES */
-
-void tb_format_base(int format, TbRules* r)
-{
-    memset(r, 0, sizeof *r);
-    r->format = format; r->level = 50; r->size = 6; r->pool = TBP_ANY; r->soul_dew = 1; r->rules = 3; r->pick = TB_PICK_SECONDS;
-    if (format == TBF_ORRE) { r->level = 100; r->dbl = 1; r->size = 4; r->preview = 1; r->pool = TBP_RESTRICTED; r->soul_dew = 0;
-        r->species_clause = r->item_clause = 1; r->sleep = TBS_STADIUM; r->freeze = r->self_ko = r->last_mon = r->legal = 1; r->turn = 60; r->battle = 20; }
-    else if (format == TBF_HOENN) { r->level = 100; r->size = 3; r->preview = 1; r->pool = TBP_RESTRICTED; r->soul_dew = 0;
-        r->species_clause = r->item_clause = 1; r->sleep = TBS_STADIUM; r->freeze = r->self_ko = r->last_mon = r->legal = 1; r->turn = 60; r->battle = 20; }
-    else if (format == TBF_GEN3OU) { r->level = 100; r->pool = TBP_OU; r->species_clause = 1; r->sleep = TBS_SMOGON;
-        r->freeze = r->hide_hp = r->ohko = r->evasion = r->smogon_bans = r->legal = 1; r->turn = 60; r->battle = 30; }
-}
-
-static int timer_ok(int v, int lo, int hi) { return v == 0 || (v >= lo && v <= hi); }
-/* ---- mechanics (MECH in launcher_tables.h, from src/mechanics.js MECHANICS in its order: a bit of the game's features (-1: none, the
- * launcher's own), the generation whose rules have it, whether the game's engine plays it (rules of generation 4 or later)) */
-enum { MECH_N = sizeof MECH / sizeof MECH[0], M_GEN6TYPES = 2, M_GEN6STATS = 3, M_ITEMS = 16, M_HIDDEN = 17, M_MEGA = 18, M_ZMOVES = 19, M_GEN7STATS = 20, M_GEN7ITEMS = 26 };
-
-/* mechanics.js choose: the rules' preset (generation 4 and later), the changes on top, Gen 6 types as `fairy` says */
-_Static_assert(MECH_N == 28 && sizeof "x" == 2, "mechanics.js lists 28");
-static unsigned mech_chosen(const TbRules* r, int with_changes)
-{
-    unsigned on = 0;
-    for (int i = 0; i < MECH_N; i++) if (MECH[i].gen <= r->rules && r->rules >= 4) on |= 1u << i;
-    if (with_changes) on = (on | r->mech_on) & ~r->mech_off;
-    if (with_changes) on = r->fairy ? on | 1u << M_GEN6TYPES : on & ~(1u << M_GEN6TYPES);
-    for (int i = 0; i < MECH_N; i++) if (MECH[i].engine && r->rules < 4) on &= ~(1u << i);
-    return on;
-}
-static void mech_of(unsigned on, TbMech* m)
-{
-    m->features = 0;
-    for (int i = 0; i < MECH_N; i++) if (on >> i & 1 && MECH[i].bit >= 0) m->features |= 1u << MECH[i].bit;
-    m->stats = on >> M_GEN7STATS & 1 ? 7 : on >> M_GEN6STATS & 1 ? 6 : 0;
-    m->hidden = on >> M_HIDDEN & 1;
-    m->fairy = on >> M_GEN6TYPES & 1;
-}
-int tb_mech(const TbRules* r, TbMech* now, TbMech* preset)
-{
-    TbMech a, b;
-    mech_of(mech_chosen(r, 1), &a);
-    mech_of(mech_chosen(r, 0), &b);
-    if (now) *now = a;
-    if (preset) *preset = b;
-    return a.features != b.features || a.stats != b.stats || a.hidden != b.hidden || a.fairy != b.fairy;
-}
-/* formats.js mechanicsText: ", "-less pieces, " · " apart; the room's changes by their names */
-static size_t mech_text(const TbRules* r, char* out, size_t n, const char* sep, int first)
-{
-    size_t o = 0;
-    for (int i = 0; i < MECH_N; i++) if (i != M_GEN6TYPES && ((r->mech_on | r->mech_off) >> i & 1) && o < n)
-        o += (size_t)snprintf(out + o, n - o, "%s%s%s", first && !o ? "" : sep, r->mech_on >> i & 1 ? "" : "no ", MECH[i].name);
-    return o;
-}
-
-void tb_rules_normalize(TbRules* r)
-{
-    TbRules base;
-    if (r->format < 0 || r->format >= TBF_N) r->format = TBF_CASUAL;
-    tb_format_base(r->format, &base);
-    if (r->level != 50 && r->level != 100) r->level = base.level;
-    if (r->format == TBF_CASUAL) {
-        const int keep_level = r->level, size = r->size == 3 || r->size == 6 ? r->size : base.size;
-        const int turn = r->turn, battle = r->battle, pick = r->pick, rules = r->rules, fairy = r->fairy, stage = r->stage;
-        const unsigned mech_on = r->mech_on, mech_off = r->mech_off;
-        *r = base; r->mech_on = mech_on; r->mech_off = mech_off; r->level = keep_level; r->size = size; r->turn = turn; r->battle = battle; r->pick = pick; r->rules = rules; r->fairy = fairy; r->stage = stage;
-    } else {
-        r->dbl = r->dbl ? 1 : 0;
-        const int ok = r->dbl ? (r->size == 4 || r->size == 6) : (r->size == 3 || r->size == 6);
-        if (!ok) r->size = (r->dbl ? (base.size == 4 || base.size == 6) : (base.size == 3 || base.size == 6)) ? base.size : r->dbl ? 4 : 3;
-        if (r->pool < 0 || r->pool > TBP_OU) r->pool = base.pool;
-        if (r->sleep < 0 || r->sleep > TBS_SMOGON) r->sleep = base.sleep;
-    }
-    if (!timer_ok(r->turn, 10, 99)) r->turn = base.turn;
-    if (!timer_ok(r->battle, 1, 99)) r->battle = base.battle;
-    if (!LNC_GAME_PICKTIME || !timer_ok(r->pick, 10, 600)) r->pick = base.pick;   /* (an older game always gives 90 s) */
-    if (r->rules != 3 && r->rules != 4 && r->rules != 6 && r->rules != 7) r->rules = 3;
-    r->fairy = r->fairy < 0 ? r->rules >= 6 : r->fairy != 0;   /* unset (-1): with X and Y's rules */
-    if (r->stage < 0) r->stage = 0;
-}
-
-int tb_rules_json(const TbRules* r, char* out, size_t n)
-{
-    static const char* const POOL[4] = {"any", "restricted", "legends", "ou"}, *const SLEEP[3] = {"off", "stadium", "smogon"};
-#define B(x) ((x) ? "true" : "false")
-    return snprintf(out, n, "{\"format\":\"%s\",\"level\":%d,\"battle\":\"%s\",\"size\":%d,\"preview\":%s,\"pool\":\"%s\",\"soulDew\":%s,"
-                    "\"speciesClause\":%s,\"itemClause\":%s,\"sleep\":\"%s\",\"freeze\":%s,\"selfKO\":%s,\"lastMon\":%s,\"hideHp\":%s,"
-                    "\"ohko\":%s,\"evasion\":%s,\"smogonBans\":%s,\"legal\":%s,\"turnTime\":%d,\"battleTime\":%d,\"pickTime\":%d,\"battleRules\":%d,"
-                    "\"fairy\":%s,\"stage\":%d}",
-                    TB_FORMAT_IDS[r->format], r->level, r->dbl ? "double" : "single", r->size, B(r->preview), POOL[r->pool], B(r->soul_dew),
-                    B(r->species_clause), B(r->item_clause), SLEEP[r->sleep], B(r->freeze), B(r->self_ko), B(r->last_mon), B(r->hide_hp),
-                    B(r->ohko), B(r->evasion), B(r->smogon_bans), B(r->legal), r->turn, r->battle, r->pick, r->rules, B(r->fairy), r->stage);
-#undef B
-}
-
-int tb_rules_line(const TbRules* r, char* out, size_t n)
-{
-    if (!(r->preview || r->dbl || r->sleep || r->freeze || r->self_ko || r->last_mon || r->hide_hp || r->turn || r->battle)) { if (n) out[0] = 0; return 0; }
-    const int o = snprintf(out, n, "rules double=%d sleep=%d freeze=%d selfko=%d lastmon=%d hp=%d turn=%d battle=%d", r->dbl, r->sleep, r->freeze,
-                           r->self_ko, r->last_mon, r->hide_hp, r->turn, r->battle);
-    /* with team preview, the seconds to choose (0: no limit; a game from before it gives 90) */
-    if (r->preview && o > 0 && (size_t)o < n) snprintf(out + o, n - (size_t)o, " picktime=%d", r->pick);
-    return 1;
-}
-
-int tb_to_win(int best_of) { return (best_of == 3 || best_of == 5 ? best_of : 1) / 2 + 1; }
-
-static const char* const POOL_TEXT[4] = {"all Pokémon allowed", "no box legendaries or mythical Pokémon", "no legendary or mythical Pokémon", "no Ubers"};
-static const char* const SLEEP_TEXT[3] = {"no sleep clause", "sleep clause", "sleep clause (Smogon's: Rest doesn't count)"};
-static const char* const RULES_NAMES[8] = {0, 0, 0, 0, "Diamond and Pearl battle rules", 0, "X and Y battle rules", "Sun and Moon battle rules"};
-
-/* one setting as the room list says it (DESCRIBE), by its place in SETTINGS */
-enum { K_LEVEL, K_BATTLE, K_SIZE, K_PREVIEW, K_POOL, K_SOULDEW, K_SPECIES, K_ITEM, K_SLEEP, K_FREEZE, K_SELFKO, K_LASTMON, K_HIDEHP,
-       K_OHKO, K_EVASION, K_SMOGON, K_LEGAL, K_TURN, K_BTIME, K_PICK, K_N };
-static int setting(const TbRules* r, int k)
-{
-    const int v[K_N] = {r->level, r->dbl, r->size, r->preview, r->pool, r->soul_dew, r->species_clause, r->item_clause, r->sleep,
-                        r->freeze, r->self_ko, r->last_mon, r->hide_hp, r->ohko, r->evasion, r->smogon_bans, r->legal, r->turn, r->battle, r->pick};
-    return v[k];
-}
-static void say(const TbRules* r, int k, int v, char* out, size_t n)
-{
-    switch (k) {
-    case K_LEVEL: snprintf(out, n, "Level %d", v); break;
-    case K_BATTLE: snprintf(out, n, v ? "double battles" : "single battles"); break;
-    case K_SIZE: if (r->preview) snprintf(out, n, "bring 6, pick %d", v); else snprintf(out, n, "%d each", v); break;
-    case K_PREVIEW: snprintf(out, n, v ? "team preview" : "no team preview"); break;
-    case K_POOL: snprintf(out, n, "%s", POOL_TEXT[v & 3]); break;
-    case K_SOULDEW: snprintf(out, n, v ? "Soul Dew allowed" : "no Soul Dew"); break;
-    case K_SPECIES: snprintf(out, n, v ? "species clause" : "no species clause"); break;
-    case K_ITEM: snprintf(out, n, v ? "item clause" : "no item clause"); break;
-    case K_SLEEP: snprintf(out, n, "%s", SLEEP_TEXT[v % 3]); break;
-    case K_FREEZE: snprintf(out, n, v ? "freeze clause" : "no freeze clause"); break;
-    case K_SELFKO: snprintf(out, n, v ? "self-KO clause" : "no self-KO clause"); break;
-    case K_LASTMON: snprintf(out, n, v ? "no Perish Song or Destiny Bond from a last Pokémon" : "Perish Song and Destiny Bond allowed on a last Pokémon"); break;
-    case K_HIDEHP: snprintf(out, n, v ? "opponent's HP as a bar" : "opponent's exact HP shown"); break;
-    case K_OHKO: snprintf(out, n, v ? "no one-hit KO moves" : "one-hit KO moves allowed"); break;
-    case K_EVASION: snprintf(out, n, v ? "no evasion moves or items" : "evasion moves and items allowed"); break;
-    case K_SMOGON: snprintf(out, n, v ? "Smogon's OU bans" : "none of Smogon's OU bans"); break;
-    case K_LEGAL: snprintf(out, n, v ? "only legal Pokémon" : "moves and items a Pokémon couldn't have allowed"); break;
-    case K_TURN: if (v) snprintf(out, n, "%d-second turn timer", v); else snprintf(out, n, "no turn timer"); break;
-    case K_PICK: if (v) snprintf(out, n, "%d seconds to choose", v); else snprintf(out, n, "no time limit to choose"); break;
-    default: if (v) snprintf(out, n, "%d-minute battle timer", v); else snprintf(out, n, "no battle timer"); break;
-    }
-}
-
-void tb_describe(const TbRules* r, char* out, size_t n)
-{
-    size_t o = 0;
-    char t[128];
-    if (r->format == TBF_CASUAL) {
-        o += (size_t)snprintf(out, n, "Level %d, %d Pokémon each", r->level, r->size);
-        if (r->turn) { say(r, K_TURN, r->turn, t, sizeof t); o += (size_t)snprintf(out + o, n - o, ", %s", t); }
-        if (r->battle && o < n) { say(r, K_BTIME, r->battle, t, sizeof t); o += (size_t)snprintf(out + o, n - o, ", %s", t); }
-    } else {
-        TbRules base;
-        tb_format_base(r->format, &base);
-        int changed[K_N], nc = 0;
-        for (int k = 0; k < K_N; k++) if (setting(r, k) != setting(&base, k)) changed[nc++] = k;
-        /* the named variants (VARIANTS) */
-        const char* variant = NULL;
-        if ((r->format == TBF_ORRE || r->format == TBF_HOENN) && nc == 2 && changed[0] == K_POOL && changed[1] == K_SOULDEW && r->pool == TBP_ANY && r->soul_dew)
-            variant = r->format == TBF_ORRE ? "Orre Unlimited" : "Hoenn Unlimited";
-        if ((r->format == TBF_ORRE || r->format == TBF_HOENN) && nc == 2 && changed[0] == K_LEVEL && changed[1] == K_POOL && r->level == 50 && r->pool == TBP_LEGENDS)
-            variant = r->format == TBF_ORRE ? "Orre Limited" : "Hoenn Limited";
-        if (!nc || variant) o += (size_t)snprintf(out, n, "%s", variant ? variant : TB_FORMAT_NAMES[r->format]);
-        else {
-            o += (size_t)snprintf(out, n, "%s* (custom):", TB_FORMAT_NAMES[r->format]);
-            for (int i = 0; i < nc && o < n; i++) { say(r, changed[i], setting(r, changed[i]), t, sizeof t); o += (size_t)snprintf(out + o, n - o, "%s %s", i ? "," : "", t); }
-        }
-    }
-    if (o < n && r->rules > 3 && RULES_NAMES[r->rules]) o += (size_t)snprintf(out + o, n - o, " · %s", RULES_NAMES[r->rules]);
-    if (o < n) o += mech_text(r, out + o, n - o, " · ", 0);
-    if (o < n && r->fairy != (r->rules >= 6)) snprintf(out + o, n - o, " · %s", r->fairy ? "Gen 6 types" : "no Gen 6 types");
-}
-
-/* ------------------------------------------------------------------ the online setup (parties.js) */
-void tb_online_default(TbOnline* o)
-{
-    memset(o, 0, sizeof *o);
-    snprintf(o->trainer, sizeof o->trainer, "Trainer");
-    o->level = 50; o->size = 6; o->rules = 3; o->best_of = 1; o->listed = 1; o->crossplay = 1; o->format = TBF_CASUAL;
-    for (int f = 0; f < TBF_N; f++) tb_format_base(f, &o->custom[f]);
-}
-
-char* tb_trainer_name(const char* in, char* out, size_t n)
-{
-    size_t o = 0;
-    int space = 0;
-    for (const unsigned char* p = (const unsigned char*)in; *p && o + 1 < n && o < 10; p++) {
-        if (*p == ' ') { space = o > 0; continue; }
-        if (!isalnum(*p)) continue;   /* (a letter with an accent goes: the game's names are plain) */
-        if (space && o + 2 < n && o < 9) out[o++] = ' ';
-        space = 0;
-        out[o++] = (char)*p;
-    }
-    while (o && out[o - 1] == ' ') o--;
-    out[o] = 0;
-    if (!o) snprintf(out, n, "Trainer");
-    return out;
-}
-
-static int format_of(const char* id) { for (int f = 0; f < TBF_N; f++) if (!strcmp(id, TB_FORMAT_IDS[f])) return f; return -1; }
-
-/* a format's change, key=value (parties.js cleanCustom's keys) */
-static void custom_set(TbRules* r, const char* key, const char* value)
-{
-    const int v = atoi(value);
-    if (!strcmp(key, "level")) r->level = v;
-    else if (!strcmp(key, "battle")) r->dbl = !strcmp(value, "double");
-    else if (!strcmp(key, "size")) r->size = v;
-    else if (!strcmp(key, "preview")) r->preview = v;
-    else if (!strcmp(key, "pool")) r->pool = !strcmp(value, "restricted") ? TBP_RESTRICTED : !strcmp(value, "legends") ? TBP_LEGENDS : !strcmp(value, "ou") ? TBP_OU : TBP_ANY;
-    else if (!strcmp(key, "soulDew")) r->soul_dew = v;
-    else if (!strcmp(key, "speciesClause")) r->species_clause = v;
-    else if (!strcmp(key, "itemClause")) r->item_clause = v;
-    else if (!strcmp(key, "sleep")) r->sleep = !strcmp(value, "stadium") ? TBS_STADIUM : !strcmp(value, "smogon") ? TBS_SMOGON : TBS_OFF;
-    else if (!strcmp(key, "freeze")) r->freeze = v;
-    else if (!strcmp(key, "selfKO")) r->self_ko = v;
-    else if (!strcmp(key, "lastMon")) r->last_mon = v;
-    else if (!strcmp(key, "hideHp")) r->hide_hp = v;
-    else if (!strcmp(key, "ohko")) r->ohko = v;
-    else if (!strcmp(key, "evasion")) r->evasion = v;
-    else if (!strcmp(key, "smogonBans")) r->smogon_bans = v;
-    else if (!strcmp(key, "legal")) r->legal = v;
-    else if (!strcmp(key, "turnTime")) r->turn = v;
-    else if (!strcmp(key, "battleTime")) r->battle = v;
-    else if (!strcmp(key, "pickTime")) r->pick = v;
-}
-
-/* a value of the rules' JSON object, as custom_set takes it (true 1, false 0, a string without its quotes); 0: not there */
-static int json_value(const char* json, const char* key, char* out, size_t n)
-{
-    char k[40];
-    snprintf(k, sizeof k, "\"%s\":", key);
-    const char* p = strstr(json, k);
-    if (!p) return 0;
-    p += strlen(k);
-    while (*p == ' ') p++;
-    size_t o = 0;
-    if (*p == '"') { for (p++; *p && *p != '"' && o + 1 < n; p++) out[o++] = *p; }
-    else if (!strncmp(p, "true", 4)) out[o++] = '1';
-    else if (!strncmp(p, "false", 5)) out[o++] = '0';
-    else for (; (*p == '-' || (*p >= '0' && *p <= '9')) && o + 1 < n; p++) out[o++] = *p;
-    out[o] = 0;
-    return o > 0;
-}
-
-int tb_rules_parse(const char* json, TbRules* r)
-{
-    static const char* const KEYS[] = {"level", "battle", "size", "preview", "pool", "soulDew", "speciesClause", "itemClause", "sleep",
-        "freeze", "selfKO", "lastMon", "hideHp", "ohko", "evasion", "smogonBans", "legal", "turnTime", "battleTime", "pickTime"};
-    char v[32];
-    int format = TBF_CASUAL;
-    if (json_value(json, "format", v, sizeof v) && format_of(v) >= 0) format = format_of(v);
-    tb_format_base(format, r);   /* (what the JSON leaves out is the format's: formats.js normalize) */
-    for (size_t i = 0; i < sizeof KEYS / sizeof KEYS[0]; i++) if (json_value(json, KEYS[i], v, sizeof v)) custom_set(r, KEYS[i], v);
-    r->rules = json_value(json, "battleRules", v, sizeof v) ? atoi(v) : 3;
-    r->fairy = json_value(json, "fairy", v, sizeof v) ? atoi(v) : -1;
-    r->stage = json_value(json, "stage", v, sizeof v) ? atoi(v) : 0;
-    tb_rules_normalize(r);
-    r->mech_on = r->mech_off = 0;
-    const char* m = strstr(json, "\"mechanics\":");   /* the room's own changes to its rules' mechanics: {"id":true|false, ...} */
-    if (!m) return 1;
-    m += 12;
-    while (*m == ' ') m++;
-    if (*m != '{') return 1;
-    for (m++; *m && *m != '}'; m++) {
-        if (*m != '"') continue;
-        const char* e = strchr(m + 1, '"');
-        if (!e) break;
-        const char* v = e + 1;
-        while (*v == ' ' || *v == ':') v++;
-        const int on = !strncmp(v, "true", 4);
-        if (on || !strncmp(v, "false", 5)) {
-            for (int i = 0; i < MECH_N; i++)
-                if (i != M_GEN6TYPES && strlen(MECH[i].id) == (size_t)(e - m - 1) && !strncmp(MECH[i].id, m + 1, (size_t)(e - m - 1))) { if (on) r->mech_on |= 1u << i; else r->mech_off |= 1u << i; }
-            m = v;
-        } else m = e;
-    }
-    return r->mech_on | r->mech_off ? 2 : 1;
-}
-
-static int read_store(TbOnline* o, const char* path, int only_parties)
-{
-    char* text = fs_read_all(path, NULL);
-    if (!text) return -1;
-    if (strncmp(text, "TO\t1", 4)) { free(text); return -1; }
-    int added = 0;
-    TbParty* p = NULL;
-    char* line = text;
-    while (line && *line) {
-        char* next = strchr(line, '\n');
-        if (next) *next++ = 0;
-        char* w[16];
-        const int n = split(line, w, 16, '\t');
-        if (!strcmp(w[0], "P") && n >= 4) {
-            p = NULL;
-            int dup = 0;
-            for (int i = 0; i < o->n; i++) dup |= !strcmp(o->parties[i].id, w[1]);
-            if (!dup && o->n < TB_MAX_PARTIES) {
-                p = &o->parties[o->n++];
-                memset(p, 0, sizeof *p);
-                copy(p->id, sizeof p->id, w[1]);
-                const int g = atoi(w[2]);
-                p->gen = tb_gen_index(g) >= 0 ? g : 3;
-                copy(p->name, sizeof p->name, w[3]);
-                added++;
-            }
-        } else if (!strcmp(w[0], "T") && n >= 13 && p && p->n < TB_PARTY) {
-            TbSet* s = &p->sets[p->n];
-            tb_default_set(s, atoi(w[1]));
-            s->item = (int16_t)atoi(w[2]); s->ability = (int16_t)atoi(w[3]); s->nature = (int16_t)atoi(w[4]);
-            s->gender = w[5][0] == 'M' || w[5][0] == 'F' ? w[5][0] : 0;
-            s->shiny = (uint8_t)atoi(w[6]); s->friendship = (int16_t)atoi(w[7]); s->ball = (int16_t)atoi(w[8]);
-            char* v[6];
-            int k = split(w[9], v, 4, ',');
-            for (int i = 0; i < k && i < 4; i++) s->moves[i] = (int16_t)atoi(v[i]);
-            k = split(w[10], v, 6, ',');
-            for (int i = 0; i < k; i++) s->evs[i] = (int16_t)atoi(v[i]);
-            k = split(w[11], v, 6, ',');
-            for (int i = 0; i < k; i++) s->ivs[i] = (int16_t)atoi(v[i]);
-            if (strcmp(w[12], "-")) for (const char* h = w[12]; strlen(h) >= 4 && s->nnick < TB_NICK; h += 4) {
-                char u[5] = {h[0], h[1], h[2], h[3], 0};
-                s->nick[s->nnick++] = (uint16_t)strtoul(u, NULL, 16);
-            }
-            if (tb_valid_species(s->species, p->gen)) { tb_clean_set(s, p->gen); p->n++; }
-        } else if (!only_parties && n >= 2) {
-            if (!strcmp(w[0], "trainer")) tb_trainer_name(w[1], o->trainer, sizeof o->trainer);
-            else if (!strcmp(w[0], "selected")) copy(o->selected, sizeof o->selected, w[1]);
-            else if (!strcmp(w[0], "level")) o->level = atoi(w[1]) == 100 ? 100 : 50;
-            else if (!strcmp(w[0], "size")) o->size = atoi(w[1]) == 3 ? 3 : 6;
-            else if (!strcmp(w[0], "turnTime")) o->turn = timer_ok(atoi(w[1]), 10, 99) ? atoi(w[1]) : 0;
-            else if (!strcmp(w[0], "battleTime")) o->battle = timer_ok(atoi(w[1]), 1, 99) ? atoi(w[1]) : 0;
-            else if (!strcmp(w[0], "battleRules")) { const int r = atoi(w[1]); o->rules = r == 4 || r == 6 || r == 7 ? r : 3; }
-            else if (!strcmp(w[0], "bestOf")) { const int b = atoi(w[1]); o->best_of = b == 3 || b == 5 ? b : 1; }
-            else if (!strcmp(w[0], "listed")) o->listed = atoi(w[1]) != 0;
-            else if (!strcmp(w[0], "crossplay")) o->crossplay = atoi(w[1]) != 0;
-            else if (!strcmp(w[0], "fairy")) o->fairy = atoi(w[1]) != 0;
-            else if (!strcmp(w[0], "format")) { const int f = format_of(w[1]); o->format = f >= 0 ? f : TBF_CASUAL; }
-            else if (!strcmp(w[0], "custom") && n >= 2) {
-                const int f = format_of(w[1]);
-                if (f > TBF_CASUAL) {
-                    tb_format_base(f, &o->custom[f]);
-                    for (int i = 2; i < n; i++) { char* eq = strchr(w[i], '='); if (eq) { *eq = 0; custom_set(&o->custom[f], w[i], eq + 1); } }
-                    tb_rules_normalize(&o->custom[f]);
-                    o->custom[f].format = f;
-                }
-            }
-        }
-        line = next;
-    }
-    free(text);
-    return added;
-}
-
-int tb_online_load(TbOnline* o, const char* path)
-{
-    tb_online_default(o);
-    return read_store(o, path, 0) >= 0;
-}
-
-int tb_online_merge(TbOnline* o, const char* path)
-{
-    const int had = o->n;
-    const int n = read_store(o, path, had > 0);
-    return n < 0 ? 0 : n;
-}
-
-int tb_online_save(const TbOnline* o, const char* path)
-{
-    char tmp[400];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE* f = fopen(tmp, "w");
-    if (!f) return 0;
-    fprintf(f, "TO\t1\ntrainer\t%s\nselected\t%s\nlevel\t%d\nsize\t%d\nturnTime\t%d\nbattleTime\t%d\nbattleRules\t%d\nbestOf\t%d\n"
-               "listed\t%d\ncrossplay\t%d\nfairy\t%d\nformat\t%s\n",
-            o->trainer, o->selected, o->level, o->size, o->turn, o->battle, o->rules, o->best_of, o->listed, o->crossplay, o->fairy,
-            TB_FORMAT_IDS[o->format]);
-    static const char* const KEYS[K_N] = {"level", "battle", "size", "preview", "pool", "soulDew", "speciesClause", "itemClause", "sleep",
-        "freeze", "selfKO", "lastMon", "hideHp", "ohko", "evasion", "smogonBans", "legal", "turnTime", "battleTime", "pickTime"};
-    static const char* const POOL[4] = {"any", "restricted", "legends", "ou"}, *const SLEEP[3] = {"off", "stadium", "smogon"};
-    for (int fm = TBF_ORRE; fm < TBF_N; fm++) {
-        TbRules base;
-        tb_format_base(fm, &base);
-        fprintf(f, "custom\t%s", TB_FORMAT_IDS[fm]);
-        for (int k = 0; k < K_N; k++) {
-            const int v = setting(&o->custom[fm], k);
-            if (v == setting(&base, k)) continue;
-            if (k == K_BATTLE) fprintf(f, "\tbattle=%s", v ? "double" : "single");
-            else if (k == K_POOL) fprintf(f, "\tpool=%s", POOL[v & 3]);
-            else if (k == K_SLEEP) fprintf(f, "\tsleep=%s", SLEEP[v % 3]);
-            else fprintf(f, "\t%s=%d", KEYS[k], v);
-        }
-        fprintf(f, "\n");
-    }
-    for (int i = 0; i < o->n; i++) {
-        const TbParty* p = &o->parties[i];
-        fprintf(f, "P\t%s\t%d\t%s\n", p->id, p->gen, p->name);
-        for (int j = 0; j < p->n; j++) {
-            const TbSet* s = &p->sets[j];
-            fprintf(f, "T\t%d\t%d\t%d\t%d\t%s\t%d\t%d\t%d\t%d,%d,%d,%d\t%d,%d,%d,%d,%d,%d\t%d,%d,%d,%d,%d,%d\t", s->species, s->item, s->ability,
-                    s->nature, s->gender == 'M' ? "M" : s->gender == 'F' ? "F" : "-", s->shiny, s->friendship, s->ball,
-                    s->moves[0], s->moves[1], s->moves[2], s->moves[3], s->evs[0], s->evs[1], s->evs[2], s->evs[3], s->evs[4], s->evs[5],
-                    s->ivs[0], s->ivs[1], s->ivs[2], s->ivs[3], s->ivs[4], s->ivs[5]);
-            if (!s->nnick) fputc('-', f);
-            for (int k = 0; k < s->nnick; k++) fprintf(f, "%04x", s->nick[k]);
-            fputc('\n', f);
-        }
-    }
-    const int ok = fclose(f) == 0;
-    if (!ok) { remove(tmp); return 0; }
-    return fs_replace(tmp, path);
-}
-
-TbParty* tb_selected(TbOnline* o)
-{
-    if (!strcmp(o->selected, TB_STORY)) return NULL;   /* (the Story party stays chosen: teampage.h's to read) */
-    for (int i = 0; i < o->n; i++) if (!strcmp(o->parties[i].id, o->selected) && o->parties[i].n == TB_PARTY) return &o->parties[i];
-    for (int i = 0; i < o->n; i++) if (o->parties[i].n == TB_PARTY) { snprintf(o->selected, sizeof o->selected, "%s", o->parties[i].id); return &o->parties[i]; }
-    return NULL;
-}
-
-void tb_room_rules(const TbOnline* o, TbRules* r)
-{
-    if (o->format == TBF_CASUAL) {
-        tb_format_base(TBF_CASUAL, r);
-        r->level = o->level; r->size = o->size; r->turn = o->turn; r->battle = o->battle;
-    } else *r = o->custom[o->format];
-    r->format = o->format; r->rules = o->rules; r->fairy = o->fairy;
-    tb_rules_normalize(r);
-}
-
-void tb_new_party_id(const TbOnline* o, char* out, size_t n)
-{
-    for (int k = o->n + 1;; k++) {
-        snprintf(out, n, "party-sw%d", k);
-        int dup = 0;
-        for (int i = 0; i < o->n; i++) dup |= !strcmp(o->parties[i].id, out);
-        if (!dup) return;
-    }
-}
-
-/* ------------------------------------------------------------------ a party's problems (formats.js problems) */
-#include "movesources.h"      /* "Only legal Pokémon", the moves together (MS_LINES_*: the learnset files' sources) */
-#define IN(list, v) in_list(list, (int)(sizeof list / sizeof list[0]), v)
-static int in_list(const int* l, int n, int v) { for (int i = 0; i < n; i++) if (l[i] == v) return 1; return 0; }
-static int banned(int pool, int id)
-{
-    if (pool == TBP_RESTRICTED) return IN(RESTRICTED, id) || IN(MYTHICAL, id);
-    if (pool == TBP_LEGENDS) return IN(RESTRICTED, id) || IN(MYTHICAL, id) || IN(LEGENDARY, id);
-    if (pool == TBP_OU) return IN(UBERS, id);
-    return 0;
-}
-/* formats.js ABILITIES: the species whose abilities those rules ask about */
-static const struct { int16_t species, a[2]; } ABILITIES[] = {{27, {8, 0}}, {28, {8, 0}}, {50, {8, 71}}, {51, {8, 71}}, {81, {42, 5}}, {82, {42, 5}},
-    {100, {43, 9}}, {101, {43, 9}}, {122, {43, 0}}, {193, {3, 14}}, {202, {23, 0}}, {207, {52, 8}}, {302, {3, 0}}, {320, {5, 42}},
-    {332, {52, 71}}, {344, {8, 0}}, {345, {8, 0}}, {360, {23, 0}}, {370, {43, 0}}, {371, {43, 0}}, {372, {43, 0}}};
-static int ability_of(const TbSet* s)
-{
-    for (size_t i = 0; i < sizeof ABILITIES / sizeof ABILITIES[0]; i++)
-        if (ABILITIES[i].species == s->species) return ABILITIES[i].a[s->ability == 1 && ABILITIES[i].a[1] ? 1 : 0];
-    return 0;
-}
-static int laterSpecies(int id) { return id >= 413 && id <= 519; }
-static int laterMove(int id) { return id >= 358 && id <= 470; }
-static int gen6Item(int id) { return id >= 0x28A && id <= 0x2EB; }
-static int gen7Item(int id) { return id >= 0x2EC && id <= 0x30F; }
-static int laterItem(int id) { return id == 175 || (id >= 0x224 && id <= 0x289) || gen6Item(id) || gen7Item(id); }
-static int gen6Species(int id) { return id >= 520 && id <= 791; }
-static int gen6Move(int id) { return id >= 471 && id <= 624 && !fairy_move(id); }
-static int gen7Species(int id) { return id >= 792 && id <= 887; }
-static int gen7Move(int id) { return id >= 625 && id <= 745; }
-static int megaItem(int id) { return id >= 0x2A5 && id <= 0x2D5; }
-static int zItem(int id) { return id >= 0x2D6 && id <= 0x2F7; }
-/* the mechanics the room plays (mechanics.js choose): the rules' preset and the room's changes */
-static int gen6_items_on(const TbRules* r) { return mech_chosen(r, 1) >> M_ITEMS & 1; }
-static int mega_on(const TbRules* r) { return mech_chosen(r, 1) >> M_MEGA & 1; }
-static int z_on(const TbRules* r) { return mech_chosen(r, 1) >> M_ZMOVES & 1; }
-static int gen7_items_on(const TbRules* r) { return mech_chosen(r, 1) >> M_GEN7ITEMS & 1; }
-static int hidden_on(const TbRules* r) { return mech_chosen(r, 1) >> M_HIDDEN & 1; }
-
-/* a sentence into a line of 160 bytes: cut there, not inside a letter (the moves together's can be long) */
-static void tb_clip_line(char out[160], const char* in)
-{
-    size_t n = strlen(in);
-    if (n > 159) { n = 159; while (n && ((unsigned char)in[n] & 0xc0) == 0x80) n--; }
-    memcpy(out, in, n);
-    out[n] = 0;
-}
-
-int tb_problems(const TbData* d, const TbRules* r, const TbParty* p, char out[][160], int max)
-{
-    int k = 0;
-#define ADD(...) do { if (k < max) { char big_[700]; snprintf(big_, sizeof big_, __VA_ARGS__); tb_clip_line(out[k], big_); int dup_ = 0; for (int q_ = 0; q_ < k; q_++) dup_ |= !strcmp(out[q_], out[k]); if (!dup_) k++; } } while (0)
-    const int g = p->gen;
-#define SN(id) (tb_species(d, g, id) ? tb_species(d, g, id)->name : "a Pokémon")
-#define MN(id) (tb_move(d, g, id) ? tb_move(d, g, id)->name : "a move")
-#define IN_(id) (tb_item(d, g, id) ? tb_item(d, g, id)->name : "an item")
-    /* parties.js rulesProblem */
-    if (g >= 6 && r->rules < 6) ADD("%s is a Generation 6 party, which battles only under X and Y battle rules.", p->name);
-    else if (g >= 4 && r->rules < 4) ADD("%s is a Generation 4 party, which battles only under Diamond and Pearl or X and Y battle rules.", p->name);
-    if (p->n < r->size) ADD("This room plays %d Pokémon each: your party has %d.", r->size, p->n);
-    /* generationProblems, in its order */
-    const int hg = r->rules >= 7 ? 7 : 6;
-    for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        if (gen6Item(s->item) && !(gen6_items_on(r) || (megaItem(s->item) && mega_on(r)) || (zItem(s->item) && z_on(r))))
-            ADD("%s holds %s, a Generation 6 item, which plays only in a room with Gen 6 items.", SN(s->species), IN_(s->item));
-        if (gen7Item(s->item) && !(zItem(s->item) ? z_on(r) : gen7_items_on(r)))
-            ADD("%s holds %s, a Generation 7 item, which plays only in a room with %s.", SN(s->species), IN_(s->item), zItem(s->item) ? "Z-Moves" : "Gen 7 items");
-        if (s->ability == 2) {
-            const TbSpecies* hs = tb_gen(d, hg) && tb_gen(d, hg)->sp_index[s->species] >= 0 ? &tb_gen(d, hg)->sp[tb_gen(d, hg)->sp_index[s->species]] : NULL;
-            int has_hidden = 0;
-            for (int a = 0; hs && a < hs->nab; a++) has_hidden |= hs->ab[a].slot == 2;
-            if (!(hidden_on(r) && has_hidden))
-                ADD(hidden_on(r) ? "%s has no hidden ability the game has." : "%s has its hidden ability, which plays only in a room with hidden abilities.", SN(s->species));
-        }
-    }
-    if (!r->fairy) for (int i = 0; i < p->n; i++) for (int m = 0; m < 4; m++) if (fairy_move(p->sets[i].moves[m]))
-        ADD("%s knows %s, a Fairy-type move, which plays only in a room with Gen 6 types.", SN(p->sets[i].species), MN(p->sets[i].moves[m]));
-    const char* sixth = r->rules < 6 ? "which play only under X and Y battle rules" : r->format == TBF_GEN3OU ? "which Gen 3 OU doesn't have" : NULL;
-    if (sixth) for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        if (gen6Species(s->species)) ADD("%s is a Generation %d Pokémon, %s.", SN(s->species), s->species <= 675 ? 5 : 6, sixth);
-        for (int m = 0; m < 4; m++) if (gen6Move(s->moves[m])) ADD("%s knows %s, a Generation 5 or 6 move, %s.", SN(s->species), MN(s->moves[m]), sixth);
-    }
-    const char* seventh = r->rules < 7 ? "which play only under Sun and Moon battle rules" : r->format == TBF_GEN3OU ? "which Gen 3 OU doesn't have" : NULL;
-    if (seventh) for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        if (gen7Species(s->species)) ADD("%s is a Generation 7 Pokémon, %s.", SN(s->species), seventh);
-        for (int m = 0; m < 4; m++) if (gen7Move(s->moves[m])) ADD("%s knows %s, a Generation 7 move, %s.", SN(s->species), MN(s->moves[m]), seventh);
-    }
-    const char* why = r->rules < 4 ? "which play only under Diamond and Pearl battle rules" : r->format == TBF_GEN3OU ? "which Gen 3 OU doesn't have" : NULL;
-    if (why) for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        if (laterSpecies(s->species)) ADD("%s is a Generation 4 Pokémon, %s.", SN(s->species), why);
-        for (int m = 0; m < 4; m++) if (laterMove(s->moves[m])) ADD("%s knows %s, a Generation 4 move, %s.", SN(s->species), MN(s->moves[m]), why);
-        if (laterItem(s->item) && !gen6Item(s->item) && !gen7Item(s->item)) ADD("%s holds %s, a Generation 4 item, %s.", SN(s->species), IN_(s->item), why);
-    }
-    if (r->format == TBF_CASUAL) return k;
-    for (int i = 0; i < p->n; i++) if (banned(r->pool, p->sets[i].species)) ADD("%s isn't allowed (%s).", SN(p->sets[i].species), POOL_TEXT[r->pool]);
-    if (r->species_clause)
-        for (int i = 0; i < p->n; i++) for (int j = 0; j < i; j++) if (p->sets[i].species == p->sets[j].species)
-            ADD("Two %s: species clause allows one of each.", SN(p->sets[i].species));
-    if (r->item_clause)
-        for (int i = 0; i < p->n; i++) for (int j = 0; j < i; j++) if (p->sets[i].item && p->sets[i].item == p->sets[j].item)
-            ADD("Two Pokémon hold %s: item clause allows one of each.", IN_(p->sets[i].item));
-    static const int OHKO[] = {90, 12, 32, 329}, EVASION_MOVES[] = {104, 107}, EVASION_ITEMS[] = {179, 221};
-    for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        if (!r->soul_dew && s->item == 191) ADD("%s holds Soul Dew, which isn't allowed.", SN(s->species));
-        for (int m = 0; m < 4; m++) {
-            const int mv = s->moves[m];
-            if (!mv) continue;
-            if ((r->ohko && IN(OHKO, mv)) || (r->evasion && IN(EVASION_MOVES, mv)) || (r->smogon_bans && (mv == 274 || mv == 207)))
-                ADD("%s knows %s, which isn't allowed.", SN(s->species), MN(mv));
-        }
-        if (r->evasion && IN(EVASION_ITEMS, s->item)) ADD("%s holds %s, which isn't allowed (no evasion items).", SN(s->species), IN_(s->item));
-    }
-    if (r->smogon_bans) {   /* smogonProblems */
-        static const int TRAP_MOVES[] = {335, 212, 169}, TRAP_AB[] = {71, 42, 23}, ACC[] = {28, 108, 134, 148, 189};
-        static const int SPD_MOVES[] = {97, 349, 246, 318}, SPD_ITEMS[] = {170, 174};
-        static const int BOOST_MOVES[] = {151, 97, 133, 112, 187, 339, 347, 322, 174, 111, 349, 74, 106, 336, 334, 96, 159, 14, 294, 110};
-        static const int BOOST_ITEMS[] = {172, 169, 168, 171, 170, 174};
-        int passers = 0;
-        for (int i = 0; i < p->n; i++) {
-            const TbSet* s = &p->sets[i];
-            const int ab = ability_of(s);
-            const char* name = SN(s->species);
-            int has_pass = 0, trap = 0, acc = 0, speed = 0, boosts = 0;
-            for (int m = 0; m < 4; m++) {
-                const int mv = s->moves[m];
-                if (!mv) continue;
-                has_pass |= mv == 226;
-                if (IN(TRAP_MOVES, mv) && !trap) trap = mv;
-                if (IN(ACC, mv) && !acc) acc = mv;
-                speed += IN(SPD_MOVES, mv);
-                boosts += IN(BOOST_MOVES, mv);
-            }
-            if (ab == 8) ADD("%s has Sand Veil, which isn't allowed.", name);
-            if (ab == 43) ADD("%s has Soundproof, which isn't allowed.", name);
-            if (s->item == 183) ADD("%s holds %s, which isn't allowed.", name, IN_(183));
-            if (s->species == 235) for (int m = 0; m < 4; m++) if (s->moves[m] == 275) ADD("Smeargle can't have %s.", MN(275));
-            if (acc && (trap || IN(TRAP_AB, ab)))
-                ADD("%s can trap and has %s: a trapping move or ability with a sure accuracy drop isn't allowed.", name, MN(acc));
-            if (!has_pass) continue;
-            if (trap) ADD("%s has Baton Pass with %s, which isn't allowed.", name, MN(trap));
-            speed += IN(SPD_ITEMS, s->item) + (ab == 3);
-            if (speed) ADD("%s has Baton Pass and a way to boost its Speed, which isn't allowed.", name);
-            boosts += IN(BOOST_ITEMS, s->item) + (ab == 3);
-            if (boosts > 1) ADD("%s has Baton Pass and more than one way to boost its stats, which isn't allowed.", name);
-            if (boosts == 1 && ++passers > 1) ADD("More than one Pokémon has Baton Pass and a way to boost its stats, which isn't allowed.");
-        }
-    }
-    if (r->legal) {   /* legalityProblems: the moves it could know, by the rules' generation */
-        const int lg = r->rules >= 7 ? 7 : r->rules >= 6 ? 6 : r->rules >= 4 ? 4 : 3;
-        for (int i = 0; i < p->n; i++) {
-            const TbSet* s = &p->sets[i];
-            for (int m = 0; m < 4; m++) {
-                const int mv = s->moves[m];
-                if (!mv || !tb_gen(d, lg)) continue;
-                const int known = mv <= MOVE_LAST || (lg >= 4 && laterMove(mv)) || (lg >= 6 && gen6Move(mv)) || (lg >= 7 && gen7Move(mv)) || (r->fairy && fairy_move(mv));
-                int twice = 0;
-                for (int j = 0; j < m; j++) twice |= s->moves[j] == mv;
-                if (!known) { if (!laterMove(mv) && !fairy_move(mv) && !gen6Move(mv) && !gen7Move(mv)) ADD("%s knows a move this game doesn't have as a Pokémon's own (#%d).", SN(s->species), mv); }
-                else if (twice) ADD("%s knows %s twice.", SN(s->species), MN(mv));
-                else if (!tb_learns(d, lg, r->fairy && fairy_move(mv) && lg < 6, s->species, mv)) {
-                    if (fairy_move(mv)) ADD("%s can't learn %s in generation 6.", SN(s->species), MN(mv));
-                    else ADD("%s can't learn %s in the %s generation.", SN(s->species), MN(mv), lg == 3 ? "third" : lg == 4 ? "fourth" : lg == 6 ? "sixth" : "seventh");
-                }
-            }
-            /* the moves together, as Showdown's validator has them (a Fairy-type move under earlier rules is generation 6's) */
-            if (tb_gen(d, lg)) {
-                int all = 1, kept[4], nk = 0;
-                for (int m = 0; m < 4; m++) {
-                    const int mv = s->moves[m];
-                    if (!mv) continue;
-                    const int known = mv <= MOVE_LAST || (lg >= 4 && laterMove(mv)) || (lg >= 6 && gen6Move(mv)) || (lg >= 7 && gen7Move(mv)) || (r->fairy && fairy_move(mv));
-                    int twice = 0;
-                    for (int j = 0; j < m; j++) twice |= s->moves[j] == mv;
-                    if (!known || twice || !tb_learns(d, lg, r->fairy && fairy_move(mv) && lg < 6, s->species, mv)) all = 0;
-                    else if (!(r->fairy && fairy_move(mv) && lg < 6)) kept[nk++] = mv;
-                }
-                char text[300];
-                MsNames names = {d, g};
-                if (all && ms_problem(&names, lg, s->species, s->ability == 2, kept, nk, text, sizeof text)) ADD("%s", text);
-            }
-        }
-    }
-#undef ADD
-    return k;
-}
-
-int tb_moves_together(const TbData* d, int rules, int species, int hidden, const int* moves, int n, char* out, size_t cap)
-{
-    const int lg = rules >= 7 ? 7 : rules >= 6 ? 6 : rules >= 4 ? 4 : 3;
-    MsNames names = {d, 0};
-    out[0] = 0;
-    return ms_problem(&names, lg, species, hidden, moves, n, out, cap);
-}
-
-/* ------------------------------------------------------------------ Showdown's text */
-static void key_of(const char* in, char* out, size_t n)
-{
-    size_t o = 0;
-    for (const unsigned char* p = (const unsigned char*)in; *p && o + 1 < n; p++) {
-        if (p[0] == 0xe2 && p[1] == 0x99 && (p[2] == 0x80 || p[2] == 0x82)) { out[o++] = p[2] == 0x80 ? 'f' : 'm'; p += 2; continue; }
-        if (isalnum(*p)) out[o++] = (char)tolower(*p);
-    }
-    out[o] = 0;
-}
-static const char* renamed(const char* k)
-{
-    return !strcmp(k, "feintattack") ? "faintattack" : !strcmp(k, "highjumpkick") ? "hijumpkick" : !strcmp(k, "visegrip") ? "vicegrip"
-         : !strcmp(k, "smellingsalts") ? "smellingsalt" : k;
-}
-static const char* showdown_name(const char* name)
-{
-    char k[64]; key_of(name, k, sizeof k);
-    return !strcmp(k, "faintattack") ? "Feint Attack" : !strcmp(k, "hijumpkick") ? "High Jump Kick" : !strcmp(k, "vicegrip") ? "Vise Grip"
-         : !strcmp(k, "smellingsalt") ? "Smelling Salts" : name;
-}
-
-static const TbSpecies* find_species(const TbGen* g, const char* name)
-{
-    char want[64], k[64];
-    key_of(name, want, sizeof want);
-    for (int i = 0; g && i < g->nsp; i++) { key_of(g->sp[i].name, k, sizeof k); if (k[0] && !strcmp(k, want)) return &g->sp[i]; }
-    return NULL;
-}
-static const TbMove* find_move(const TbData* d, int gen, int fairy, const char* name)
-{
-    char want[64], k[64];
-    key_of(name, want, sizeof want);
-    const char* alt = renamed(want);
-    const TbGen* lists[2] = {tb_gen(d, gen), fairy ? &d->g[TB_GFAIRY] : NULL};
-    for (int l = 0; l < 2; l++) for (int i = 0; lists[l] && i < lists[l]->nmv; i++) {
-        key_of(lists[l]->mv[i].name, k, sizeof k);
-        if (!strcmp(k, want) || !strcmp(k, alt)) return &lists[l]->mv[i];
-    }
-    return NULL;
-}
-static const TbItem* find_item(const TbGen* g, const char* name)
-{
-    char want[64], k[64];
-    key_of(name, want, sizeof want);
-    for (int i = 0; g && i < g->nit; i++) { key_of(g->it[i].name, k, sizeof k); if (!strcmp(k, want)) return &g->it[i]; }
-    return NULL;
-}
-
-static char* trim(char* s)
-{
-    while (*s == ' ' || *s == '\t' || *s == '\r') s++;
-    size_t n = strlen(s);
-    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) s[--n] = 0;
-    return s;
-}
-
-int tb_showdown_parse(const TbData* d, const char* text, int gen, TbParty* out, char problems[][160], int max, int* np)
-{
-    *np = 0;
-    out->n = 0;
-    const TbGen* g = tb_gen(d, gen);
-    if (!g) return 0;
-#define PROB(...) do { if (*np < max) snprintf(problems[(*np)++], 160, __VA_ARGS__); } while (0)
-    char* all = strdup(text);
-    if (!all) return 0;
-    /* blocks between empty lines */
-    char* lines[512]; int nl = 0;
-    for (char* p = all; p && nl < 512;) { lines[nl++] = p; char* e = strchr(p, '\n'); if (!e) break; *e = 0; p = e + 1; }
-    int at = 0;
-    while (at < nl) {
-        while (at < nl && !*trim(lines[at])) at++;
-        int end = at;
-        while (end < nl && *trim(lines[end])) end++;
-        if (at >= nl) break;
-        int first = at;
-        while (first < end && trim(lines[first])[0] == '=' ) first++;   /* "=== [gen3] Team ===" */
-        if (first >= end) { at = end; continue; }
-        char head[200]; snprintf(head, sizeof head, "%s", trim(lines[first]));
-        char* item_name = strstr(head, " @ ");
-        if (item_name) { *item_name = 0; item_name = trim(item_name + 3); }
-        char* h = trim(head);
-        char gender = 0;
-        size_t hl = strlen(h);
-        if (hl > 4 && h[hl - 1] == ')' && h[hl - 3] == '(' && (h[hl - 2] == 'M' || h[hl - 2] == 'F')) { gender = h[hl - 2]; h[hl - 3] = 0; h = trim(h); hl = strlen(h); }
-        char species_name[64] = "", nickname[64] = "";
-        char* open = hl && h[hl - 1] == ')' ? strrchr(h, '(') : NULL;
-        if (open) { *open = 0; h[strlen(h)] = 0; snprintf(nickname, sizeof nickname, "%s", trim(h)); open[strlen(open + 1)] = 0; snprintf(species_name, sizeof species_name, "%s", trim(open + 1)); }
-        else snprintf(species_name, sizeof species_name, "%s", h);
-        const TbSpecies* sp = find_species(g, species_name);
-        if (!sp) {   /* a form's name (Unown-B) is its species' here */
-            char base[64]; snprintf(base, sizeof base, "%s", species_name);
-            char* dash = strrchr(base, '-');
-            if (dash) { *dash = 0; sp = find_species(g, base); }
-            if (!sp && (dash = strchr(base, '-'))) { *dash = 0; sp = find_species(g, base); }
-        }
-        if (!sp || !tb_valid_species(sp->id, gen)) {
-            const int other = sp ? tb_species_generation(sp->id) : 0;
-            if (other >= 4) PROB("%s: a Generation %d Pokémon, which only a Generation %d party can have.", species_name, other == 6 && sp->id <= 675 ? 5 : other, other);
-            else PROB("%s: not a Pokémon this game has.", species_name);
-            at = end; continue;
-        }
-        if (out->n >= TB_PARTY) { PROB("%s: a party has six Pokémon at most.", species_name); at = end; continue; }
-        TbSet* s = &out->sets[out->n];
-        tb_default_set(s, sp->id);
-        char a[64], b[64];
-        key_of(nickname, a, sizeof a); key_of(sp->name, b, sizeof b);
-        if (nickname[0] && strcmp(a, b)) tb_nick_set(s, nickname);
-        char gs[2]; const int ng = tb_genders(sp->gender, gs);
-        for (int i = 0; i < ng; i++) if (gs[i] == gender) s->gender = gender;
-        if (item_name) {
-            const TbItem* it = find_item(g, item_name);
-            if (it && tb_item_generation(it->id) > gen) PROB("%s: %s is a Generation %d item, which only a Generation %d party can hold.", sp->name, it->name, tb_item_generation(it->id), tb_item_generation(it->id));
-            else if (it) s->item = (int16_t)it->id;
-            else PROB("%s: no held item called %s.", sp->name, item_name);
-        }
-        int nm = 0, ivs_given = 0;
-        const char* hidden_type = NULL;
-        for (int li = first + 1; li < end; li++) {
-            char* l = trim(lines[li]);
-            if (*l == '-') {
-                char* name = trim(l + 1);
-                char k[64]; key_of(name, k, sizeof k);
-                const TbMove* mv = NULL;
-                if (!strncmp(k, "hiddenpower", 11)) {
-                    mv = tb_move(d, gen, 237);
-                    for (int t = 0; t < 16; t++) { char tk[16]; key_of(HP_TYPES[t], tk, sizeof tk); if (!strcmp(k + 11, tk)) hidden_type = HP_TYPES[t]; }
-                } else mv = find_move(d, gen, 1, name);
-                if (!mv) PROB("%s: no move called %s.", sp->name, name);
-                else if (nm < 4) { int dup = 0; for (int i = 0; i < nm; i++) dup |= s->moves[i] == mv->id; if (!dup) s->moves[nm++] = (int16_t)mv->id; }
-                continue;
-            }
-            size_t ll = strlen(l);
-            if (ll > 7 && !strcasecmp(l + ll - 7, " Nature")) {
-                l[ll - 7] = 0;
-                int found = -1;
-                for (int n = 0; n < 25; n++) if (!strcasecmp(trim(l), TB_NATURES[n])) found = n;
-                if (found >= 0) s->nature = (int16_t)found; else PROB("%s: no nature called %s.", sp->name, trim(l));
-                continue;
-            }
-            char* colon = strchr(l, ':');
-            if (!colon) continue;
-            *colon = 0;
-            char label[32]; key_of(l, label, sizeof label);
-            char* value = trim(colon + 1);
-            if (!strcmp(label, "ability")) {
-                char vk[64], ak[64]; key_of(value, vk, sizeof vk);
-                int found = -1;
-                for (int i = 0; i < sp->nab; i++) { key_of(sp->ab[i].name, ak, sizeof ak); if (!strcmp(ak, vk)) found = sp->ab[i].slot; }
-                if (found >= 0) s->ability = (int16_t)found; else PROB("%s can't have %s in this game.", sp->name, value);
-            } else if (!strcmp(label, "shiny")) s->shiny = value[0] == 'y' || value[0] == 'Y';
-            else if (!strcmp(label, "happiness") || !strcmp(label, "friendship")) { const int v = atoi(value); s->friendship = (int16_t)(v >= 0 && v <= 255 ? v : 255); }
-            else if (!strcmp(label, "evs") || !strcmp(label, "ivs")) {
-                int16_t v[6];
-                if (!strcmp(label, "evs")) memset(v, 0, sizeof v); else memcpy(v, s->ivs, sizeof v);
-                char* parts[6]; const int np2 = split(value, parts, 6, '/');
-                for (int i = 0; i < np2; i++) {
-                    char stat[16]; int num;
-                    if (sscanf(trim(parts[i]), "%d %15s", &num, stat) != 2) continue;
-                    char sk[16]; key_of(stat, sk, sizeof sk);
-                    for (int st = 0; st < 6; st++) { char tk[16]; key_of(TB_STATS[st], tk, sizeof tk); if (!strcmp(sk, tk)) v[st] = (int16_t)num; }
-                }
-                if (!strcmp(label, "evs")) { memcpy(s->evs, v, sizeof v); clean_evs(s->evs); }
-                else { for (int i = 0; i < 6; i++) s->ivs[i] = (int16_t)(v[i] >= 0 && v[i] <= IV_MAX ? v[i] : IV_MAX); ivs_given = 1; }
-            } else if (!strcmp(label, "ball") || !strcmp(label, "pokeball")) {
-                char vk[64], bk[64]; key_of(value, vk, sizeof vk);
-                for (int i = 0; i < d->nballs; i++) { key_of(d->balls[i].name, bk, sizeof bk); if (!strcmp(bk, vk) && d->balls[i].id <= BALLS) s->ball = (int16_t)d->balls[i].id; }
-            }
-        }
-        if (hidden_type && !ivs_given) {   /* hiddenPowerIvs: the first pattern */
-            int16_t pat[TB_HP_MAX][6];
-            if (tb_hp_patterns(hidden_type, pat) > 0) memcpy(s->ivs, pat[0], sizeof s->ivs);
-        }
-        tb_clean_set(s, gen);
-        out->n++;
-        at = end;
-    }
-#undef PROB
-    free(all);
-    return out->n;
-}
-
-char* tb_showdown_text(const TbData* d, const TbParty* p, int level)
-{
-    size_t cap = 4096, o = 0;
-    char* t = malloc(cap);
-    if (!t) return NULL;
-    t[0] = 0;
-#define PUT(...) do { int w_ = snprintf(t + o, cap - o, __VA_ARGS__); if (w_ > 0) o += (size_t)w_ < cap - o ? (size_t)w_ : cap - o - 1; } while (0)
-    for (int i = 0; i < p->n; i++) {
-        const TbSet* s = &p->sets[i];
-        const TbSpecies* sp = tb_species(d, p->gen, s->species);
-        char nick[64]; tb_nick_utf8(s, nick, sizeof nick);
-        const char* name = sp ? sp->name : "?";
-        if (i) PUT("\n");
-        if (nick[0] && strcmp(nick, name)) PUT("%s (%s)", nick, name); else PUT("%s", name);
-        char gs[2];
-        if (s->gender && sp && tb_genders(sp->gender, gs) == 2) PUT(" (%c)", s->gender);
-        if (s->item) { const TbItem* it = tb_item(d, p->gen, s->item); PUT(" @ %s", it ? it->name : ""); }
-        PUT("\n");
-        const TbAbility* ab = NULL;
-        for (int a = 0; sp && a < sp->nab; a++) if (sp->ab[a].slot == s->ability) ab = &sp->ab[a];
-        if (!ab && sp && sp->nab) ab = &sp->ab[0];
-        if (ab) PUT("Ability: %s\n", ab->name);
-        if (level) PUT("Level: %d\n", level);
-        if (s->shiny) PUT("Shiny: Yes\n");
-        if (s->friendship != 255) PUT("Happiness: %d\n", s->friendship);
-        int any = 0;
-        for (int k = 0; k < 6; k++) any |= s->evs[k] != 0;
-        if (any) { PUT("EVs: "); int f = 1; for (int k = 0; k < 6; k++) if (s->evs[k]) { PUT("%s%d %s", f ? "" : " / ", s->evs[k], TB_STATS[k]); f = 0; } PUT("\n"); }
-        PUT("%s Nature\n", TB_NATURES[s->nature]);
-        any = 0;
-        for (int k = 0; k < 6; k++) any |= s->ivs[k] != IV_MAX;
-        if (any) { PUT("IVs: "); int f = 1; for (int k = 0; k < 6; k++) if (s->ivs[k] != IV_MAX) { PUT("%s%d %s", f ? "" : " / ", s->ivs[k], TB_STATS[k]); f = 0; } PUT("\n"); }
-        for (int m = 0; m < 4; m++) {
-            const TbMove* mv = s->moves[m] ? tb_move(d, p->gen, s->moves[m]) : NULL;
-            if (!mv) continue;
-            if (mv->id == 237) { const char* ty; int pw; tb_hidden_power(s->ivs, &ty, &pw); PUT("- Hidden Power [%s]\n", ty); }
-            else PUT("- %s\n", showdown_name(mv->name));
-        }
-        if (o + 600 > cap) { char* m = realloc(t, cap *= 2); if (!m) break; t = m; }
-    }
-#undef PUT
-    /* (no trailing newline after the last, as formatShowdown joins them) */
-    while (o && t[o - 1] == '\n') t[--o] = 0;
-    return t;
-}
-
-/* ---------------------------------------------------------------- the Story party (story-party.js) */
-/* SHA-1 (Colosseum's card save is scrambled with it: gci-save.js unscramble) */
-static void sha1(const uint8_t* m, size_t len, uint8_t out[20])
-{
-    uint32_t h[5] = { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 };
-#define ROL(x, k) (((x) << (k)) | ((x) >> (32 - (k))))
-    const size_t total = ((len + 8) / 64 + 1) * 64;
-    for (size_t at = 0; at < total; at += 64) {
-        uint8_t b[64];
-        for (int i = 0; i < 64; i++) {
-            const size_t k = at + (size_t)i;
-            b[i] = k < len ? m[k] : k == len ? 0x80 : 0;
-        }
-        if (at + 64 == total) for (int i = 0; i < 8; i++) b[56 + i] = (uint8_t)(((uint64_t)len * 8) >> (56 - 8 * i));
-        uint32_t w[80];
-        for (int i = 0; i < 16; i++) w[i] = (uint32_t)b[4 * i] << 24 | (uint32_t)b[4 * i + 1] << 16 | (uint32_t)b[4 * i + 2] << 8 | b[4 * i + 3];
-        for (int i = 16; i < 80; i++) w[i] = ROL(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-        uint32_t a = h[0], bb = h[1], c = h[2], d = h[3], e = h[4];
-        for (int i = 0; i < 80; i++) {
-            const uint32_t f = i < 20 ? ((bb & c) | (~bb & d)) + 0x5a827999 : i < 40 ? (bb ^ c ^ d) + 0x6ed9eba1
-                             : i < 60 ? ((bb & c) | (bb & d) | (c & d)) + 0x8f1bbcdc : (bb ^ c ^ d) + 0xca62c1d6;
-            const uint32_t t = ROL(a, 5) + f + e + w[i];
-            e = d; d = c; c = ROL(bb, 30); bb = a; a = t;
-        }
-        h[0] += a; h[1] += bb; h[2] += c; h[3] += d; h[4] += e;
-    }
-#undef ROL
-    for (int i = 0; i < 20; i++) out[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
-}
-
-
+/* ---------------------------------------------------------------- reading a save's party (gci-save.js, xd-save.js, story-party.js) */
 /* form-rows.js FORMS (in launcher_tables.h): the forms with a row of their own, kept in a save as their base species and form ('F' 'V' form in the
  * Pokémon's variant bytes) and read back as their row */
 static int game_of_national(int n) { return n <= 251 ? n : n <= 386 ? (n == 386 ? 410 : 0) : n >= 722 ? n + 70 : n + 26; }
@@ -1486,49 +532,6 @@ static void mon_read(TbMon* m, const uint8_t* src, int xd, const uint8_t* plain,
     m->shiny = (((m->trainer >> 16) ^ (m->trainer & 0xffff) ^ (m->rnd >> 16) ^ (m->rnd & 0xffff)) < 8);
 }
 
-/* a Pokémon's row (what a trade carries: 0xC4 for XD, 0x138) as the page shows it */
-void tb_mon_from_row(TbMon* m, int xd, const uint8_t* row)
-{
-    uint8_t p[0x138];
-    memcpy(p, row, xd ? 0xc4 : 0x138);
-    to_stored(p, xd);
-    mon_read(m, p, xd, NULL, 0);
-}
-
-/* one member that can battle, from its values (Colosseum's numbers) */
-static void story_add(TbStory* s, const TbMon* m)
-{
-    const int species = m->species, ball = m->ball, ability = m->ability, item = m->item, friendship = m->friendship, level = m->level, variant = m->variant;
-    const uint32_t rnd = m->rnd, trainer = m->trainer;
-    int moves[4][2], ivs[6], evs[6];
-    for (int i = 0; i < 4; i++) { moves[i][0] = m->moves[i]; moves[i][1] = m->ups[i]; }
-    for (int v = 0; v < 6; v++) { ivs[v] = m->ivs[v]; evs[v] = m->evs[v]; }
-    const uint16_t* nick = m->nick; const int nnick = m->nnick;
-    const int k = s->n++;
-    TbSet* t = &s->sets[k];
-    memset(t, 0, sizeof *t);
-    t->species = (int16_t)species; t->item = (int16_t)item; t->ability = (int16_t)ability; t->nature = (int16_t)(rnd % 25);
-    t->friendship = (int16_t)friendship; t->ball = (int16_t)ball;
-    t->shiny = (((trainer >> 16) ^ (trainer & 0xffff) ^ (rnd >> 16) ^ (rnd & 0xffff)) < 8);
-    for (int m = 0; m < 4; m++) t->moves[m] = (int16_t)moves[m][0];
-    for (int v = 0; v < 6; v++) { t->ivs[v] = (int16_t)ivs[v]; t->evs[v] = (int16_t)(evs[v] > 252 ? 252 : evs[v]); }
-    for (int c = 0; c < nnick && c < TB_NICK; c++) t->nick[t->nnick++] = nick[c];
-    s->level[k] = level;
-    s->variant[k] = variant;
-    /* wireMember: the room's numbers, each EV at most 252 (X and Y's most), the nickname in hex */
-    long long* w = s->num[k];
-    w[0] = species; w[1] = rnd; w[2] = trainer; w[3] = ball; w[4] = ability; w[5] = item; w[6] = friendship;
-    for (int m = 0; m < 4; m++) { w[7 + 2 * m] = moves[m][0]; w[8 + 2 * m] = moves[m][1]; }
-    for (int v = 0; v < 6; v++) { w[15 + v] = ivs[v]; w[21 + v] = evs[v] > 252 ? 252 : evs[v]; }
-    char* o = s->wire[k];
-    const size_t on = sizeof s->wire[k];
-    size_t at = (size_t)snprintf(o, on, "[");
-    for (int i = 0; i < TB_WIRE_NUMBERS; i++) at += (size_t)snprintf(o + at, on - at, "%lld,", w[i]);
-    at += (size_t)snprintf(o + at, on - at, "\"%s", nnick ? "" : "-");
-    for (int c = 0; c < nnick; c++) at += (size_t)snprintf(o + at, on - at, "%04x", nick[c]);
-    snprintf(o + at, on - at, "\"]");
-}
-
 /* the newest copy that reads, as plain bytes (malloc'd): 1, or 0 for a save with no progress, -1 damaged (why) */
 static int colosseum_plain(const uint8_t* data, size_t len, uint8_t** out, char* why, size_t why_n)
 {
@@ -1552,23 +555,6 @@ static int colosseum_plain(const uint8_t* data, size_t len, uint8_t** out, char*
     for (int i = 0; i < n && !found; i++) found = unscramble(data + CSLOT_START + order[i] * CSLOT_SIZE, plain);
     if (!found) { free(plain); snprintf(why, why_n, "none of its three copies can be read"); return -1; }
     *out = plain;
-    return 1;
-}
-
-static int read_colosseum(const uint8_t* data, size_t len, TbStory* s, char* why, size_t why_n)
-{
-    uint8_t* plain = NULL;
-    const int got = colosseum_plain(data, len, &plain, why, why_n);
-    if (got <= 0) return got;
-    for (int i = 0; i < TB_PARTY; i++) {   /* readMember (the decomp's PokemonBios) */
-        TbMon m;
-        mon_read(&m, plain + 0xa8 + i * 0x138, 0, NULL, 0);
-        if (!m.species || m.egg) continue;
-        if (m.shadow) { s->left_out++; continue; }
-        if (pack_species(m.species)) { s->packs_left_out++; continue; }
-        story_add(s, &m);
-    }
-    free(plain);
     return 1;
 }
 
@@ -1597,115 +583,36 @@ static int xd_plain(const uint8_t* data, size_t len, uint8_t** out, char* why, s
     return 1;
 }
 
-static int read_xd(const uint8_t* data, size_t len, TbStory* s, char* why, size_t why_n)
+/* a party member that can battle counted, and the party's level range with it (no egg, no Shadow, no Pokémon pack's) */
+static void party_add(const TbMon* m, int* n, int* lo, int* hi)
 {
-    uint8_t* best = NULL;
-    const int got = xd_plain(data, len, &best, why, why_n);
-    if (got <= 0) return got;
-    const uint32_t hero = xd_section(best, 0x3c), dark = xd_section(best, 0x54);
-    for (int i = 0; i < TB_PARTY; i++) {   /* xd-save.js readPokemon, story-party.js readXdParty */
-        const uint32_t at = hero + 0x30 + (uint32_t)i * 0xc4;
-        if (at + 0xc4 > XPACK_SIZE) continue;
-        TbMon m;
-        mon_read(&m, best + at, 1, best, dark);
-        if (!m.species || m.egg) continue;
-        if (m.shadow) { s->left_out++; continue; }
-        if (pack_species(m.species)) { s->packs_left_out++; continue; }
-        story_add(s, &m);
-    }
-    free(best);
-    return 1;
+    if (!m->species || m->egg || m->shadow || pack_species(m->species)) return;
+    if (!*n || m->level < *lo) *lo = m->level;
+    if (!*n || m->level > *hi) *hi = m->level;
+    ++*n;
 }
 
-int tb_story_read(const char* dat_path, int xd, TbStory* s, char* why, size_t why_n)
+int tb_party_levels(const char* dat_path, int xd, int* lo, int* hi)
 {
-    memset(s, 0, sizeof *s);
     size_t len = 0;
     uint8_t* data = read_whole(dat_path, &len);
     if (!data) return 0;
-    const int r = xd ? read_xd(data, len, s, why, why_n) : read_colosseum(data, len, s, why, why_n);
+    char why[160];
+    uint8_t* plain = NULL;
+    int n = 0;
+    if ((xd ? xd_plain(data, len, &plain, why, sizeof why) : colosseum_plain(data, len, &plain, why, sizeof why)) > 0) {
+        const uint32_t hero = xd ? xd_section(plain, 0x3c) : 0, dark = xd ? xd_section(plain, 0x54) : 0;
+        for (int i = 0; i < TB_PARTY; i++) {
+            const uint32_t at = xd ? hero + 0x30 + (uint32_t)i * 0xc4 : 0xa8 + (uint32_t)i * 0x138;
+            if (xd && at + 0xc4 > XPACK_SIZE) continue;
+            TbMon m;
+            mon_read(&m, plain + at, xd, xd ? plain : NULL, dark);
+            party_add(&m, &n, lo, hi);
+        }
+        free(plain);
+    }
     free(data);
-    return r;
-}
-
-/* crossplay.js: what both games make alike (host/crossplay.c): CROSS_ITEMS and SECOND_ABILITY are in launcher_tables.h */
-static int cross_letter(int c) { return (c >= 0x20 && c <= 0x7e) || (c >= 0xa0 && c <= 0x17f) || c == 0x2640 || c == 0x2642 || (c >= 0x3041 && c <= 0x30fe); }
-static int species_has_slot(const TbData* d, int g, int species, int slot)
-{
-    const TbSpecies* sp = tb_species(d, g, species);
-    for (int a = 0; sp && a < sp->nab; a++) if (sp->ab[a].slot == slot) return 1;
-    return 0;
-}
-
-/* memberProblems' first reason, or 0 when it can go as it is */
-static int cross_problem(const TbData* d, const TbRules* r, const TbStory* s, int k, char* out, size_t n)
-{
-    const long long* w = s->num[k];
-    const int species = (int)w[0];
-    /* the options: crossLater's under later battle rules, none under Colosseum's (main.js battleParty) */
-    const int later = r->rules >= 4, gen6 = r->rules >= 6, gen7 = r->rules >= 7, fairy = later && r->fairy;
-    const int g6items = later && gen6_items_on(r), megas = later && mega_on(r), zs = later && z_on(r), g7items = later && gen7_items_on(r),
-              hiddens = later && hidden_on(r), g = gen7 ? 7 : gen6 ? 6 : 4;
-    const TbSpecies* sp = tb_species_any(d, species);
-    char name[48];
-    if (sp) snprintf(name, sizeof name, "%s", sp->name); else snprintf(name, sizeof name, "Pokémon #%d", species);
-#define MOVE_NAME(id) (tb_move_any(d, id) ? tb_move_any(d, id)->name : "a move")
-    const int base = (species >= 1 && species <= 251) || (species >= 277 && species <= 411);
-    if (!base && !(later && laterSpecies(species)) && !(gen6 && gen6Species(species)) && !(gen7 && gen7Species(species))) {
-        snprintf(out, n, "%s isn't a Pokémon both games have.", name); return 1;
-    }
-    int seen[4], nseen = 0;
-    for (int m = 0; m < 4; m++) {
-        const int mv = (int)w[7 + 2 * m];
-        if (!mv) continue;
-        const int ok_later = (later && laterMove(mv)) || (gen6 && mv >= 471 && mv <= 624) || (gen7 && gen7Move(mv)) || (fairy && fairy_move(mv));
-        if (mv >= 355 && mv <= 374 && !ok_later) { snprintf(out, n, "%s knows a Shadow move (%s): rooms for both games have none.", name, MOVE_NAME(mv)); return 1; }
-        if (!(mv >= 1 && mv <= 354) && !ok_later) { snprintf(out, n, "%s knows %s, which the other game doesn't have.", name, MOVE_NAME(mv)); return 1; }
-        for (int q = 0; q < nseen; q++) if (seen[q] == mv) { snprintf(out, n, "%s knows %s twice.", name, MOVE_NAME(mv)); return 1; }
-        seen[nseen++] = mv;
-    }
-#undef MOVE_NAME
-    const int item = (int)w[5];
-    int item_ok = !item;
-    for (size_t i = 0; i < sizeof CROSS_ITEMS / sizeof *CROSS_ITEMS && !item_ok; i++) item_ok = item >= CROSS_ITEMS[i][0] && item <= CROSS_ITEMS[i][1];
-    item_ok = item_ok || (later && (item == 175 || (item >= 0x224 && item <= 0x289))) || ((gen6 || g6items) && gen6Item(item))
-           || (megas && item >= 0x2a5 && item <= 0x2d5) || (zs && item >= 0x2d6 && item <= 0x2eb) || (zs && item >= 0x2ec && item <= 0x2f7)
-           || (g7items && item >= 0x2f8 && item <= 0x30f);
-    if (!item_ok) {
-        const TbItem* it = tb_item_any(d, item);
-        snprintf(out, n, "%s holds %s, which the other game doesn't have as a held item.", name, it ? it->name : "an item"); return 1;
-    }
-    const int ability = (int)w[4];
-    int second = 0;
-    if (later) second = species_has_slot(d, g, species, 1);
-    else for (size_t i = 0; i < sizeof SECOND_ABILITY / sizeof *SECOND_ABILITY; i++) second |= SECOND_ABILITY[i] == species;
-    const int hidden = hiddens && species_has_slot(d, g, species, 2);
-    if (ability && !(ability == 1 && second) && !(ability == 2 && hidden)) {
-        snprintf(out, n, ability == 2 ? "%s doesn't have that hidden ability in this room." : "%s has a second ability its species doesn't have.", name); return 1;
-    }
-    if (!(w[3] >= 1 && w[3] <= CROSS_BALLS && w[3] <= BALLS)) { snprintf(out, n, "%s is in a ball the other game doesn't have.", name); return 1; }
-    long long total = 0; int ev_bad = 0, iv_bad = 0, ups_bad = 0;
-    for (int v = 0; v < 6; v++) { total += w[21 + v]; ev_bad |= w[21 + v] < 0 || w[21 + v] > 255; iv_bad |= w[15 + v] < 0 || w[15 + v] > 31; }
-    if (ev_bad || total > 510) { snprintf(out, n, "%s has more EVs than a Pokémon can have (255 in a stat, 510 in all).", name); return 1; }
-    if (iv_bad) { snprintf(out, n, "%s has an IV above 31.", name); return 1; }
-    for (int m = 0; m < 4; m++) ups_bad |= w[8 + 2 * m] < 0 || w[8 + 2 * m] > 3;
-    if (ups_bad) { snprintf(out, n, "%s has more than 3 PP Ups on a move.", name); return 1; }
-    if (w[6] < 0 || w[6] > 255) { snprintf(out, n, "%s's friendship is more than 255.", name); return 1; }
-    for (int c = 0; c < s->sets[k].nnick; c++) if (!cross_letter(s->sets[k].nick[c])) { snprintf(out, n, "%s's nickname has a letter the games can't show.", name); return 1; }
-    return 0;
-}
-
-int tb_story_cross(const TbData* d, const TbRules* r, const TbStory* s, int keep[TB_PARTY], char why[][160], int max, int* nwhy)
-{
-    int kept = 0;
-    *nwhy = 0;
-    for (int k = 0; k < s->n; k++) {
-        char line[160];
-        keep[k] = !cross_problem(d, r, s, k, line, sizeof line);
-        if (keep[k]) kept++;
-        else if (*nwhy < max) snprintf(why[(*nwhy)++], 160, "%s", line);
-    }
-    return kept;
+    return n;
 }
 
 /* ------------------------------------------------------------------ the whole save */
@@ -1819,12 +726,30 @@ int tb_save_read(const char* dat_path, int xd, TbSave* s, char* why, size_t why_
             if (part[i]) box_read(&s->box[b], part[i] + (size_t)k * box_size, xd, b + 1, xd ? plain : NULL, xd ? dark_all : 0);
             else snprintf(s->box[b].name, sizeof s->box[b].name, xd ? "BOX %d" : "BOX%d", b + 1);   /* (a bank that isn't there: empty, as the game shows it) */
         }
+    s->hero = tb_hero_stamp(plain, xd ? XPACK_SIZE : CSLOT_SIZE, xd);
     free(plain);
     for (int i = 0; i < nb; i++) free(part[i]);
     return 1;
 }
 
 void tb_save_free(TbSave* s) { free(s->box); s->box = NULL; s->nbox = 0; }
+
+int tb_hero_stamp(const uint8_t* plain, size_t n, int xd)
+{
+    enum { MAGIC = 0x43504852, VERSION = 1, CHECK = 0x4e20c0de, HEROES = 5, MICHAEL = 5 };
+    const int none = xd ? MICHAEL : 0;
+    if (!plain) return none;
+    size_t at = 8 + 0x1dfc0;   /* (Colosseum: in the save body, after its 8-byte head) */
+    if (xd) {
+        if (n < 0x64) return none;
+        at = xd_section(plain, 0x60) + 0x20;   /* (XD: in the reserve1 section) */
+    }
+    if (at > n || n - at < 16 || be32(plain + at) != MAGIC || plain[at + 4] != VERSION) return none;
+    uint32_t check = CHECK;
+    for (int i = 0; i < 12; i += 4) check = (check ^ be32(plain + at + i)) * 0x01000193u;
+    if (check != be32(plain + at + 12) || plain[at + 5] >= HEROES) return none;
+    return plain[at + 5];
+}
 
 /* ------------------------------------------------------------------ editing a Pokémon in the card save
  * save-pokemon-edit.js applyEdit and save-pokemon.js editCard in C (checked against them by launcher/test/saveedit-test.sh).
@@ -2590,7 +1515,6 @@ int tb_card_get(TbCard* c, int area, int box, int slot, uint8_t* out)
     to_row(out, c->xd);
     return size;
 }
-int tb_card_nbox(const TbCard* c) { return c->banks[c->nbank - 1].first + c->banks[c->nbank - 1].count; }
 
 /* ------------------------------------------------------------------ taking a Pokémon out of a save and giving one (save-pokemon.js takeFrom, restoreTo, firstFree) */
 /* the place that holds this Pokémon in a copy (the given one first, else the first that does): 1 and where */
@@ -2681,8 +1605,8 @@ int tb_card_give(TbCard* c, const uint8_t* bytes, int* area, int* box, int* slot
 
 /* ------------------------------------------------------------------ a trade's arrival (online-trades.js tradeEvolution, arrival-show.js arrivalLines)
  * What the PC launcher sends the running game when a traded Pokémon is in the save, as the text of the game's "arrive" command
- * (host/shadowtrade.c): its place, who it is, whether it evolves by this trade, and the lines the notice and the card show. On
- * the Switch it is put in a file the game reads at its start (patch 99i). Checked against the PC's by launcher/test/arrival-test.sh. */
+ * (games/port-patches 107): its place, who it is, whether it evolves by this trade, and the lines the notice and the card show. On
+ * the Switch it is put in a file the game reads at its start (patch 107). Checked against the PC's by launcher/test/arrival-test.sh. */
 /* the trade evolutions by Colosseum's species: item (0 any), into, and the species it must be traded for (0 any) */
 static const int TRADE_EVO[][4] = {
     {61, 187, 186, 0}, {64, 0, 65, 0}, {67, 0, 68, 0}, {75, 0, 76, 0}, {79, 187, 199, 0}, {93, 0, 94, 0}, {95, 199, 208, 0}, {117, 201, 230, 0},
@@ -3027,9 +1951,6 @@ void tb_import_free(TbImport* im) { free(im); }
 /* ---- what a file shows, and what a game can take of it */
 const char* tb_import_game(const TbImport* im) { return im->game; }
 const char* tb_import_trainer(const TbImport* im) { return im->trainer; }
-int tb_import_nparty(const TbImport* im) { return im->nparty; }
-int tb_import_nbox(const TbImport* im) { return im->nbox; }
-const char* tb_import_boxname(const TbImport* im, int b) { return im->boxname[b]; }
 int tb_import_peek(const TbImport* im, int area, int box, int slot, TbImportInfo* out)
 {
     const TbImportMon* m = area == 0 ? (slot < im->nparty ? &im->party[slot] : NULL) : (box < im->nbox && slot < 30 ? &im->box[box][slot] : NULL);
@@ -3308,14 +2229,3 @@ int tb_ds_judge(const DsTables* t, const DsEntry* e, const TbReceiver* r, int to
 #undef NOTE
     return n;
 }
-
-/* ------------------------------------------------------------------ [Shadowtrade] accessors for shadowtrade_card.c */
-int tb_card_ncopy(const TbCard* c) { return c->ncopy; }
-int tb_card_is_xd(const TbCard* c) { return c->xd; }
-const char* tb_card_dir(const TbCard* c) { return c->dir; }
-uint8_t* tb_card_plain(TbCard* c, int copy, size_t* n) { *n = c->xd ? XPACK_SIZE : CSLOT_SIZE; return c->copy[copy].plain; }
-int tb_card_nbanks(const TbCard* c) { return c->nbank; }
-uint8_t* tb_card_bank(TbCard* c, int copy, int bank, size_t* n) { *n = (size_t)c->banks[bank].count * c->banks[bank].box_size; return c->copy[copy].part[bank]; }
-void tb_card_mark(TbCard* c, int copy) { c->copy[copy].changed = 1; }
-uint32_t tb_xd_section_at(const uint8_t* plain, int at) { return xd_section(plain, at); }
-void tb_mon_form(uint8_t* bytes, int xd, int to_stored_form) { if (to_stored_form) to_stored(bytes, xd); else to_row(bytes, xd); }

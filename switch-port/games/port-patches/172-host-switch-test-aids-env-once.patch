@@ -1,0 +1,294 @@
+# why: each pad read (host/test.c's fn_800F7BC4 wrap, several a frame) asked getenv for ~25 test aids (COLO_TEST_*,
+# COLO_DEBUG_MENU, COLO_LIST_ENCOUNTERS, COLO_RANDOMIZER_STAMP, COLO_DIFFICULTY_TEST_HOOH: test.c, evolutions.c, purifyall.c,
+# rewards.c, mtbattle.c, randomizer.c; XD's warp.c calls evolutions' and rewards' each frame), and newlib's getenv walks the
+# whole environment with strncmp each time: the console's Phenac battle profile (md5 56027084) booked _findenv_r 0.44 % and
+# strncmp 0.55 % of the game thread. On the Switch those places read the variable once (games/src/host/envonce.h,
+# COLO_ENV_ONCE): nothing sets them after the game has started (netcoop.c's set_rule changes only the rules' variables).
+# Also COLO_DEBUG_MENU in windowGetValue's wrap and COLO_DEBUG_STICK at each stick read. The aids fire at the same pad
+# reads as before. PC: getenv, as before.
+diff --git a/host/evolutions.c b/host/evolutions.c
+--- a/host/evolutions.c
++++ b/host/evolutions.c
+@@ -68,6 +68,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ #ifdef __SWITCH__
+ #include "trtext.h"   /* the Move Deleter's texts through the menu language */
+ #endif
+@@ -769,7 +770,7 @@ static void test_relearn(u32 slot)
+ void colo_evolutions_test(u32 reads)
+ {
+     static int partied, deleted, evolved;
+-    const char* tp = getenv("COLO_TEST_PARTY");
++    const char* tp = COLO_ENV_ONCE("COLO_TEST_PARTY");
+     if (tp && !partied && reads > (u32)atoi(tp)) {
+         extern void pokemonCreate(gptr pokemon, u32 species, u32 level, gptr trainer);
+         extern gptr gamedataGetStatus(u32 index, u32 type);
+@@ -804,7 +805,7 @@ void colo_evolutions_test(u32 reads)
+                      pokemonGetStatus(pokemon, 0, 0x7F, 3) & 0xFFFF, reads);
+         }
+         /* COLO_TEST_CATCH=floor: the hero's, caught at floor, as a snag makes a Pokemon (heroCatchPokemon) */
+-        const char* tc = getenv("COLO_TEST_CATCH");
++        const char* tc = COLO_ENV_ONCE("COLO_TEST_CATCH");
+         for (const char* e = tc ? strchr(tp, ';') : NULL; e; e = strchr(e + 1, ';')) {
+             extern void pokemonSetCatchStatus(gptr pokemon, u32 floor, u32 level, u32 ball, u32 sex, u32 rnd, gptr name);
+             extern u8 heroBiosGetSexDataId(gptr hero);
+@@ -816,7 +817,7 @@ void colo_evolutions_test(u32 reads)
+             colo_log("test party: slot %u is the hero's, caught at floor %u\n", (u32)strtoul(e + 1, NULL, 0), pokemonGetStatus(pokemon, 0, 0x71, 0) & 0xFFFF);
+         }
+         /* COLO_TEST_HOLD=slot:item[,slot:item...]: what they hold (a trade evolution's item: Online Trades' tests) */
+-        const char* th = getenv("COLO_TEST_HOLD");
++        const char* th = COLO_ENV_ONCE("COLO_TEST_HOLD");
+         for (const char* h = th; h && *h; h = strchr(h, ',') ? strchr(h, ',') + 1 : NULL) {
+             extern void pokemonSetStatus(gptr pokemon, u32 species, u32 field, u32 index, u32 value);
+             const u32 slot = (u32)strtoul(h, NULL, 0), item = strchr(h, ':') ? (u32)strtoul(strchr(h, ':') + 1, NULL, 0) : 0;
+@@ -824,7 +825,7 @@ void colo_evolutions_test(u32 reads)
+             colo_log("test party: slot %u holds item %u\n", slot, pokemonGetStatus(party_pokemon(slot), 0, 0x82, 0) & 0xFFFF);
+         }
+         /* COLO_TEST_LOOK=slot:look[,slot:look...]: the look the Pokemon editor's Variant forces (host/pokemonlook.c) */
+-        const char* tl = getenv("COLO_TEST_LOOK");
++        const char* tl = COLO_ENV_ONCE("COLO_TEST_LOOK");
+         for (const char* l = tl; l && *l; l = strchr(l, ',') ? strchr(l, ',') + 1 : NULL) {
+             extern void colo_pokemon_force_look(gptr pokemon, u32 look);
+             const u32 slot = (u32)strtoul(l, NULL, 0), look = strchr(l, ':') ? (u32)strtoul(strchr(l, ':') + 1, NULL, 0) : 0;
+@@ -832,7 +833,7 @@ void colo_evolutions_test(u32 reads)
+             colo_log("test party: slot %u looks %x\n", slot, look);
+         }
+         /* COLO_TEST_SIZE=slot:hundredths[,...]: the size the Pokemon editor gives (host/pokemonsize.c; 0: its personality's) */
+-        const char* tz = getenv("COLO_TEST_SIZE");
++        const char* tz = COLO_ENV_ONCE("COLO_TEST_SIZE");
+         for (const char* z = tz; z && *z; z = strchr(z, ',') ? strchr(z, ',') + 1 : NULL) {
+             extern void colo_pokemon_set_size(gptr pokemon, u32 hundredths);
+             const u32 slot = (u32)strtoul(z, NULL, 0), size = strchr(z, ':') ? (u32)strtoul(strchr(z, ':') + 1, NULL, 0) : 0;
+@@ -842,7 +843,7 @@ void colo_evolutions_test(u32 reads)
+     }
+ #if COLO_XD
+     (void)deleted;
+-    const char* tr = getenv("COLO_TEST_RELEARN");
++    const char* tr = COLO_ENV_ONCE("COLO_TEST_RELEARN");
+     static int relearned;
+     if (tr && !relearned && reads > (u32)atoi(tr)) {
+         extern void heroMoveInitEvent(void);
+@@ -853,10 +854,10 @@ void colo_evolutions_test(u32 reads)
+         heroMoveTermEvent();
+     }
+ #else
+-    const char* td = getenv("COLO_TEST_DELETER");
++    const char* td = COLO_ENV_ONCE("COLO_TEST_DELETER");
+     if (td && !deleted && reads > (u32)atoi(td)) { deleted = 1; deleter_pending = 1; colo_log("test deleter: at the next field event @%u\n", reads); }
+ #endif
+-    const char* te = getenv("COLO_TEST_EVOLVE");
++    const char* te = COLO_ENV_ONCE("COLO_TEST_EVOLVE");
+     if (te && !evolved && reads > (u32)atoi(te)) {
+         extern void pokemonEvolutionAll(gptr pokemon, u32 species, u32 extra, gptr evolution, u32 a, u32 b, u32 c, u32 d);
+         static gptr out;
+diff --git a/host/mtbattle.c b/host/mtbattle.c
+--- a/host/mtbattle.c
++++ b/host/mtbattle.c
+@@ -35,6 +35,7 @@
+ #include "colo.h"
+ #include <stdlib.h>
+ #include <string.h>
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ 
+ extern u32 VIGetRetraceCount(void);
+ 
+@@ -83,7 +84,7 @@ s32 __wrap_std011_dialogDisplayYesNoMenu(void)
+ void colo_mtbattle_test(u32 reads)
+ {
+     static int done;
+-    const char* e = getenv("COLO_TEST_FLAG_VALUES");
++    const char* e = COLO_ENV_ONCE("COLO_TEST_FLAG_VALUES");
+     if (!e || done || reads <= (u32)atoi(e)) return;
+     extern void _flagSet(s32 flag, u32 value);
+     done = 1;
+diff --git a/host/purifyall.c b/host/purifyall.c
+--- a/host/purifyall.c
++++ b/host/purifyall.c
+@@ -16,6 +16,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ 
+ enum {
+     MSG_GROUP = 0x7D2,   /* the port's message group for it, as XD's (host/snaglist.c has 0x7D1, ...) */
+@@ -301,7 +302,7 @@ void colo_purify_all_said(void)
+ void colo_purify_all_test(u32 reads)
+ {
+     static int done;
+-    const char* t = getenv("COLO_TEST_RELIVE");
++    const char* t = COLO_ENV_ONCE("COLO_TEST_RELIVE");
+     if (!t || done || reads <= (u32)atoi(t)) return;
+     extern void fn_801EE958(u32 id, u8 value);   /* met */
+     extern void fn_801EEB34(u32 id, u8 value);   /* snagged */
+diff --git a/host/randomizer.c b/host/randomizer.c
+--- a/host/randomizer.c
++++ b/host/randomizer.c
+@@ -90,6 +90,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "trainer_sets.h"   /* (Difficulty's Showdown sets) */
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ extern u32 colo_mechanics_generation(void);   /* host/mechanics.c: the battle rules' generation (3: the games' own) */
+ extern int colo_mechanic(u32 bit);             /* and whether one of their mechanics is on (0: the physical/special split) */
+ static const TrainerSetTable* set_table(void);
+@@ -1955,7 +1956,7 @@ void colo_randomizer_sync(void)
+     }
+     /* test aid: COLO_DIFFICULTY_TEST_HOOH=retrace marks the story's 48 purified then, and logs what Ho-Oh's check says */
+     static int hooh_tested;
+-    const char* th = getenv("COLO_DIFFICULTY_TEST_HOOH");
++    const char* th = COLO_ENV_ONCE("COLO_DIFFICULTY_TEST_HOOH");
+     if (th && !hooh_tested) {
+         extern u32 VIGetRetraceCount(void);
+         extern void _flagSet(u16 flag, s32 value);
+@@ -2096,7 +2097,7 @@ void colo_randomizer_test_stamp(void)
+ {
+     Run run;
+     gptr save = rd32(CURRENT_SAVE);
+-    if (!getenv("COLO_RANDOMIZER_STAMP") || !save || read_stamp(save, &run)) return;
++    if (!COLO_ENV_ONCE("COLO_RANDOMIZER_STAMP") || !save || read_stamp(save, &run)) return;
+     write_stamp(save);
+     colo_log("randomizer: test stamp written into the save in use\n");
+ }
+diff --git a/host/rewards.c b/host/rewards.c
+--- a/host/rewards.c
++++ b/host/rewards.c
+@@ -39,6 +39,7 @@
+ #include "colo.h"
+ #include <stdlib.h>
+ #include <string.h>
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ 
+ extern int colo_online_enabled(void);
+ 
+@@ -268,7 +269,7 @@ void __wrap_msgctrlSetValue(s32 id, u32 value)
+ void colo_rewards_test(u32 reads)
+ {
+     static int done;
+-    const char* e = getenv("COLO_TEST_REWARDS");
++    const char* e = COLO_ENV_ONCE("COLO_TEST_REWARDS");
+     if (done || !e || reads <= (u32)atoi(e)) return;
+     done = 1;
+     extern u32 heroGetStatus(gptr hero, u32 field, u32 index);
+diff --git a/host/test.c b/host/test.c
+index da64158..4c5c609 100644
+--- a/host/test.c
++++ b/host/test.c
+@@ -4,6 +4,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ #include <unistd.h>
++#include "envonce.h"   /* (COLO_ENV_ONCE: the test aids below, asked at each pad read) */
+ extern u32 colo_test_reads;
+ #define reads colo_test_reads
+ 
+@@ -60,7 +61,7 @@ s32 __wrap_windowGetValue(u32 id)
+     s32 v = __real_windowGetValue(id);
+     { extern void colo_save_anywhere_window(u32 id, int opened, s32 value); colo_save_anywhere_window(id, 0, v); }
+     if (id == 0x11 && v == 1 && getenv("COLO_AUTO_YES")) v = 0;   /* test aid: answer YES to the start-a-new-story prompt */
+-    if (getenv("COLO_DEBUG_MENU")) { extern u32 VIGetRetraceCount(void); colo_log("windowGetValue(0x%x) = %d @%u\n", id, v, VIGetRetraceCount()); }
++    if (COLO_ENV_ONCE("COLO_DEBUG_MENU")) { extern u32 VIGetRetraceCount(void); colo_log("windowGetValue(0x%x) = %d @%u\n", id, v, VIGetRetraceCount()); }
+     return v;
+ }
+ u16 __real_fn_800F7BC4(s32 id);
+@@ -76,14 +77,14 @@ u16 __wrap_fn_800F7BC4(s32 id)
+     { extern void colo_save_anywhere_trace(void); colo_save_anywhere_trace(); }   /* (a test aid of host/saveanywhere.c's) */
+     if (reads > 1300) { extern void colo_randomizer_test_stamp(void); colo_randomizer_test_stamp(); }   /* (a test aid of host/randomizer.c's) */
+     static u16 last;
+-    if (getenv("COLO_DEBUG_MENU") && b != last) { extern u32 VIGetRetraceCount(void); colo_log("buttons(%d) = %04x @%u\n", id, b, VIGetRetraceCount()); last = b; }
++    if (COLO_ENV_ONCE("COLO_DEBUG_MENU") && b != last) { extern u32 VIGetRetraceCount(void); colo_log("buttons(%d) = %04x @%u\n", id, b, VIGetRetraceCount()); last = b; }
+     /* test aid: COLO_TEST_BATTLE=read:encounter starts that battle once: fightStartEncount (0x8020DAD0) in a GS thread
+      * of the floor; read:encounter:script starts it as a floor's script does, through its std call fieldStartEncount
+      * (0x801CA5C4), so what the port does around fightStartEncount (host/coop.c) happens too; read:encounter:scriptfade
+      * as a script that shows the field again itself after it does (its fade argument). A comma list starts each
+      * in turn (read:encounter,read:encounter: a rematch) */
+     static int battled;
+-    const char* tb = getenv("COLO_TEST_BATTLE");
++    const char* tb = COLO_ENV_ONCE("COLO_TEST_BATTLE");
+     for (int i = 0; tb && i < battled; i++) { tb = strchr(tb, ','); if (tb) tb++; }
+     if (tb && *tb && reads > (u32)atoi(tb)) {
+         extern gptr GSthreadCreate(u32, gptr, u32, u32, u32, gptr);
+@@ -102,7 +103,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+     /* test aid: COLO_TEST_FLAGS=read:FLAG=1,FLAG=0,... sets or clears story flags (hex ids) once, as a script does
+      * (std079_flagSetTrue, std078_flagSetFalse), e.g. 2400:A55=1,A53=0 for the Shadow Pokemon Lab's alarm */
+     static int flagged;
+-    const char* tf = getenv("COLO_TEST_FLAGS");
++    const char* tf = COLO_ENV_ONCE("COLO_TEST_FLAGS");
+     if (tf && !flagged && reads > (u32)atoi(tf)) {
+         extern void std079_flagSetTrue(s32 id);
+         extern void std078_flagSetFalse(s32 id);
+@@ -120,7 +121,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+      * (fn_8018FE30: the story's flags up to that one, its items, party and money, then its floor), e.g. 1300:1027
+      * for Pyrite Town with Rui (the Pyrite Building is then COLO_BOOT_FLOOR=L0x19 to L0x1c) */
+     static int jumped;
+-    const char* tj = getenv("COLO_TEST_STORY");
++    const char* tj = COLO_ENV_ONCE("COLO_TEST_STORY");
+     if (tj && strchr(tj, ':') && !jumped && reads > (u32)atoi(tj)) {
+         extern void fn_8018FE30(int flag);
+         jumped = 1;
+@@ -133,7 +134,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+      * whether a loss takes the player back to a Pokemon Center (its zenmetu flag) and its name, where the game has the
+      * name's text loaded */
+     static int listed;
+-    if (getenv("COLO_LIST_ENCOUNTERS") && !listed && reads > 200) {
++    if (COLO_ENV_ONCE("COLO_LIST_ENCOUNTERS") && !listed && reads > 200) {
+         extern gptr fightEncountDataBiosGetPtr(u16 index);
+         extern u32 fightEncountGetBgmSndDataId(u16 index);
+         extern gptr GSmsgGetGSchar(u32 key);
+@@ -153,7 +154,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+     /* test aid: COLO_TEST_GIFT=read:kind runs the script native that hands over a gift Pokemon, once
+      * (kind: 3 Plusle, 4 Ho-Oh) */
+     static int gifted;
+-    const char* tg = getenv("COLO_TEST_GIFT");
++    const char* tg = COLO_ENV_ONCE("COLO_TEST_GIFT");
+     if (tg && !gifted && reads > (u32)atoi(tg)) {
+         extern u32 std217_playerReceiveGiftPokemon(u32 kind);
+         const char* c = strchr(tg, ':');
+@@ -168,7 +169,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+      * floor's item pickup does); COLO_TEST_SHOP=read:shop opens a shop once, as its clerk's script does
+      * (menuShopOpen, 0x8002DC6C, in a GS thread of the floor; 0xB and 0xC are the Poke Coupon shops) */
+     static int itemed, shopped;
+-    const char* ti = getenv("COLO_TEST_ITEMS");
++    const char* ti = COLO_ENV_ONCE("COLO_TEST_ITEMS");
+     if (ti && !itemed && reads > (u32)atoi(ti)) {
+         extern s32 heroItemAddItemDataId(gptr hero, u16 item, u16 count, s32 slot);
+         itemed = 1;
+@@ -178,7 +179,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+             colo_log("test item: %u x%u -> %d @%u\n", item, count, heroItemAddItemDataId(0, (u16)item, (u16)count, -1), reads);
+         }
+     }
+-    const char* tsh = getenv("COLO_TEST_SHOP");
++    const char* tsh = COLO_ENV_ONCE("COLO_TEST_SHOP");
+     if (tsh && !shopped && reads > (u32)atoi(tsh)) {
+         extern gptr GSthreadCreate(u32, gptr, u32, u32, u32, gptr);
+         extern COLO_GAME_VA void GSthreadSetArgs(gptr, u32, ...);
+@@ -194,7 +195,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+      * (fn_801EE958: the first-met order and the place, here the floor Wes is on); s: snagged too (fn_801EEB34, as a
+      * snag does); p: purified too (host/snaglist.c's Snag List, in headless runs) */
+     static int shadowed;
+-    const char* tsd = getenv("COLO_TEST_SHADOWS");
++    const char* tsd = COLO_ENV_ONCE("COLO_TEST_SHADOWS");
+     if (tsd && !shadowed && reads > (u32)atoi(tsd)) {
+         extern void fn_801EE958(u32 id, u8 value);
+         extern void fn_801EEB34(u32 id, u8 value);
+@@ -217,7 +218,7 @@ u16 __wrap_fn_800F7BC4(s32 id)
+     /* test aid: COLO_TEST_SAVE=N saves the game (as a PC's "save" does: the script native
+      * std235_menuShowSaveMenu) once, in a GS thread of the floor, after pad read N */
+     static int saved;
+-    const char* ts = getenv("COLO_TEST_SAVE");
++    const char* ts = COLO_ENV_ONCE("COLO_TEST_SAVE");
+     if (ts && !saved && reads > (u32)atoi(ts)) {
+         extern void std128_mapSetReturnMap(u32 floor, u32 prev_floor, u8 position);
+         saved = 1;
+@@ -249,7 +250,7 @@ s8 __real_GSinputGetLeftStickXData(s32 id, s32 f);
+ s8 __wrap_GSinputGetLeftStickXData(s32 id, s32 f)
+ {
+     s8 v = __real_GSinputGetLeftStickXData(id, f);
+-    static int n; if (getenv("COLO_DEBUG_STICK") && v && n++ < 20) { extern u32 VIGetRetraceCount(void); colo_log("stickX(%d,%d)=%d @%u from ", id, f, v, VIGetRetraceCount()); extern void colo_print_addr(void*); colo_print_addr(__builtin_return_address(0)); }
++    static int n; if (COLO_ENV_ONCE("COLO_DEBUG_STICK") && v && n++ < 20) { extern u32 VIGetRetraceCount(void); colo_log("stickX(%d,%d)=%d @%u from ", id, f, v, VIGetRetraceCount()); extern void colo_print_addr(void*); colo_print_addr(__builtin_return_address(0)); }
+     return v;
+ }
+ 

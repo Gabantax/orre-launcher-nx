@@ -18,7 +18,7 @@ typedef struct {
 typedef struct { int joint, inverse; double weight; } HrPart;
 typedef struct { int nparts; const HrPart* parts; } HrDraw;
 typedef struct { int n; const float* pos; const unsigned short* draw; } HrShape;
-typedef struct { int nj; HrJoint* joints; int ndraw; HrDraw* draws; int nshape; HrShape* shapes; } HrModel;
+typedef struct { int nj; HrJoint* joints; int ndraw; HrDraw* draws; int nshape; HrShape* shapes; const double* rest_d; /* nj x 9 doubles in place of the joints' floats (a ride's rider), or NULL */ } HrModel;
 
 /* hero-look.js fromWes: `clip` (frames x source joints x 9 values, a clip of `src`) on `hero`'s skeleton, with the hero's own
  * limb targets put where the moved limbs end. frames x hero joints x 9 floats, malloc'd; NULL with why (a model that

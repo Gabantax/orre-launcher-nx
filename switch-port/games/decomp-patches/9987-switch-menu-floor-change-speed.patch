@@ -1,0 +1,57 @@
+# Port feature (Switch): going to a menu floor and back is as fast as the menu itself (host/menuanim.c). At a PC the screen fades out in the room for half a second, the menu loads, and it fades in; leaving it the same again (user, 2026-12-26). menuDaemon says so from when a menu floor is asked for, and, with the room loading, the host keeps the speed until its fade is over. Fades between two places keep the game's speed.
+diff --git a/src/game/menu_r50_80102014_prefix.c b/src/game/menu_r50_80102014_prefix.c
+index a55548a..5b59e69 100644
+--- a/src/game/menu_r50_80102014_prefix.c
++++ b/src/game/menu_r50_80102014_prefix.c
+@@ -459,6 +459,10 @@ void menuSetPosition(u32 id, s16 x, s16 y) {
+ /* 0x801028B0 | 0x624 */
+ /* (port, Switch: a menu is on the screen: a menu floor (kind 5 or 6: bag, party, PC, summary) or the frozen picture
+  * behind a menu; its windows then open and close faster, host/menuanim.c) */
++typedef struct GSFloorContextActive {   /* (game/gs_floor.h GSFloorContext) */
++    u8 pad_00[0x10];
++    s32 isActive;
++} GSFloorContextActive;
+ static s32 colo_menu_shown(void)
+ {
+     extern u8 menuOffScreenIsDoing(void);
+@@ -480,7 +484,28 @@ static s32 colo_menu_shown(void)
+         return 0;
+     }
+     kind = floorDataBiosGetFloorKind(floor);
+-    return kind == 5 || kind == 6;
++    if (kind == 5 || kind == 6) {
++        return 2;
++    }
++    {   /* a menu floor asked for: the room fades out first (gs_floor.c, GSFLOOR_STATE_TRANSITIONING) */
++        extern s32 lbl_8047ACD8;
++        extern volatile u32 lbl_80478B18;
++        extern void* floorDataBiosGetPtr(u32 key);
++        if (lbl_8047ACD8 == 4 && (floor = floorDataBiosGetPtr(lbl_80478B18)) != NULL) {
++            kind = floorDataBiosGetFloorKind(floor);
++            return kind == 5 || kind == 6 ? 2 : 0;
++        }
++    }
++    return 0;
++}
++
++/* the floor is being changed or loaded (GSFloorContext isActive, 4: it runs) */
++static s32 colo_floor_busy(void)
++{
++    extern s32 lbl_8047ACD8;
++    extern void** lbl_8047ACC8;
++
++    return lbl_8047ACC8 != NULL && (lbl_8047ACD8 != 2 || ((GSFloorContextActive*)lbl_8047ACC8)->isActive != 4);
+ }
+ 
+ void menuDaemon(void) {
+@@ -498,8 +523,8 @@ void menuDaemon(void) {
+     _menuUpdateKeyInfo__FP15WINDOW_SYS_WORK(&lbl_80404ACC);
+     fn_800D9E4C(0);
+     {   /* (port, Switch: host/menuanim.c) */
+-        extern void colo_menu_anim_frame(s32 menu);
+-        colo_menu_anim_frame(colo_menu_shown());
++        extern void colo_menu_anim_frame(s32 menu, s32 busy);
++        colo_menu_anim_frame(colo_menu_shown(), colo_floor_busy());
+     }
+     menuOffScreenDraw();
+     fn_800D9ED8(1);

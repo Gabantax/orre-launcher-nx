@@ -1,0 +1,158 @@
+# why (Switch, split-screen co-op): player 2's camera moved when only the hero walked (console 2026-12-22): it was the hero's camera moved by player 2's offset, and floorUpdateFieldCamera makes that camera's height, distance, turn and fov from the hero's place. colo_field_camera_other runs the same steps for player 2's place with its own easing state (host/xd/coop.c builds player 2's view from it). The hero's camera and retail: unchanged.
+diff --git a/src/game/pxdvs/app/floor/floorFieldCamera.cpp b/src/game/pxdvs/app/floor/floorFieldCamera.cpp
+--- a/src/game/pxdvs/app/floor/floorFieldCamera.cpp
++++ b/src/game/pxdvs/app/floor/floorFieldCamera.cpp
+@@ -832,3 +832,153 @@
+     return x;
+ }
+ }
++
++#ifdef COLO_SWITCH
++/* (port, Switch) split-screen co-op: player 2's own field camera. floorUpdateFieldCamera makes the camera's height,
++ * distance, turn and fov from the hero's place (the floor's field cameras, blended or along a path, eased frame by
++ * frame); player 2's view was the hero's camera moved, so it changed whenever the hero walked. This runs the same steps
++ * for another place with its own easing state (each of floorUpdateFieldCamera's statics swapped in and out), leaving
++ * the hero's camera as it was. out: height, distance, turn, fov. 0: no field camera now (disabled, paused, not the
++ * field's camera type, none on the floor). reset: start from the hero's state. */
++struct ColoFieldCamState {
++    bool init, blending;
++    u16 index;
++    f32 initHeight, height, initDistance, distance, initRotY, rotY, initFov, fov, pow, time, maxTime;
++};
++static void colo_field_cam_swap(ColoFieldCamState* s) {
++#define COLO_SWAP(a, b) do { const auto t_ = (a); (a) = (b); (b) = t_; } while (0)
++    COLO_SWAP(s->init, gCameraVarsInitialised);
++    COLO_SWAP(s->blending, g_Blending);
++    COLO_SWAP(s->index, g_currentIndex);
++    COLO_SWAP(s->initHeight, gCameraInitHeight);
++    COLO_SWAP(s->height, gCameraHeight);
++    COLO_SWAP(s->initDistance, gCameraInitDistance);
++    COLO_SWAP(s->distance, gCameraDistance);
++    COLO_SWAP(s->initRotY, gCameraInitRotY);
++    COLO_SWAP(s->rotY, gCameraRotY);
++    COLO_SWAP(s->initFov, gCameraInitFOV);
++    COLO_SWAP(s->fov, gCameraFOV);
++    COLO_SWAP(s->pow, gPowValue);
++    COLO_SWAP(s->time, g_BlendingTime);
++    COLO_SWAP(s->maxTime, g_BlendingMaxTime);
++#undef COLO_SWAP
++}
++extern "C" u8 colo_field_camera_other(const f32* place, f32* out, u8 reset) {
++    static ColoFieldCamState other;
++    GSvec target;
++    if (!(gFieldCameraEnabled && !gFieldCameraPause && cameraGetType() == 0 && gNumFieldCameras != 0)) {
++        return 0;
++    }
++    if (gNumFieldCameras == 1) {
++        out[0] = gFieldCameraList->height;
++        out[1] = gFieldCameraList->distance;
++        out[2] = gFieldCameraList->rotY;
++        out[3] = gFieldCameraList->fov;
++        return 1;
++    }
++    if (reset) {
++        other.init = gCameraVarsInitialised;
++        other.blending = g_Blending;
++        other.index = g_currentIndex;
++        other.initHeight = gCameraInitHeight;
++        other.height = gCameraHeight;
++        other.initDistance = gCameraInitDistance;
++        other.distance = gCameraDistance;
++        other.initRotY = gCameraInitRotY;
++        other.rotY = gCameraRotY;
++        other.initFov = gCameraInitFOV;
++        other.fov = gCameraFOV;
++        other.pow = gPowValue;
++        other.time = g_BlendingTime;
++        other.maxTime = g_BlendingMaxTime;
++    }
++    colo_field_cam_swap(&other);
++    target.x = place[0];
++    target.y = place[1];
++    target.z = place[2];
++    {   /* floorUpdateFieldCamera's steps, the hero's place replaced by `place` and the camera left alone */
++        f32 distance = gCameraDistance, height = gCameraHeight, rotY = gCameraRotY, fov = gCameraFOV;
++        switch (g_updateMode) {
++        case 1:
++            if (!_floorFieldCameraCalculatePathParams(&target, &height, &distance, &rotY, &fov)) {
++                break;
++            }
++            if (gCameraVarsInitialised && g_Blending && g_BlendingMaxTime > 0.0f) {
++                u32 rate;
++                f32 frate = rate = GSgfxVideoGetVsyncRate();
++                g_BlendingTime = g_BlendingTime + GSgfxVideoGetLastRenderTime(rate) / frate;
++                if (g_BlendingTime >= g_BlendingMaxTime) {
++                    g_Blending = 0;
++                    gCameraHeight = height;
++                    gCameraDistance = distance;
++                    gCameraRotY = rotY;
++                    gCameraFOV = fov;
++                } else {
++                    f32 t = g_BlendingTime / g_BlendingMaxTime;
++                    if (gPowValue < -0.00001f) {
++                        gCameraHeight = GC_FUSED(t, (height - gCameraInitHeight)) + gCameraInitHeight;
++                        gCameraDistance = GC_FUSED(t, (distance - gCameraInitDistance)) + gCameraInitDistance;
++                        gCameraRotY = GC_FUSED(t, (rotY - gCameraInitRotY)) + gCameraInitRotY;
++                        gCameraFOV = GC_FUSED(t, (fov - gCameraInitFOV)) + gCameraInitFOV;
++                    } else if (gPowValue < 0.19999f) {
++                        t = t * t;
++                        gCameraHeight += GC_FUSED(t, (height - gCameraHeight));
++                        gCameraDistance += GC_FUSED(t, (distance - gCameraDistance));
++                        gCameraRotY += GC_FUSED(t, (rotY - gCameraRotY));
++                        gCameraFOV += GC_FUSED(t, (fov - gCameraFOV));
++                    } else {
++                        u8 flip = 0;
++                        t *= 2.0f;
++                        if (t > 1.0f) {
++                            flip = 1;
++                            t = 2.0f - t;
++                        }
++                        f32 c = std::cosf(1.5707964f * t);
++                        f32 e = std::pow(1.0f - c, gPowValue);
++                        if (flip) {
++                            e = 2.0f - e;
++                        }
++                        e *= 0.5f;
++                        gCameraHeight = GC_FUSED(e, (height - gCameraInitHeight)) + gCameraInitHeight;
++                        gCameraDistance = GC_FUSED(e, (distance - gCameraInitDistance)) + gCameraInitDistance;
++                        gCameraRotY = GC_FUSED(e, (rotY - gCameraInitRotY)) + gCameraInitRotY;
++                        gCameraFOV = GC_FUSED(e, (fov - gCameraInitFOV)) + gCameraInitFOV;
++                    }
++                }
++            } else {
++                g_Blending = 0;
++                gCameraInitHeight = gCameraHeight = height;
++                gCameraInitDistance = gCameraDistance = distance;
++                gCameraInitRotY = gCameraRotY = rotY;
++                gCameraInitFOV = gCameraFOV = fov;
++                gCameraVarsInitialised = 1;
++            }
++            break;
++        case 0:
++        default:
++            if (!_floorFieldCameraCalculateBlendParams(&target, &height, &distance, &rotY, &fov)) {
++                break;
++            }
++            if (gCameraVarsInitialised) {
++                gCameraHeight = 0.5f * gCameraHeight + 0.5f * height;
++                gCameraDistance = 0.5f * gCameraDistance + 0.5f * distance;
++                gCameraRotY = 0.5f * gCameraRotY + 0.5f * rotY;
++                gCameraFOV = 0.5f * gCameraFOV + 0.5f * fov;
++            } else {
++                gCameraHeight = height;
++                gCameraDistance = distance;
++                gCameraRotY = rotY;
++                gCameraFOV = fov;
++                gCameraVarsInitialised = 1;
++            }
++            break;
++        }
++        out[0] = gCameraHeight;
++        out[1] = gCameraDistance;
++        out[2] = gCameraRotY;
++        out[3] = gCameraFOV;
++    }
++    colo_field_cam_swap(&other);
++    return 1;
++}
++#endif

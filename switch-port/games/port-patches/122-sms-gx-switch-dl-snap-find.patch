@@ -1,0 +1,25 @@
+# why: XD finds its display-list calls in each FIFO stretch with memchr for 0x40, which stops at every float of 2.0 to 4.0
+# (about 1 % of XD's game thread in busy places). Both bytes of a call are looked for at once (gx_dlfind.h).
+# A/B: SMS_GX_DL_FIND=0 in settings.txt.
+diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
+--- a/ext/sms_gx/src/gx_fifo.cpp
++++ b/ext/sms_gx/src/gx_fifo.cpp
+@@ -5,6 +5,7 @@
+ #include "gx_internal.h"
+ #ifdef __SWITCH__
+ #include "gx_gxthread.h"
++#include "gx_dlfind.h"
+ #endif
+ #include <dolphin/types.h>  // PORT_GAME_HI
+ #ifndef PORT_GAME_HI   // older sms-pc-port headers: game addresses are host addresses
+@@ -1195,8 +1196,9 @@
+     if (!s_snap || !data || size < 9) return;
+     const uint8_t* p = static_cast<const uint8_t*>(data);
+     // the calls by their bytes (a head counts only if the ring holds it there: snapPendingAt)
++    static const bool find = [] { const char* e = getenv("SMS_GX_DL_FIND"); return !(e && !strcmp(e, "0")); }();   // gx_dlfind.h
+     for (const uint8_t* q = p; q + 9 <= p + size;) {
+-        q = static_cast<const uint8_t*>(memchr(q, 0x40, size_t(p + size - q) - 8));
++        q = find ? dlFindCall(q, p + size) : static_cast<const uint8_t*>(memchr(q, 0x40, size_t(p + size - q) - 8));
+         if (!q) break;
+         uint32_t handle, n;
+         SnapHead* h = snapCallAt(q, &handle, &n) && n ? snapPendingAt(handle & ~kSnapHandle, 0, n) : nullptr;

@@ -1,0 +1,103 @@
+# why: entering a place for the first time in a start froze its first frame for 50-120 ms (console, stock clocks,
+# 2026-12-23: profile of the GX thread, ~100 ms in fsFileWrite in Phenac's first frame, none on the second visit).
+# Patch 194 wrote each program's first use into <key cache>.order where it was seen, and a new place brings ~50 of
+# them: each a write to the SD card inside the frame. Now the first uses are collected and written by a thread of
+# their own, at most every two seconds, one writer at a time. The file's content is the same.
+# SMS_GX_DK_ORDER_INLINE=1: written where they are seen, as before. Switch only (inside patch 194's __SWITCH__ block).
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -16,6 +16,7 @@
+ #include <string.h>
+ #include <chrono>
+ #include <mutex>
++#include <condition_variable>
+ #include <string>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -1852,15 +1853,63 @@ static void dkPreparedAdd(const ProgramKey& k) {
+     fwrite(&k, sizeof k, 1, s_dkPrepOut);
+     if (++s_dkPrepNew % 16 == 0) fflush(s_dkPrepOut);
+ }
++// (207-sms-gx-switch-order-file-off-frame) the first uses are collected here and written by a thread of their own
++// (dkOrderSave, once a frame): written where they were seen, a new place's ~50 programs were ~100 ms of SD card
++// writes inside its first frame. SMS_GX_DK_ORDER_INLINE=1: written here as before.
++static std::vector<ProgramKey> s_dkOrderNew;      // not handed to the writer yet (this thread only)
++static bool s_dkOrderFull = false;                // kDkOrderMax recorded: no more
++static std::chrono::steady_clock::time_point s_dkOrderLast;
++static bool dkOrderInline() {
++    static const bool on = [] { const char* e = getenv("SMS_GX_DK_ORDER_INLINE"); return e && e[0] == '1'; }();
++    return on;
++}
+ static void dkOrderRecord(const ProgramKey& k) {
+-    if (!s_dkOrderOut || !s_dkOrderSeen.insert(k).second) return;
+-    fwrite(&k, sizeof k, 1, s_dkOrderOut);
+-    if (s_dkOrderSeen.size() % 32 == 0) fflush(s_dkOrderOut);
++    if (!s_dkOrderOut || s_dkOrderFull || !s_dkOrderSeen.insert(k).second) return;
++    if (dkOrderInline()) {
++        fwrite(&k, sizeof k, 1, s_dkOrderOut);
++        if (s_dkOrderSeen.size() % 32 == 0) fflush(s_dkOrderOut);
++    } else {
++        s_dkOrderNew.push_back(k);
++    }
+     if (s_dkOrderSeen.size() >= kDkOrderMax) {
+-        fclose(s_dkOrderOut);
+-        s_dkOrderOut = nullptr;
++        s_dkOrderFull = true;   // (the file stays open for the writer; the set is not needed any more)
+         s_dkOrderSeen.clear();
++        if (dkOrderInline()) fflush(s_dkOrderOut);
++    }
++}
++// Once a frame: what was collected goes to the writer, at most every two seconds, so a place's programs go out
++// together. The writer is one thread that never ends (a thread that ended took the process with it on the console:
++// the game closed at its first write, 2026-12-23).
++static std::mutex s_dkOrderLock;
++static std::condition_variable s_dkOrderWake;
++static std::vector<ProgramKey> s_dkOrderQueue;   // (s_dkOrderLock) handed over, not written yet
++static bool s_dkOrderWriter = false;
++static void dkOrderWriterMain(FILE* out) {
++    for (;;) {
++        std::vector<ProgramKey> keys;
++        {
++            std::unique_lock<std::mutex> l(s_dkOrderLock);
++            s_dkOrderWake.wait(l, [] { return !s_dkOrderQueue.empty(); });
++            keys.swap(s_dkOrderQueue);
++        }
++        fwrite(keys.data(), sizeof(ProgramKey), keys.size(), out);
++        fflush(out);
++    }
++}
++static void dkOrderSave(std::chrono::steady_clock::time_point now) {
++    if (s_dkOrderNew.empty() || !s_dkOrderOut) return;
++    if (now - s_dkOrderLast < std::chrono::seconds(2)) return;
++    s_dkOrderLast = now;
++    if (!s_dkOrderWriter) {
++        s_dkOrderWriter = true;
++        new std::thread(dkOrderWriterMain, s_dkOrderOut);   // (never joined: it runs as long as the game)
++    }
++    {
++        std::lock_guard<std::mutex> l(s_dkOrderLock);
++        s_dkOrderQueue.insert(s_dkOrderQueue.end(), s_dkOrderNew.begin(), s_dkOrderNew.end());
+     }
++    s_dkOrderNew.clear();
++    s_dkOrderWake.notify_one();
+ }
+ #endif
+ 
+@@ -2367,6 +2416,7 @@ static void dkFrame() {
+     const auto now = std::chrono::steady_clock::now();
+     const double dt = s_dkFrames ? std::chrono::duration<double, std::milli>(now - s_dkLastFrame).count() : 0;
+     s_dkLastFrame = now;
++    dkOrderSave(now);   // (207-sms-gx-switch-order-file-off-frame)
+     bool late = false;
+     if (s_dkFrames++) {
+         s_dkFrameMs[s_dkFrames % 32] = dt;
+@@ -2403,7 +2453,7 @@ static void dkFrame() {
+     s_dkAfterStart = std::chrono::steady_clock::now();
+     port_boost_bg(0);
+     if (s_dkPrepOut) fflush(s_dkPrepOut);
+-    if (s_dkOrderOut) fflush(s_dkOrderOut);
++    if (s_dkOrderOut && dkOrderInline()) fflush(s_dkOrderOut);   // (207: otherwise the writer's file)
+     logmsg("shader background: %zu programs loaded in %.1f s behind the game (%zu in the last start's order first); "
+            "%u drawn before their turn, loaded on the spot: worst %.1f ms, all together %.1f ms; %zu newly prepared",
+            s_dkTotal, msSince(s_dkBgStart) / 1000.0, s_dkFromOrder, s_dkSyncN, s_dkSyncWorst, s_dkSyncMs, s_dkPrepNew);
