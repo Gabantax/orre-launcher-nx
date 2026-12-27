@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>Orre SD Maker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="choose">
+  <header><h1>Orre SD Maker</h1><p data-t="lead"></p></header>
+  <section>
+    <h2 data-t="what"></h2>
+    <label class="card"><input type="checkbox" id="colosseum"><span><b data-t="colosseum"></b> <i class="there" id="colosseum-there" data-t="there" hidden></i><small id="colosseum-about"></small></span></label>
+    <label class="card"><input type="checkbox" id="xd"><span><b data-t="xd"></b> <i class="there" id="xd-there" data-t="there" hidden></i><small id="xd-about"></small></span></label>
+    <label class="card"><input type="checkbox" id="models"><span><b data-t="models"></b> <i class="there" id="models-there" data-t="there" hidden></i><small data-t="modelsAbout"></small></span></label>
+  </section>
+  <section id="files">
+    <h2 data-t="files"></h2>
+    <p class="hint" data-t="filesOnlyModels"></p>
+    <div class="file"><label for="iso" data-t="iso"></label><div><input type="text" id="iso" spellcheck="false"><button data-pick="iso" data-t="choose"></button></div><p class="note" id="iso-note" role="status"></p></div>
+    <div class="file"><label for="rom" data-t="rom"></label><div><input type="text" id="rom" spellcheck="false"><button data-pick="rom" data-t="choose"></button></div><p class="note" id="rom-note" role="status"></p></div>
+  </section>
+  <section>
+    <h2 data-t="folder"></h2>
+    <div class="file"><label for="out" data-t="out"></label><div><input type="text" id="out" spellcheck="false"><button data-pick="out" data-t="choose"></button></div><p class="note" id="out-note" role="status"></p></div>
+  </section>
+  <footer><span id="version"></span><button class="main" id="start" data-t="start" disabled></button></footer>
+</main>
+<main id="work" hidden>
+  <header><h1 id="title"></h1><p id="overall"></p></header>
+  <div id="result" hidden><p id="result-text"></p><ul id="result-list"></ul></div>
+  <ol id="steps"></ol>
+  <details id="log-box"><summary data-t="log"></summary><pre id="log" tabindex="0"></pre></details>
+  <footer><button id="back" data-t="back" hidden></button><button id="open" data-t="openFolder" hidden></button><button id="stop" data-t="stop"></button><button class="main" id="again" data-t="again" hidden></button></footer>
+</main>
+<script src="texts.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>

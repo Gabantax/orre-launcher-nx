@@ -159,7 +159,7 @@ static void convert(const fs::path& file, const std::string& name) {
     g_psnr_sum += psnr;
     if (psnr < g_psnr_min) { g_psnr_min = psnr; g_psnr_min_name = name; }
     g_pixels_in += pixelsIn; g_pixels_out += uint64_t(w) * h;
-    if (++g_done % 250 == 0) { fprintf(stderr, "texpak: %zu done, %.0f MB\n", g_done, g_pos / 1e6); }
+    if (++g_done % 25 == 0) { fprintf(stderr, "texpak: %zu done, %.0f MB, %s\n", g_done, g_pos / 1e6, file.filename().string().c_str()); }   // (sdmaker shows it)
 }
 
 int main(int argc, char** argv) {
@@ -209,7 +209,8 @@ int main(int argc, char** argv) {
     const uint64_t count = g_entries.size();
     fwrite("COLOPAK1", 1, 8, g_out); fwrite(&ioff, 8, 1, g_out); fwrite(&isize, 8, 1, g_out); fwrite(&count, 8, 1, g_out);
     const uint64_t total = ioff + isize + 32;
-    if (fclose(g_out)) { fprintf(stderr, "texpak: writing failed (disk full?)\n"); return 1; }
+    const bool bad = ferror(g_out);
+    if (fclose(g_out) || bad) { fprintf(stderr, "texpak: writing failed (disk full?)\n"); return 1; }
     fprintf(stderr, "texpak: %zu files (%zu BC1, %zu BC7), %.1f MB; %.0f MP in, %.0f MP out\n", g_entries.size(), g_n_bc1, g_n_bc7, total / 1e6,
             g_pixels_in / 1e6, g_pixels_out / 1e6);
     if (g_done) fprintf(stderr, "texpak: PSNR of the top level against its source: average %.1f dB, lowest %.1f dB (%s)\n", g_psnr_sum / double(g_done), g_psnr_min, g_psnr_min_name.c_str());

@@ -56,6 +56,10 @@ With `--models` the PC launcher's 3DS models go into the generations file redraw
 (`tools/pkxstrip/pkxstrip.py`: the same triangles, about 28 % fewer vertices for the console's GPU; translucent parts as
 they are); `--no-strips` takes them as made. `tools/pkxstrip/test.sh [<usum-models/models>]` proves it.
 
+Players don't need any of that for the HD textures and the 3DS models: the **Orre SD Maker** ([tools/sdmaker](tools/sdmaker/README.md)), a
+program for Windows and Linux with a window, downloads the texture packs and makes `textures.pak`, and makes the generations files
+with the models from the player's own ISO and 3DS game.
+
 Customize recolours the heroes and, in Colosseum, Rui and the motorcycle. At Play the launcher repaints the story's textures
 from your disc (`cache/hero-paint.bin`) and the game shows them in the disc's place (port patch 83); a repainted texture is
 not replaced by an HD pack. Rui and the motorcycle are coloured byte for byte as the PC launcher does it:
@@ -143,6 +147,9 @@ Entering a place without long frames (`settings.txt` switches give the old behav
   background with its draws left out until it is done (port patch 208; `SMS_GX_DK_NEW_SYNC=0`).
 - The game's save is written by a thread of its own; the game polls it as on the console (port patch 200;
   `COLO_CARD_ASYNC=0`; `games/tests/cardasync/run.sh`).
+- XD's opponent in a double battle: choosing its moves holds the game up once a turn. The lookups it repeats most (the
+  battle's type, whose side a Pokémon is on, whether a trainer or a Pokémon is valid) read their tables directly, with the same
+  results, so it chooses the same moves (XD's decomp patch 9996; `games/tests/ailookups/run.sh`, after a build).
 
 ## Widescreen menus (Colosseum)
 
@@ -158,7 +165,7 @@ or pictures. Test: `games/tests/ws848/run.sh`. `COLO_WIDESCREEN_HUD=center` puts
 Colosseum and XD paint a GameCube controller's buttons into their menu pictures. On the Switch they show a Switch
 controller's instead, as `bindings.txt` has them by default: A B X Y as named, L is ZL, R is ZR, Z is R, START is +, the
 C-stick is the right stick (port patch 210, `games/src/ext/sms_gx/src/gx_switchbuttons.cpp`; 19 menu pictures, 57
-buttons). The drawings are the port's own, in the two looks the games use, made by `tools/switchbuttons/make.py`
+buttons, and the same pictures as Colosseum's German, French, Spanish and Italian language packs bring them). The drawings are the port's own, in the two looks the games use, made by `tools/switchbuttons/make.py`
 (needs Pillow) into `gx_switchbuttons_data.inc`. `SMS_GX_SWITCH_BUTTONS=0` shows the games' own. The pictures of a
 GameCube controller and console (options, Game Boy Advance connection) are unchanged, and a rebound button still shows
 the default. Test: `games/tests/switchbuttons/run.sh`.
@@ -182,6 +189,67 @@ the default. Test: `games/tests/switchbuttons/run.sh`.
   until each came. The archive is read into memory on a thread as the box opens (Colosseum 2.5 MB, XD 5 MB, more with
   later generations; let go when it closes) and the pictures are unpacked from there. `COLO_BOX_PICTURES=0`: the games'
   way (`host/boxpics.c`, decomp patches 9985 and XD's 9992; test `games/tests/boxpics/run.sh [poke_body.fsys ...]`).
+
+## Shader packs
+
+A shader pack changes how the game's picture looks. Both games read them from `sdmc:/switch/orre-launcher/shaderpacks/`,
+one folder each. Off by default.
+
+**Use one**
+
+1. Copy the pack's folder into `switch/orre-launcher/shaderpacks/` on the SD card. The seven that come with the port are in
+   `sd-card/switch/orre-launcher/shaderpacks/`.
+2. In the game: Settings, page **Shaders**, row **Shader pack**. Each game keeps its own choice.
+3. Set the pack's own rows below it, such as `Reflections`. Hold **Y** to see the game without the menu.
+
+| Row | What it does |
+| --- | --- |
+| Strength | How much of the pack is mixed into the picture. |
+| 3D effects | Reflections and shadows in the 3D scene, only for packs that have them (`natural`). They cost the most. |
+| Frame rate first | Fades the pack out where it slows the game down for 10 seconds on end, and back in afterwards. |
+| Read the packs again | Loads changed files without leaving the game. |
+
+| Folder | Look |
+| --- | --- |
+| `vivid` | Stronger colours |
+| `crt-light` | A tube's soft light, without its lines and curve |
+| `old-tv` | An old TV |
+| `cartoon` | Ink outlines |
+| `raylight` | Ray tracing look |
+| `oldfilm` | Old black and white cartoon |
+| `natural` | The game's own colours with floors that mirror, soft shadows and light |
+
+**Build one**
+
+A text editor is enough; the port need not be built. Copy the folder `_template`, name the copy without a `_` in front, and
+change its two files. `pack.txt` has the name and the menu rows:
+
+```
+format = 1
+name = My first pack
+option = WARMTH | Warmth | 30 | 0 | 100 | 5
+```
+
+`final.glsl` has the shader. `color` is the game's picture at the place `uv`, and what it returns is shown:
+
+```glsl
+vec3 shade(vec2 uv, vec3 color) {
+  vec3 warm = color * vec3(1.10, 1.00, 0.85);
+  return mix(color, warm, WARMTH * 0.01);
+}
+```
+
+Copy the folder to the SD card, choose **Read the packs again**, then your pack. A mistake shows its file and line in the
+menu, and the normal picture goes on.
+
+- Everything a pack can do (blur and glow, reflections, limits, what it costs): [docs/shader-packs.md](docs/shader-packs.md)
+- To learn the shader language, GLSL: [The Book of Shaders](https://thebookofshaders.com/). More links are at the
+  [end of the guide](docs/shader-packs.md#learn-more).
+
+Shaders from Minecraft, RetroArch or ReShade do not run as they are: each has a format of its own.
+
+For maintainers: port patches 212, 213 and 216, `gx_shaderpack.cpp`, `host/shaderpage.c`. In `settings.txt`
+`SMS_SHADER_PACK=0` turns packs off, `=folder` sets one. Test: `games/tests/shaderpacks/run.sh`.
 
 ## In-game menus
 

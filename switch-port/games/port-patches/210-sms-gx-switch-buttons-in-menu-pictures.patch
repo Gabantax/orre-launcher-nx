@@ -1,5 +1,5 @@
 # why: Colosseum and XD paint a GameCube controller's buttons into their menu pictures (the blue bar's A and B, the
-# PC's L and R, XD's sheet of buttons: 19 pictures, 57 buttons), and on the Switch those name the wrong buttons (L is
+# PC's L and R, XD's sheet of buttons: 19 pictures, 57 buttons, and Colosseum's language packs' own of them), and on the Switch those name the wrong buttons (L is
 # ZL, R is ZR, Z is R, START is +, the C-stick the right stick) or look like another console's. When such a picture is
 # uploaded (known by its size, then the hash texture packs name it by), gx_switchbuttons.cpp makes a copy twice the
 # size with a Switch controller's buttons painted in, and that copy is drawn in its place (before a texture pack's

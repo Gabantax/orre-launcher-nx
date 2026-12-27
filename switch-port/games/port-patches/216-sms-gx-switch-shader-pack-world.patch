@@ -1,0 +1,144 @@
+# why: shader packs can have a world step (docs/shader-packs.md): reflections and shadows on the 3D picture, before the game draws its menus and texts over it. Here is what finds that place in the frame, the scene's camera and its up direction; gx_shaderpack.cpp draws. Without such a pack, or with it turned off in the menu, one load and a branch a batch. Switch only.
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -4472,12 +4472,124 @@ static void extendBackdrop() {
+     s_xmap = centre;
+ }
+ 
++#ifdef __SWITCH__
++// (shader packs, gx_shaderpack.cpp) Where the frame's 3D picture is whole: a pack's world step goes there, over the scene
++// and under the menus. Looked for only while a pack with such a step is on.
++//
++// The scene's camera is the full-size perspective one that the most triangles with depth are drawn through. The scene ends
++// at the first draw after it that is 2D (an orthographic camera, or another camera without a depth test: Colosseum's
++// sprites), at a copy of the whole frame (the frozen scene behind a menu, a battle effect's), or with the frame.
++// "Up", seen from the camera, is the second column of the position matrices: what stands upright in the world, turned
++// whichever way, has the same one. The direction with the most triangles counts.
++static GLuint efbReadFbo(int x0, int y0, int x1, int y1, GLbitfield bits);
++struct WorldCamera {
++    float proj[6], vp[6];
++    uint32_t tris;
++    struct { float dir[3]; uint32_t tris; } up[6];
++};
++static WorldCamera s_worldCams[4];
++static int s_worldCamCount = 0;
++static bool s_worldDrawn = false;
++static constexpr uint32_t kWorldTris = 200;  // (fewer: no scene, a model beside a menu)
++
++static bool worldSameCamera(const WorldCamera& c) { return !memcmp(c.proj, &g.xfReg[XFR_PROJ], sizeof c.proj); }
++static const WorldCamera* worldScene() {
++    const WorldCamera* best = nullptr;
++    for (int i = 0; i < s_worldCamCount; i++)
++        if (s_worldCams[i].tris >= kWorldTris && (!best || s_worldCams[i].tris > best->tris)) best = &s_worldCams[i];
++    return best;
++}
++static void worldNew() { s_worldCamCount = 0; s_worldDrawn = false; }
++static void worldDraw() {
++    const WorldCamera* c = worldScene();
++    if (!c || s_worldDrawn) return;
++    const auto* up = &c->up[0];
++    for (const auto& u : c->up)
++        if (u.tris > up->tris) up = &u;
++    if (!up->tris) return;
++    s_worldDrawn = true;
++    WorldJob j{};
++    j.w = scaled(s_efbW);
++    j.h = scaled(EFB_H);
++    j.read = efbReadFbo(0, 0, j.w, j.h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
++    j.color = s_efbColor;
++    j.depth = s_efbDepth;
++    j.target = s_msaa ? s_efbFbo : 0;
++    j.vao = s_copyVao;
++    j.efbW = float(s_efbW);
++    j.efbH = float(EFB_H);
++    memcpy(j.proj, c->proj, sizeof j.proj);
++    memcpy(j.vp, c->vp, sizeof j.vp);
++    memcpy(j.up, up->dir, sizeof j.up);
++    glt::post([j] { shaderpackWorld(j); });
++    glBindFramebuffer(GL_FRAMEBUFFER, s_efbFbo);
++    glBindVertexArray(s_vao);
++    glcInvalidate();
++    s_drawGen++;
++}
++// before a batch is drawn, its widescreen mapping (s_xmap) known
++static void worldBatch() {
++    if (s_worldDrawn || s_split.on) return;
++    const uint32_t z = g.bp[BP_ZMODE];
++    const bool ortho = g.xfReg[XFR_PROJ + 6] & 1, depth = (z & 1) && ((z >> 1) & 7) != 7;
++    if (!ortho && depth && ((z >> 4) & 1)) {
++        const float sx = xff(XFR_VIEWPORT) * s_xmap.a * s_xmap.clip;
++        // (without clip: that one shows more at the sides, in the same place)
++        if (fabsf(xff(XFR_VIEWPORT) * s_xmap.a) * 2.0f < float(s_efbW) * 0.9f || fabsf(xff(XFR_VIEWPORT + 1)) < 150.0f) return;  // (a part of the screen)
++        WorldCamera* c = nullptr;
++        for (int i = 0; i < s_worldCamCount && !c; i++)
++            if (worldSameCamera(s_worldCams[i])) c = &s_worldCams[i];
++        if (!c) {
++            if (s_worldCamCount == int(sizeof s_worldCams / sizeof s_worldCams[0])) return;
++            c = &s_worldCams[s_worldCamCount++];
++            *c = WorldCamera{};
++            memcpy(c->proj, &g.xfReg[XFR_PROJ], sizeof c->proj);
++            c->vp[0] = sx;
++            c->vp[1] = xff(XFR_VIEWPORT + 1);
++            c->vp[2] = xff(XFR_VIEWPORT + 2);
++            c->vp[3] = (xff(XFR_VIEWPORT + 3) - 342.0f) * s_xmap.a + s_xmap.b;
++            c->vp[4] = xff(XFR_VIEWPORT + 4) - 342.0f;
++            c->vp[5] = xff(XFR_VIEWPORT + 5);
++        }
++        const uint32_t tris = uint32_t(s_bidx.size + s_barenaIdx) / 3;
++        c->tris += tris;
++        if (s_bfmt & VF_SKIN) return;  // (bones: any direction)
++        uint32_t idx = g.xfReg[XFR_MATIDX_A] & 63;
++        if (s_bfmt & VF_MTX) {  // a matrix for each vertex: the first one's
++            const uint8_t* vx = s_bcount ? s_bdata.data : nullptr;
++            for (const BatchSeg& sg : s_segs)
++                if (!vx && sg.arena && sg.nverts) vx = sg.verts;
++            if (!vx) return;
++            idx = vx[vtxFmtLayout(s_bfmt).mtx] & 63;
++        }
++        float m[12];
++        memcpy(m, &g.xfMem[idx * 4], sizeof m);
++        const float len = sqrtf(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);
++        if (len < 1e-6f) return;
++        const float d[3] = {m[1] / len, m[5] / len, m[9] / len};
++        for (auto& u : c->up) {
++            if (u.tris && u.dir[0] * d[0] + u.dir[1] * d[1] + u.dir[2] * d[2] < 0.9995f) continue;
++            if (!u.tris) memcpy(u.dir, d, sizeof d);
++            u.tris += tris;
++            return;
++        }
++        return;
++    }
++    if (!ortho && depth) return;
++    const WorldCamera* c = worldScene();
++    if (c && (ortho || !worldSameCamera(*c))) worldDraw();
++}
++#endif
++
+ void flushBatch() {
+     if ((!s_bidx.size && !s_barenaIdx) || !s_ready) {
+         resetBatch();
+         return;
+     }
+     s_xmap = drawXMap();
++#ifdef __SWITCH__
++    if (shaderpackWantsWorld()) worldBatch();
++#endif
+     extendToSides();
+     extendSheet();
+     extendTiles();
+@@ -4870,6 +4982,14 @@ static void copyEfb(uint32_t ctrl) {
+     bool disp = (ctrl >> 14) & 1;
+     bool clear = (ctrl >> 11) & 1;
+     if (traceFile()) traceCopy(disp, x, y, w, h, dest, ctrl);
++#ifdef __SWITCH__
++    // (shader packs) the frame ends or is copied whole: its world step belongs in it. A picture made for a texture and
++    // cleared away is no scene
++    if (shaderpackWantsWorld()) {
++        if (disp || (w >= EFB_W && h * 100 >= EFB_H * 85 && (g.bp[BP_PE_CONTROL] & 7) != 3)) worldDraw();
++        if (disp || clear) worldNew();
++    }
++#endif
+     // widescreen: a full-width copy takes the whole EFB, others the centred 4:3 part
+     const int gx = x;
+     int gw = w;

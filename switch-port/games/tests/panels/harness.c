@@ -13,7 +13,7 @@
 #include <time.h>
 
 enum { B_LEFT = 0x0001, B_RIGHT = 0x0002, B_DOWN = 0x0004, B_UP = 0x0008, B_R = 0x0020, B_L = 0x0040,
-       B_A = 0x0100, B_B = 0x0200, B_START = 0x1000 };
+       B_A = 0x0100, B_B = 0x0200, B_Y = 0x0800, B_START = 0x1000 };
 int colo_saves_new_game(void);
 int colo_saves_continue(void);
 int colo_saves_pad(u16 buttons, int sx, int sy);
@@ -170,13 +170,50 @@ static void test_settings(int w, int h)
     CHECK(ink_in(84, 130, 900, 160) > 100, "settings: an empty page says so");
     settings_press(B_R);
     shot("settings-sound");
+    settings_press(B_R);
+    /* the Shaders page: on/off, the pack and "Read the packs again"; a pack turned on brings strength, its options and the guard */
+    memset(&pack_status, 0, sizeof pack_status);
+    pack_on = 0; pack_level = 100; pack_saves = 0;
+    settings(0);
+    CHECK(colo_shaderpage_rows() == 3 && row_gold(0, 116, 52) > 900, "shaders: not three rows with the first chosen");
+    settings_press(B_RIGHT);
+    pack_status = (ShaderPackStatus){SHADERPACK_ON, 0.6f, ""};
+    settings(0);
+    CHECK(pack_on == 1 && colo_shaderpage_rows() == 8, "shaders: the first row does not turn the pack on");
+    shot("settings-shaders");
+    settings_press(B_A);
+    CHECK(pack_on == 0 && colo_shaderpage_rows() == 3, "shaders: the first row does not turn the pack off");
+    CHECK(!strcmp(colo_shaderpage_row(1)->s->valueName(colo_shaderpage_row(1)->s->get()), "Vivid colours"), "shaders: the pack turned off is not remembered");
+    settings_press(B_A);
+    CHECK(pack_on == 1, "shaders: the first row does not bring the pack back");
+    settings_press(B_DOWN); settings_press(B_DOWN); settings_press(B_LEFT);
+    CHECK(pack_level == 95, "shaders: the strength is %d, wanted 95", pack_level);
+    settings_press(B_DOWN); settings_press(B_LEFT);
+    CHECK(pack_world == 0, "shaders: the 3D effects row does not turn them off");
+    settings_press(B_DOWN); settings_press(B_RIGHT);
+    CHECK(pack_value[0] == 4, "shaders: the option did not move");
+    settings(B_Y);
+    CHECK(!panel_shown, "shaders: Y held does not show the game");
+    settings(0);
+    CHECK(panel_shown, "shaders: the menu is not back after Y");
+    settings_press(B_UP); settings_press(B_UP); settings_press(B_UP);   /* (the pack's row) */
+    pack_status = (ShaderPackStatus){SHADERPACK_FAILED, 0, "final.glsl:3: 'vec33' : undeclared identifier"};
+    settings(0);
+    CHECK(strstr(colo_shaderpage_row(1)->hint, "final.glsl:3:"), "shaders: a pack's error is not under its row");
+    shot("settings-shaders-error");
+    pack_status = (ShaderPackStatus){SHADERPACK_STOPPED, 0, "vivid"};
+    CHECK(strstr(colo_shaderpage_row(0)->hint, ": vivid") && strstr(colo_shaderpage_row(1)->hint, ": vivid"), "shaders: the pack the game stopped with is not named");
+    pack_status = (ShaderPackStatus){0};
+    pack_value[0] = 3;
+    settings_press(B_UP);   /* (the first row: the next run starts there) */
     settings_press(B_R);   /* (no Co-op page: back to Display) */
-    CHECK(row_gold(7, 116, 52) > 900, "settings: R from Sound is not Display (the Co-op page is shown?)");
+    CHECK(row_gold(7, 116, 52) > 900, "settings: R from Shaders is not Display (the Co-op page is shown?)");
     settings_press(B_DOWN);   /* (from the tenth row round to the first: the next run starts there) */
     CHECK(row_gold(0, 116, 52) > 900, "settings: down from the last row is not the first");
     settings_press(B_B);
     CHECK(sounds[SE_BACK] == 1, "settings: B made no back sound");
     CHECK(!panel_shown, "settings: B did not close it");
+    CHECK(pack_saves > 0, "shaders: closing did not keep the choices");
     for (int i = 0; i < 3; i++) settings(0);
 }
 

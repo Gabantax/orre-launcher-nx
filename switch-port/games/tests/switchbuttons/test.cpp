@@ -20,6 +20,7 @@ int main(int argc, char** argv) {
     const bool off = argc > 1 && !strcmp(argv[1], "off");
     const int k = kSwBtnScale;
     int nspots = 0;
+    std::vector<bool> used(sizeof kSwBtnSpots / sizeof kSwBtnSpots[0]);
     for (const SwBtnAtlas& a : kSwBtnAtlases) {
         // the game's picture stands in as one opaque colour: what is left of it and what is painted is then plain to see
         std::vector<uint8_t> in(size_t(a.w) * a.h * 4), out;
@@ -36,6 +37,7 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> owner(size_t(W) * H, 0);
         for (int s = a.first; s < a.first + a.count; s++, nspots++) {
             const SwBtnSpot& sp = kSwBtnSpots[s];
+            used[size_t(s)] = true;
             CHECK(sp.x + sp.w <= W && sp.y + sp.h <= H, "spot %d inside its picture", s);
             bool exact;
             const std::vector<uint8_t> p = patch(sp, &exact);
@@ -76,7 +78,17 @@ int main(int argc, char** argv) {
             CHECK(o[3] > 0 && o[3] < 255 && o[0] == 255, "edge keeps its colour (got %d %d %d %d)", o[0], o[1], o[2], o[3]);
         }
     }
-    if (!off) CHECK(nspots == int(sizeof kSwBtnSpots / sizeof kSwBtnSpots[0]), "every spot belongs to a picture");
+    if (!off) for (size_t s = 0; s < used.size(); s++) CHECK(used[s], "spot %zu belongs to a picture", s);
+    // the PC box (L and R beside the box's name) on the US disc and in the language packs, whose picture is another
+    // (German: the GameCube's L and R stayed, 2026-12-27): the same buttons at the same places
+    const SwBtnAtlas* us = nullptr;
+    for (uint64_t box : {0x473dd8e84cb9d101ull, 0x0f80e9eceb14df2cull, 0x776a697c3cafbc8cull, 0xa19396107a9943ecull, 0xb0a95a460790dc6full}) {
+        const SwBtnAtlas* found = nullptr;
+        for (const SwBtnAtlas& a : kSwBtnAtlases) if (a.hash == box) found = &a;
+        CHECK(found && found->w == 558 && found->h == 601 && found->count == 3, "the PC box's picture %016llx is known", (unsigned long long)box);
+        if (!us) us = found;
+        CHECK(found && us && found->first == us->first, "the PC box's picture %016llx has the US disc's buttons", (unsigned long long)box);
+    }
     printf("%s: %zu pictures, %d buttons%s\n", fails ? "FAIL" : "PASS", sizeof kSwBtnAtlases / sizeof kSwBtnAtlases[0], nspots, off ? " (switched off)" : "");
     return fails != 0;
 }

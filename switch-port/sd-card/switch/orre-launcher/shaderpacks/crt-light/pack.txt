@@ -1,0 +1,10 @@
+# CRT light: Old TV's colours and glow without its picture faults. No scan lines, no curve, no dark edges.
+# Two small passes, each a sixteenth of the screen's pixels.
+format = 1
+name = CRT light
+author = Orre Launcher
+about = The glow of a tube TV, without lines, curve or edges.
+pass = bright.glsl | size=1/4
+pass = blur.glsl | size=1/4
+option = GLOW  | Glow       | 25 | 0 | 100 | 5
+option = DEPTH | Deep tones | 45 | 0 | 100 | 5

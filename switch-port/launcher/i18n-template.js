@@ -170,19 +170,31 @@ function ingameTexts(tree) {
 
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : /\.(c|h)$/.test(e.name) ? [path.join(d, e.name)] : []).sort();
 
+// the shipped shader packs' notes and option labels; their names stay as they are (sd-card/.../shaderpacks/*/pack.txt, docs/shader-packs.md)
+function shaderPackTexts() {
+  const dir = path.join(SP, 'sd-card', 'switch', 'orre-launcher', 'shaderpacks'), out = [];
+  for (const p of fs.readdirSync(dir).filter(n => !/^[._]/.test(n)).sort())
+    for (const l of fs.readFileSync(path.join(dir, p, 'pack.txt'), 'utf8').split('\n')) {
+      const m = l.match(/^\s*(about|option)\s*=\s*(.*)$/);
+      if (m) out.push(m[1] === 'option' ? m[2].split('|')[1].trim() : m[2].trim());
+    }
+  return out;
+}
+
 function collect(dataDirs, tree) {
   const sections = [];
   sections.push(['Launcher: settings', dataDirs.flatMap(dataTexts)]);
   // (model/: converters' own messages reach the screen through the pages; lists of game names are data, not menu text)
   sections.push(['Launcher: pages', walk(path.join(HERE, 'src', 'host'))
     .filter(f => !/(gamenums|netparse|hero-colors|caveats|uilang|launcher\.h$|colo_sha1|i18n|model\/mapbg\.c|gfx\/lgfx\.c)/.test(f)).flatMap(texts)]);   // (mapbg.c: log lines only, lgfx.c: an #error)
-  const game = ['host/settings.c', 'host/settingsmenu.c', 'host/quitmenu.c', 'host/arrival.c'].flatMap(f => texts(path.join(tree, f)));
+  const game = ['host/settings.c', 'host/settingsmenu.c', 'host/quitmenu.c', 'host/arrival.c', 'host/shaderpage.c'].flatMap(f => texts(path.join(tree, f)));
+  game.push(...shaderPackTexts());
   // the renderer's value names (the rows' own names and hints are settings.c's)
   for (const f of ['gx_settings.cpp', 'gx_settings_extra.cpp']) {
     const src = fs.readFileSync(path.join(tree, 'ext/sms_gx/src', f), 'utf8');
     for (const m of src.matchAll(/(?:listNames\(\w+, |kNames\[\] = )\{([^}]*)\}/g)) game.push(...[...m[1].matchAll(/"([^"]*)"/g)].map(x => x[1]));
   }
-  game.push('Native', 'Desktop', 'Off', 'On', 'Display', 'Graphics', 'Sound');
+  game.push('Native', 'Desktop', 'Off', 'On', 'Display', 'Graphics', 'Sound', 'Shaders', 'Load');
   sections.push(['In-game Settings and Quit screens', game]);
   sections.push(['In-game texts', ingameTexts(tree)]);
   const seen = new Set();

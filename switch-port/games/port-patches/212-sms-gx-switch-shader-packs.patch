@@ -1,0 +1,130 @@
+# why: shader packs (docs/shader-packs.md): players put folders with shaders of their own on the SD card. A chosen pack's final shader is drawn inside the pass that scales the picture to the screen, so it costs no full-screen pass of its own; with none chosen this is a branch. gx_shaderpack.cpp (games/src) does the work; here are the call in postPresent and the timestamps around it. Switch only.
+diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
+--- a/ext/sms_gx/CMakeLists.txt
++++ b/ext/sms_gx/CMakeLists.txt
+@@ -98,6 +98,8 @@ if(NINTENDO_SWITCH)
+     # native skin (patch 156): skinned models drawn from meshes kept on the GX thread, with a palette per draw
+     target_sources(sms_gx PRIVATE src/gx_skin.cpp)
+     target_sources(sms_gx PRIVATE src/gx_switchbuttons.cpp)
++    # shader packs from the SD card (docs/shader-packs.md)
++    target_sources(sms_gx PRIVATE src/gx_shaderpack.cpp)
+     # SMS_GX_BACKEND=deko3d: the GL calls on deko3d (src/gldk). uam (deko3d's shader compiler) comes as the archive
+     # switch/build-uam.sh makes (GLDK_UAM_DIR: its header); the deko3d library is added at the link (tools/link_switch.py)
+     if(DEFINED ENV{GLDK_UAM_DIR})
+diff --git a/ext/sms_gx/src/gldk/gldk.h b/ext/sms_gx/src/gldk/gldk.h
+--- a/ext/sms_gx/src/gldk/gldk.h
++++ b/ext/sms_gx/src/gldk/gldk.h
+@@ -45,6 +45,12 @@ void setDefaultFramebufferSize(int w, int h);
+ void present();
+ void setSwapInterval(int vsync);
+ 
++// (shader packs, gx_shaderpack.cpp) While wanted, each command list carries two GPU timestamps; frameTime hands out the
++// finished frames' GPU time one after the other (their lists' times added up, without the waits between them), a few
++// frames late and without waiting; false: none more.
++void wantFrameTimes(bool on);
++bool frameTime(double* ms);
++
+ // whether the GPU failed
+ bool gpuFailed();
+ 
+diff --git a/ext/sms_gx/src/gldk/gldk_device.cpp b/ext/sms_gx/src/gldk/gldk_device.cpp
+--- a/ext/sms_gx/src/gldk/gldk_device.cpp
++++ b/ext/sms_gx/src/gldk/gldk_device.cpp
+@@ -158,6 +158,22 @@ void waitFence(Segment& s, int bnCounter) {
+     s.submitted = false;
+ }
+ 
++// (shader packs: gldk.h frameTime) the lists come round in the order they were sent, so a frame is whole once a list of a
++// later one is seen
++bool g_ftWant = false;
++uint32_t g_ftTag = 0, g_ftIn = 0, g_ftOut = 0;
++uint64_t g_ftTicks = 0;
++double g_ftDone[16];
++void frameTimeAdd(uint32_t tag, uint64_t start, uint64_t end) {
++    if (!g_ftWant || !start || end < start) return;
++    if (tag != g_ftTag) {
++        if (g_ftTicks) g_ftDone[g_ftIn++ % 16] = double(g_ftTicks) * 625.0 / 384.0 / 1e6;  // (the timer ticks at 384/625 GHz)
++        g_ftTag = tag;
++        g_ftTicks = 0;
++    }
++    g_ftTicks += end - start;
++}
++
+ void beginSegment(uint32_t i) {
+     Segment& s = D.seg[i];
+     waitFence(s, BN_RING);
+@@ -168,6 +184,7 @@ void beginSegment(uint32_t i) {
+         memcpy(&start, g_bnmem.cpu + i * 32 + 8, 8);
+         memcpy(&end, g_bnmem.cpu + i * 32 + 24, 8);
+         colo_bn_gpu(s.bnTag, s.bnCpu, start, end);
++        frameTimeAdd(s.bnTag, start, end);
+     }
+     s.bnArmed = false;
+     dkCmdBufClear(s.cmd);
+@@ -351,6 +368,17 @@ void submit() {
+     beginSegment(D.cur);
+ }
+ 
++void wantFrameTimes(bool on) {
++    if (on != g_ftWant) g_ftTicks = 0, g_ftIn = g_ftOut = 0;
++    g_ftWant = on;
++}
++bool frameTime(double* ms) {
++    if (g_ftIn - g_ftOut > 16) g_ftOut = g_ftIn - 16;
++    if (g_ftOut == g_ftIn) return false;
++    *ms = g_ftDone[g_ftOut++ % 16];
++    return true;
++}
++
+ void waitIdle() {
+     waitSerial(D.serialNext);  // submits the recorded segment and waits for the last one
+     D.completed = std::max(D.completed, D.serialNext - 1);
+@@ -405,8 +433,9 @@ static void tiledCacheSetup() {
+ void startList() {
+     Segment& bs = D.seg[D.cur];
+     // (made at the first list after the counter came on: the setting is read at the game's first frame, after the device)
+-    if (colo_bn_on && !g_bnmem.b) g_bnmem = newMem(kMaxSegments * 32, kCpuRead);
+-    bs.bnOpen = colo_bn_on && g_bnmem.b && !g_dead;
++    const bool times = colo_bn_on || g_ftWant;
++    if (times && !g_bnmem.b) g_bnmem = newMem(kMaxSegments * 32, kCpuRead);
++    bs.bnOpen = times && g_bnmem.b && !g_dead;
+     if (bs.bnOpen) {
+         bs.bnTag = g_stats.frames;
+         bs.bnCpu = colo_bn_tick();
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -2,6 +2,9 @@
+ // derived from the BP/XF registers, EFB copies (display and texture) and XFB
+ // presentation.
+ #include "gx_internal.h"
++#ifdef __SWITCH__
++#include "gx_shaderpack.h"
++#endif
+ #include "gl_funcs.h"
+ #include "gx_glcache.h"
+ #include "gx_glthread.h"
+@@ -1340,6 +1343,13 @@ static void postPresent(GLuint tex, int w, int h, int ox, int oy, int vw, int vh
+         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+         tex = s_postTex;
+     }
++#ifdef __SWITCH__
++    // (gx_shaderpack.cpp) the scaling pass below with the player's shader pack in it; FSR and NIS are left out while one is on
++    if (gx::shaderpackDraw(kPostVs, kScaleFs, tex, w, h, ox, oy, vw, vh, s_copyVao, g_presentFbo, s_post, cc)) {
++        glBindVertexArray(s_vao);
++        return;
++    }
++#endif
+     if (s_post.filter == 4 && (vw > w || vh > h)) {
+         // NIS: one pass into the present framebuffer (the window, or HDR's
+         // SDR texture). NVScalerUpdateConfig's SDR sharpness ramps, with
+@@ -5454,7 +5464,9 @@ void gx::presentDraw(const PresentJob& j) {
+     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+     glClearColor(0, 0, 0, 1);
+     glClear(GL_COLOR_BUFFER_BIT);
++    shaderpackBegin();
+     postPresent(j.tex, j.w, j.h, j.ox, j.oy, j.vw, j.vh);
++    shaderpackEnd();
+     glViewport(0, 0, j.winW, j.winH);
+     glBindFramebuffer(GL_FRAMEBUFFER, g_presentFbo);
+ }

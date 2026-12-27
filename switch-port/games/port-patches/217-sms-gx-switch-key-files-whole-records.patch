@@ -1,0 +1,103 @@
+# why: the shader screen came at every start although this console had made all its shaders (XD: 442 of 3108 "not
+# prepared yet" at each of two starts, 2026-12-27; Colosseum 45, then 289). The list of prepared programs
+# (shader-keys.bin.prepared, 468 bytes a key) went to the SD card through stdio's 1 KiB buffer, so in the middle of a
+# record, and the game's end, which just stops the process, left it cut there. All that was appended later was read
+# shifted, never recognised, prepared and appended again: past 64 such keys the screen came each time. Now the list is
+# written in whole records, and a list with a cut or unknown record in it is written again at the start (one more
+# screen of about a second, from dk-shaders.bin). shader-keys.bin and .lines: a cut end is written again too.
+# Test: games/tests/keyfiles/run.sh. Switch only.
+diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
+--- a/ext/sms_gx/src/gx_shader.cpp
++++ b/ext/sms_gx/src/gx_shader.cpp
+@@ -1757,7 +1757,9 @@ static bool keysFileRead(const char* file, std::vector<ProgramKey>& out) {
+     const size_t n = (d.size() - 12) / sizeof(ProgramKey);
+     out.resize(n);
+     if (n) memcpy(out.data(), &d[12], n * sizeof(ProgramKey));
+-    return true;
++    // (217-sms-gx-switch-key-files-whole-records) a record cut short at the end: written again (keysFileReopen), as
++    // whatever is appended behind it would be read shifted, at every later start
++    return (d.size() - 12) % sizeof(ProgramKey) == 0;
+ }
+ // A key file to append to, holding `keep`: the file as it is when it holds exactly those (`records` read, none
+ // dropped), else written again in one write (each 1 KiB write grew the file on the SD card: ~0.2 s a start).
+@@ -1775,6 +1777,13 @@ static FILE* keysFileReopen(const char* file, const std::vector<ProgramKey>& kee
+     fflush(f);
+     return f;
+ }
++// (217-sms-gx-switch-key-files-whole-records) a buffer of whole records, set right after fopen: stdio's own 1 KiB went
++// to the SD card in the middle of a record, and the game's end (the process just stops) left it there
++// (one buffer: the .prepared list is the only file with it, and is open once at a time)
++static void keysFileWhole(FILE* f) {
++    static char buf[32 * sizeof(ProgramKey)];
++    if (f) setvbuf(f, buf, _IOFBF, sizeof buf);
++}
+ #endif
+ static FILE* s_keyOut = nullptr;
+ static std::unordered_set<ProgramKey, ProgramKeyHash> s_keysKnown;
+@@ -1847,6 +1856,7 @@ static void dkKeysHeader(FILE* f) {
+     const uint32_t size = sizeof(ProgramKey);
+     fwrite(kKeyMagic, 8, 1, f);
+     fwrite(&size, 4, 1, f);
++    fflush(f);   // (217) the buffer holds whole records only
+ }
+ static void dkPreparedAdd(const ProgramKey& k) {
+     if (!s_dkPrepOut || !s_dkPrepared.insert(k).second) return;
+@@ -1961,10 +1971,14 @@ static void prepareShaders(std::vector<ProgramKey>& todo, const std::string& pre
+     const auto t0 = std::chrono::steady_clock::now();
+     auto lastShown = t0 - std::chrono::seconds(1);
+     FILE* out = fresh ? fopen(preparedPath.c_str(), "ab") : nullptr;
++#ifdef __SWITCH__
++    keysFileWhole(out);   // (217)
++#endif
+     if (out && ftell(out) == 0) {
+         uint32_t size = sizeof(ProgramKey);
+         fwrite(kKeyMagic, 8, 1, out);
+         fwrite(&size, 4, 1, out);
++        fflush(out);
+     }
+     size_t done = 0, made = 0;
+     for (const ProgramKey& key : todo) {
+@@ -2060,12 +2074,27 @@ static void keyCacheSetup() {
+     // what this console prepared before: the rest is prepared now, behind the screen
+     const std::string preparedPath = std::string(path) + ".prepared";
+     std::vector<ProgramKey> prepared;
++#ifdef __SWITCH__
++    {   // (217-sms-gx-switch-key-files-whole-records) a list with a cut record in it is written again, with the keys still used
++        std::vector<ProgramKey> all;
++        const bool whole = keysFileRead(preparedPath.c_str(), all);
++        const std::unordered_set<ProgramKey, ProgramKeyHash> known(keys.begin(), keys.end());
++        std::unordered_set<ProgramKey, ProgramKeyHash> seen;
++        for (const ProgramKey& k : all)
++            if (known.count(k) && seen.insert(k).second) prepared.push_back(k);
++        if (!whole || prepared.size() != all.size()) {
++            if (FILE* f = keysFileReopen(preparedPath.c_str(), prepared, all.size(), false)) fclose(f);
++            logmsg("shader cache: the list of prepared programs written again: %zu of its %zu records kept", prepared.size(), all.size());
++        }
++    }
++#else
+     {
+         std::unordered_set<ProgramKey, ProgramKeyHash> keep;
+         keep.swap(s_keysKnown);   // (readKeys files keys into s_keysKnown: the prepared list must not)
+         readKeys(preparedPath.c_str(), prepared);
+         s_keysKnown.swap(keep);
+     }
++#endif
+     std::unordered_set<ProgramKey, ProgramKeyHash> preparedSet(prepared.begin(), prepared.end());
+     std::vector<ProgramKey> todo;
+     for (const ProgramKey& k : keys) if (!preparedSet.count(k)) todo.push_back(k);
+@@ -2150,6 +2179,7 @@ static void keyCacheSetup() {
+         s_dkFromOrder = s_dkFromOrder > probeN ? s_dkFromOrder - probeN : 0;
+         s_dkPrepared = std::move(preparedSet);
+         if ((s_dkPrepOut = fopen(preparedPath.c_str(), "ab"))) {
++            keysFileWhole(s_dkPrepOut);   // (217)
+             fseek(s_dkPrepOut, 0, SEEK_END);
+             if (ftell(s_dkPrepOut) == 0) dkKeysHeader(s_dkPrepOut);
+         }
+@@ -2205,6 +2235,7 @@ dkScreen:
+         s_dkPrepared = std::move(preparedSet);
+         for (const ProgramKey& k : todo) s_dkPrepared.insert(k);
+         if ((s_dkPrepOut = fopen(preparedPath.c_str(), "ab"))) {
++            keysFileWhole(s_dkPrepOut);   // (217)
+             fseek(s_dkPrepOut, 0, SEEK_END);
+             if (ftell(s_dkPrepOut) == 0) dkKeysHeader(s_dkPrepOut);
+         }

@@ -1,0 +1,121 @@
+# why: the in-game Settings screen gets a page Shaders (host/shaderpage.c in games/src): the packs, the strength, the pack's own options. Its choices go into the game folder's shaderpack.txt, not into ingame.txt. Y held on that page shows the game without the menu over it. Switch only: the PC's code stays token for token.
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -24,6 +24,7 @@
+ #ifdef __SWITCH__
+ #include "horizon.h"
+ #include "ingame.h"
++#include "shaderpage.h"
+ #endif
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -325,12 +326,19 @@ static int shown(int i)
+ 
+ const char* colo_settings_page_name(int page)
+ {
++#ifdef __SWITCH__
++    static const char* const names[COLO_SETTINGS_PAGES] = {"Display", "Graphics", "Sound", "Shaders", "Co-op"};
++#else
+     static const char* const names[COLO_SETTINGS_PAGES] = {"Display", "Graphics", "Sound", "Co-op"};
++#endif
+     return (unsigned)page < COLO_SETTINGS_PAGES ? names[page] : "";
+ }
+ 
+ int colo_settings_rows(int page)
+ {
++#ifdef __SWITCH__
++    if (page == COLO_SETTINGS_SHADERS) return colo_shaderpage_rows();
++#endif
+     build();
+     int n = 0;
+     for (int i = 0; i < DEFS; i++) n += defs[i].page == page && shown(i);
+@@ -339,6 +347,9 @@ int colo_settings_rows(int page)
+ 
+ const ColoSettingRow* colo_settings_row(int page, int index)
+ {
++#ifdef __SWITCH__
++    if (page == COLO_SETTINGS_SHADERS) return colo_shaderpage_row(index);
++#endif
+     build();
+     for (int i = 0; i < DEFS; i++)
+         if (defs[i].page == page && shown(i) && index-- == 0) return &rows[i];
+@@ -374,6 +385,7 @@ static void json_string(FILE* f, const char* s)
+ static void keep(const char* id, const char* value)
+ {
+ #ifdef __SWITCH__
++    if (colo_shaderpage_owns(id)) return;
+     if (!ig_keep(COLO_SWITCH_DIR, id, value)) colo_log("settings: could not write " COLO_SWITCH_DIR "/ingame.txt\n");
+     return;
+ #endif
+diff --git a/host/settings.h b/host/settings.h
+--- a/host/settings.h
++++ b/host/settings.h
+@@ -21,7 +21,11 @@ int colo_settings_pad(u16 buttons, int stick_x, int stick_y);
+ int colo_settings_pad_ex(u16 buttons, int stick_x, int stick_y, int select_held);
+ 
+ /* ---- the options (settings.c) ---- */
++#ifdef __SWITCH__   /* (Shaders: host/shaderpage.c) */
++enum { COLO_SETTINGS_DISPLAY, COLO_SETTINGS_GRAPHICS, COLO_SETTINGS_SOUND, COLO_SETTINGS_SHADERS, COLO_SETTINGS_COOP, COLO_SETTINGS_PAGES };
++#else
+ enum { COLO_SETTINGS_DISPLAY, COLO_SETTINGS_GRAPHICS, COLO_SETTINGS_SOUND, COLO_SETTINGS_COOP, COLO_SETTINGS_PAGES };
++#endif
+ enum { COLO_ROW_LIST, COLO_ROW_SWITCH, COLO_ROW_SLIDER, COLO_ROW_ACTION };
+ 
+ typedef struct {
+diff --git a/host/settingsmenu.c b/host/settingsmenu.c
+--- a/host/settingsmenu.c
++++ b/host/settingsmenu.c
+@@ -28,6 +28,7 @@
+ #ifdef __SWITCH__
+ /* the menus' sounds, the game's own (games/src/host/orrepanel.c). Used without a ; after it: the PC's code stays token for token */
+ #include "orrepanel.h"
++#include "shaderpage.h"
+ #define MENU_SE(se) orre_sound(se);
+ #else
+ #define MENU_SE(se)
+@@ -395,6 +396,9 @@ static u32 state_signature(int pic_w, int pic_h)
+         h = (h ^ (u32)r->s->get()) * 16777619u;
+         h = (h ^ (u32)r->s->count()) * 16777619u;
+     }
++#ifdef __SWITCH__
++    if (page == COLO_SETTINGS_SHADERS) h = (h ^ colo_shaderpage_state()) * 16777619u;
++#endif
+     if (page == COLO_SETTINGS_COOP) {
+         h = (h ^ (u32)colo_netcoop_live_state()) * 16777619u;
+         h = (h ^ (u32)colo_netcoop_public()) * 16777619u;
+@@ -466,6 +470,9 @@ static void change(int delta, int wrap_around)
+ 
+ static void close_screen(void)
+ {
++#ifdef __SWITCH__
++    colo_shaderpage_leave();
++#endif
+     open_ = 0;
+     draining = 1;
+     note = NULL;
+@@ -584,10 +591,24 @@ int colo_settings_pad_ex(u16 buttons, int sx, int sy, int select_held)
+     last_held = held;
+     if (fresh_open) act = 0;
+ 
++#ifdef __SWITCH__
++    /* Y held on the Shaders page: the game as it looks, without this screen over it */
++    static int peeking;
++    const int peek = page == COLO_SETTINGS_SHADERS && !fresh_open && (held & B_Y);
++    if (peek != peeking) {
++        peeking = peek;
++        if (peek) GXPC_GamePanel(NULL, 0, 0, 0);
++        else dirty = 1;
++    }
++    if (peek) return 1;
++#endif
+     const int n = row_count();
+     if (act & (B_B | B_START)) { MENU_SE(ORRE_SE_BACK) close_screen(); return 1; }
+     if (act & (B_L | B_R)) {
+         MENU_SE(ORRE_SE_MOVE)
++#ifdef __SWITCH__
++        colo_shaderpage_leave();
++#endif
+         page = (page + ((act & B_R) ? 1 : PAGES_SHOWN - 1)) % PAGES_SHOWN;
+         note = NULL;
+         keep_visible();

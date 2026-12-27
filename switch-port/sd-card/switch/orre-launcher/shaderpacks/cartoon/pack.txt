@@ -1,0 +1,9 @@
+# Cartoon: four reads of the picture for the outlines, no pass.
+format = 1
+name = Cartoon
+author = Orre Launcher
+about = Ink outlines and flat colours.
+option = INK    | Outlines     | 90 | 0 | 100 | 5
+option = STEPS  | Colour steps | 6  | 3 | 12  | 1
+option = FLAT   | Flat colours | 45 | 0 | 100 | 5
+option = COLOUR | Colour       | 30 | 0 | 100 | 5

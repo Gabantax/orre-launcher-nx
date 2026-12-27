@@ -243,6 +243,26 @@ PICTURES = [
     (0xf8bf80969f7d7848, 512, 230, F, [(278, 152, 22, 18, 'ZL'), (278, 174, 22, 18, 'ZR'), (363, 147, 23, 22, 'stickR'), (363, 169, 23, 22, 'A')]),
 ]
 
+# Colosseum's language packs (COLO_LANGUAGE) bring some of these pictures with their words translated, so under hashes
+# of their own: German, French, Spanish, Italian (release language-packs-1.0.0; the Japanese one brings none of them).
+# The buttons are where the US disc's are but in the Spanish and Italian item and moves menu, whose place is given.
+MOVED = {'A': (122, 449, 27, 28), 'B': (260, 420, 25, 26)}
+PACKS = {
+    0x2edf701e2d2c73e9: [(0x0753d25a69e169a3,), (0x655c8dd4a2af8f41,), (0x7af9c6f61472fe40, MOVED), (0xf8c06add0b582dfc, MOVED)],
+    0xd18705658d249259: [(0x1a2c9b52bbeb7a6d,), (0x96a07dad51f1591a,), (0x6ecc9275b06703d7,), (0x05c6066be280d5f9,)],
+    0x4a8ef9cee26b2a4b: [(0x131ebbc3d4576ea4,), (0x91aeab21d7c04a48,), (0x28679ec1d18d08d2,), (0xe3c96560c36de5a1,)],
+    0x473dd8e84cb9d101: [(0x0f80e9eceb14df2c,), (0x776a697c3cafbc8c,), (0xa19396107a9943ec,), (0xb0a95a460790dc6f,)],
+    0x10947ef916567b0c: [(0xba8ca53e90cb120a,), (0xcba40e5cb7c60922,), (0xbb1f3b9500572790,), (0xe37fb80fd044391f,)],
+    0x592cd77b475e4a80: [(0xa8aa1f9c1196722e,), (0xe80bdceb267a5661,), (0xcf69e0e0a6389f6d,), (0xcf1d12886d0f748c,)],
+}
+
+def with_packs(pictures):
+    out = list(pictures)
+    for hash_, w, h, look, spots in pictures:
+        for pack, *moved in PACKS.get(hash_, ()):
+            out.append((pack, w, h, look, [moved[0][s[4]] + s[4:] for s in spots] if moved else spots))
+    return out
+
 def fit(icon, w, h):
     """the icon, cut to its own edge, as large as fits in w x h, centred"""
     t = icon.crop(icon.getbbox())
@@ -269,7 +289,7 @@ def rle(im):
 def patches(icons):
     """every picture's patches at the renderer's scale: (hash, w, h, [(x, y, image, over)])"""
     out = []
-    for hash_, w, h, look, spots in PICTURES:
+    for hash_, w, h, look, spots in with_packs(PICTURES):
         ps = []
         for s in spots:
             x, y, sw, sh, name = s[:5]
@@ -293,13 +313,19 @@ def patches(icons):
 
 def write_inc(path, pics):
     data = bytearray()
-    spots, atlases = [], []
+    spots, atlases, drawn, places = [], [], {}, {}   # (a drawing, and a picture's places, are written once)
     for hash_, w, h, ps in pics:
-        atlases.append('    {0x%016xull, %d, %d, %d, %d},' % (hash_, w, h, len(spots), len(ps)))
+        rows = []
         for x, y, im, over in ps:
             r = rle(im)
-            spots.append('    {%d, %d, %d, %d, %d, %d, %d},' % (x, y, im.width, im.height, len(data), len(r), int(over)))
-            data += r
+            if (im.width, r) not in drawn:
+                drawn[im.width, r] = len(data)
+                data += r
+            rows.append('    {%d, %d, %d, %d, %d, %d, %d},' % (x, y, im.width, im.height, drawn[im.width, r], len(r), int(over)))
+        if tuple(rows) not in places:
+            places[tuple(rows)] = len(spots)
+            spots += rows
+        atlases.append('    {0x%016xull, %d, %d, %d, %d},' % (hash_, w, h, places[tuple(rows)], len(rows)))
     with open(path, 'w') as f:
         f.write('// Made by switch-port/tools/switchbuttons/make.py: do not edit. The Switch buttons drawn over the games\' menu\n'
                 '// pictures (gx_switchbuttons.cpp): our own drawings and their places, nothing of the games\' art.\n')
@@ -329,7 +355,7 @@ def main():
             for n, im in icons[look].items():
                 im.resize((128, 128), Image.LANCZOS).save(os.path.join(a.icons, '%s-%s.png' % (look, n)))
     nbytes, nspots = write_inc(a.out, patches(icons))
-    print('make.py: %d pictures, %d buttons, %d bytes -> %s' % (len(PICTURES), nspots, nbytes, os.path.normpath(a.out)))
+    print('make.py: %d pictures, %d buttons, %d bytes -> %s' % (len(with_packs(PICTURES)), nspots, nbytes, os.path.normpath(a.out)))
 
 if __name__ == '__main__':
     main()

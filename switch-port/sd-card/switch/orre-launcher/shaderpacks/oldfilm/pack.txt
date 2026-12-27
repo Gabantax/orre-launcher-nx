@@ -1,0 +1,10 @@
+# Old cartoon: a black and white cartoon film of the 1920s. No passes of its own, five reads of the picture.
+format = 1
+name = Old cartoon
+author = Orre Launcher
+about = Black and white like the first cartoon films, with grain and scratches.
+option = INK    | Ink        | 50 | 0 | 100 | 5
+option = TONES  | Soft tones | 50 | 0 | 100 | 5
+option = FILM   | Film wear  | 40 | 0 | 100 | 5
+option = CORNER | Dark edges | 40 | 0 | 100 | 5
+option = SEPIA  | Sepia      | 0  | 0 | 100 | 5
