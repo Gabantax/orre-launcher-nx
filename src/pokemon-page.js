@@ -319,9 +319,8 @@ async function tradeNames() {
   try {
     const battle = await window.colo.battleData();
     for (const move of battle.moves || []) { names.moves.set(move.id, move.name); names.moveData.set(move.id, move); }
-    for (const item of battle.items || []) { names.items.set(item.id, item.name); names.itemData.set(item.id, item); }
+    for (const item of battle.saveItems) { names.items.set(item.id, item.name); names.itemData.set(item.id, item); }
     for (const each of Object.values(battle.generations || {})) {
-      for (const item of each.items || []) if (!names.items.has(item.id)) { names.items.set(item.id, item.name); names.itemData.set(item.id, item); }
       for (const move of each.moves || []) if (!names.moves.has(move.id)) { names.moves.set(move.id, move.name); names.moveData.set(move.id, move); }
       Object.assign(names.species, Object.fromEntries(Object.entries(each.species || {}).filter(([id]) => !battle.species?.[id])));
     }

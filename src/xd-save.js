@@ -10,6 +10,7 @@
 // place, a halfword pair (low, high) past 0xA0, so a section moves from save to save.
 
 const formRows = require('./form-rows');
+const { MINT_AT } = require('./mint-nature');
 const pokemonSize = require('./pokemon-size');
 
 const SLOTS = [0x6000, 0x2e000];
@@ -132,6 +133,8 @@ function readPokemon(plain, at, darkPokemon) {
     ivs: Array.from({ length: 6 }, (_, i) => plain[at + 0xa8 + i]),
     ability: (flags & 0x40) ? 1 : 0,
     egg: Boolean(flags & 0x80),
+    // its spare word, where a mint's nature is kept (src/mint-nature.js)
+    amari: plain.readUInt16BE(at + MINT_AT.xd),
     // a Shadow Pokémon keeps its Shadow id once purified; its record says whether it is (pokemonBiosGetDarkFlag)
     shadow: shadowId !== 0 && !purified
   };

@@ -51,7 +51,8 @@ const READERS = {
   pokemonFollow: onOff,
   volumeMaster: (name) => number(name, 0, 100),
   volumeMusic: (name) => number(name, 0, 100),
-  volumeEffects: (name) => number(name, 0, 100)
+  volumeEffects: (name) => number(name, 0, 100),
+  muteUnfocused: onOff
 };
 
 // The launcher's settings for the game's changes: { key: value } for those it understands.

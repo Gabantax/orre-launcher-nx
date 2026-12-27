@@ -17,6 +17,7 @@ const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const savePokemon = require('./save-pokemon');
 const convert = require('./trade-convert');
+const { natureOf } = require('./mint-nature');
 const { TradeSession } = require('./trade-session');
 
 const STATE_VERSION = 1;
@@ -77,7 +78,7 @@ function summary(game, bytes, viewerGame = game) {
     item: Math.max(convert.itemFromColosseum(viewerGame, Math.max(p.item, 0)), 0), dataItem: Math.max(p.item, 0), heldKeyItem: p.item < 0,
     moves: p.moves.filter(m => !m.shadow).map(m => ({ id: convert.moveFromColosseum(viewerGame, m.id), dataId: m.id, pp: m.pp, ppUps: m.ppUps })),
     personality: p.rnd, shiny: (((p.otId >>> 16) ^ (p.otId & 0xffff) ^ (p.rnd >>> 16) ^ (p.rnd & 0xffff)) >>> 0) < 8,
-    nature: p.rnd % 25, abilitySlot: p.abilitySlot, ball: p.ball, hp: p.hp, maxHp: p.stats[0], stats: p.stats, ivs: p.ivs, evs: p.evs,
+    nature: natureOf(p.rnd, p.amari), abilitySlot: p.abilitySlot, ball: p.ball, hp: p.hp, maxHp: p.stats[0], stats: p.stats, ivs: p.ivs, evs: p.evs,
     friendship: p.friendship, otName: text(p.otName), otId: p.otId & 0xffff, otGender: p.otGender,
     ribbons: p.ribbons, contest: p.contest, contestRanks: p.ranks, sheen: p.sheen, pokerus: p.pokerus, markings: p.markings,
     metLevel: p.metLevel, origin: p.attest[0], language: p.attest[3], event: p.event,

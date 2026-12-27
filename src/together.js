@@ -41,7 +41,9 @@ function coopBuild(game, installed) {
 function pokemonRules(settings = {}) {
   const chosen = generations.normalize(settings);
   return { battleRules: chosen.battleRules, generationPokemon: chosen.generationPokemon, mechanicChanges: chosen.mechanicChanges,
-    learnsets: chosen.learnsets, fairyType: chosen.fairyType };
+    learnsets: chosen.learnsets, fairyType: chosen.fairyType,
+    xdShadowMoves: settings.xdShadowMoves === true,
+    xdShadowDamage: settings.xdShadowMoves === true && settings.xdShadowDamage === true };
 }
 
 // The settings a joining game's Pokémon are made with: the player's own, with the host's Pokémon (pokemonRules', as the

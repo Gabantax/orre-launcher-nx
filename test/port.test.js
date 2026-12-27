@@ -469,6 +469,23 @@ test('Shadow aura is off unless turned on, in Colosseum and XD, and the game is 
   }
 });
 
+test('Santa hats use the game calendar unless switched off in the launcher', () => {
+  const saved = process.env.COLO_SANTA_HATS;
+  process.env.COLO_SANTA_HATS = '1';
+  try {
+    assert.equal(port.normalizeSettings({}).santaHats, true);
+    for (const game of ['colosseum', 'xd']) {
+      const env = settings => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', { game });
+      assert.equal(env({}).COLO_SANTA_HATS, undefined);
+      assert.equal(env({ santaHats: false }).COLO_SANTA_HATS, '0');
+      assert.equal(env({ santaHats: true }).COLO_SANTA_HATS, undefined);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.COLO_SANTA_HATS;
+    else process.env.COLO_SANTA_HATS = saved;
+  }
+});
+
 test('Battle lighting is on unless turned off, in Colosseum and XD', () => {
   const env = (settings, options) => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', options);
   const saved = process.env.COLO_BATTLE_LIGHT;
@@ -567,6 +584,21 @@ test('Premier Balls for any ten balls are on unless turned off, in both games; o
     assert.equal(env({ premierBalls: false }, 'xd').COLO_PREMIER_BALLS, undefined);
   } finally {
     if (saved !== undefined) process.env.COLO_PREMIER_BALLS = saved;
+  }
+});
+
+test('nature mints are on unless turned off, in both games, whatever the battle rules', () => {
+  const saved = process.env.COLO_MINTS;
+  delete process.env.COLO_MINTS;
+  const env = (settings, game) => port.buildEnvironment(port.normalizeSettings(settings), 'disc', '/port', game ? { game } : undefined);
+  try {
+    assert.equal(port.normalizeSettings({}).mints, true);
+    assert.equal(env({}).COLO_MINTS, '1');
+    assert.equal(env({}, 'xd').COLO_MINTS, '1', 'XD too');
+    assert.equal(env({ mints: false }).COLO_MINTS, undefined, 'off: no mints sold, and using one does nothing');
+    assert.equal(env({ mints: false }, 'xd').COLO_MINTS, undefined);
+  } finally {
+    if (saved !== undefined) process.env.COLO_MINTS = saved;
   }
 });
 
@@ -763,8 +795,45 @@ test('builds run the launcher\'s script, through MSYS2\'s shell on Windows', t =
   fs.writeFileSync(path.join(msys, 'usr', 'bin', 'bash.exe'), '');
   const windows = port.buildCommand('C:\\game', 'win32', { MSYS2_ROOT: msys, Path: 'C:\\WINDOWS' });
   assert.equal(windows.command, path.join(msys, 'usr', 'bin', 'bash.exe'));
+  assert.equal(windows.argv0, 'bash');
   assert.equal(windows.env.MSYSTEM, 'MINGW64');
+  assert.equal(windows.env.COLO_BUILD_ROOT, 'C:\\game');
+  assert.equal(path.basename(windows.env.COLO_BUILD_SCRIPT), 'build-colosseum.sh');
   assert.throws(() => port.buildCommand('C:\\game', 'win32', { MSYS2_ROOT: path.join(root, 'none') }), /build tools are missing/);
+});
+
+test('Windows builds keep paths with apostrophes off MSYS2 bash\'s command line', t => {
+  const { spawnSync } = require('node:child_process');
+  const root = temporary(t);
+  const msys = path.join(root, "Alex'", 'msys64');
+  const scripts = path.join(root, "Alex'", 'Colosseum Launcher', 'scripts');
+  const gameRoot = path.join(root, "Alex'", 'Colosseum Game');
+  fs.mkdirSync(path.join(msys, 'usr', 'bin'), { recursive: true });
+  fs.mkdirSync(scripts, { recursive: true });
+  fs.mkdirSync(gameRoot, { recursive: true });
+  fs.writeFileSync(path.join(msys, 'usr', 'bin', 'bash.exe'), '');
+  const scriptFile = path.join(scripts, 'build-colosseum.sh');
+  fs.writeFileSync(scriptFile, 'printf "script=%s\\nroot=%s\\n" "$0" "$1"\n');
+  port.useLauncherScripts(scripts);
+  t.after(() => port.useLauncherScripts(null));
+  const cmd = port.buildCommand(gameRoot, 'win32', { MSYS2_ROOT: msys, Path: 'C:\\WINDOWS' });
+  assert.equal(cmd.command, path.join(msys, 'usr', 'bin', 'bash.exe'));
+  assert.equal(cmd.argv0, 'bash');
+  assert.ok(!cmd.args.some(arg => arg.includes("Alex'") || arg.includes(msys) || arg.includes(gameRoot) || arg.includes(scriptFile)));
+  assert.equal(cmd.env.COLO_BUILD_SCRIPT, scriptFile);
+  assert.equal(cmd.env.COLO_BUILD_ROOT, gameRoot);
+  if (process.platform !== 'win32') {
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'cygpath'), '#!/bin/sh\nprintf "%s\\n" "$2"\n', { mode: 0o755 });
+    const run = spawnSync('/bin/sh', cmd.args, {
+      argv0: cmd.argv0,
+      env: { PATH: `${bin}:${process.env.PATH}`, COLO_BUILD_SCRIPT: cmd.env.COLO_BUILD_SCRIPT, COLO_BUILD_ROOT: cmd.env.COLO_BUILD_ROOT },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stdout, `script=${scriptFile}\nroot=${gameRoot}\n`);
+  }
 });
 
 test('Windows build retries reach the single-job settings that worked on the portable launcher for both games', async t => {
@@ -1009,4 +1078,94 @@ test("the setup guide's settings take only its own keys, and new battle rules st
   assert.ok(seventh.generationPokemon.includes(7));
   assert.equal(seventh.randomizerGen7, true);
   assert.equal(seventh.battleRules, 7);
+});
+
+test('uiScale, muteUnfocused, abilityFree and noTradeEvolutions normalize and pass env vars when enabled', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colo-quick-wins-'));
+  try {
+    const def = port.normalizeSettings({}, 'linux');
+    assert.equal(def.uiScale, 100);
+    assert.equal(def.muteUnfocused, false);
+    assert.equal(def.abilityFree, false);
+    assert.equal(def.noTradeEvolutions, false);
+    const plain = port.buildEnvironment(def, '/disc.iso', root);
+    assert.equal(plain.COLO_MUTE_UNFOCUSED, undefined);
+    assert.equal(plain.COLO_NO_ABILITIES, undefined);
+    assert.equal(plain.COLO_NO_TRADE_EVOLUTIONS, undefined);
+
+    assert.equal(port.normalizeSettings({ uiScale: 50 }, 'linux').uiScale, 80);
+    assert.equal(port.normalizeSettings({ uiScale: 200 }, 'linux').uiScale, 150);
+    assert.equal(port.normalizeSettings({ uiScale: 125 }, 'linux').uiScale, 125);
+
+    for (const game of ['colosseum', 'xd']) {
+      const env = port.buildEnvironment(port.normalizeSettings({ muteUnfocused: true, abilityFree: true, noTradeEvolutions: true }, 'linux'), '/disc.iso', root, { game });
+      assert.equal(env.COLO_MUTE_UNFOCUSED, '1', game);
+      assert.equal(env.COLO_NO_ABILITIES, '1', game);
+      assert.equal(env.COLO_NO_TRADE_EVOLUTIONS, '1', game);
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('XD Shadow moves are opt-in for Colosseum only', () => {
+  const env = (value, game = 'colosseum') => port.buildEnvironment(
+    port.normalizeSettings({ xdShadowMoves: value }), 'disc', '/port', { game });
+  assert.equal(env(undefined).COLO_XD_SHADOW_MOVES, '0');
+  assert.equal(env(false).COLO_XD_SHADOW_MOVES, '0');
+  assert.equal(env(true).COLO_XD_SHADOW_MOVES, '1');
+  assert.equal(env(true, 'xd').COLO_XD_SHADOW_MOVES, undefined);
+});
+
+test('XD Shadow damage follows the parent switch without losing the preference', () => {
+  for (const xdShadowMoves of [true, false]) for (const xdShadowDamage of [true, false, undefined]) {
+    const settings = port.normalizeSettings({ xdShadowMoves, xdShadowDamage });
+    assert.equal(settings.xdShadowDamage, Boolean(xdShadowDamage));
+    assert.equal(port.buildEnvironment(settings, 'disc', '/port').COLO_XD_SHADOW_DAMAGE, xdShadowMoves && xdShadowDamage ? '1' : '0');
+    assert.equal(port.buildEnvironment(settings, 'disc', '/port', { game: 'xd' }).COLO_XD_SHADOW_DAMAGE, undefined);
+  }
+});
+
+test('XD Shadow animations need a converted pack, the parent switch and Colosseum, independently of damage', () => {
+  const key = 'COLO_XD_SHADOW_ANIMATIONS';
+  for (const xdShadowMoves of [true, false]) for (const xdShadowAnimations of [true, false, undefined]) {
+    for (const xdShadowDamage of [true, false]) {
+      const settings = port.normalizeSettings({ xdShadowMoves, xdShadowAnimations, xdShadowDamage });
+      assert.equal(settings.xdShadowAnimations, Boolean(xdShadowAnimations));
+      const env = (game, shadowAnimations) => port.buildEnvironment(settings, 'disc', '/port', { game, shadowAnimations });
+      assert.equal(env('colosseum', 'effects.bin')[key], xdShadowMoves && xdShadowAnimations ? 'effects.bin' : undefined);
+      assert.equal(env('colosseum', null)[key], undefined);
+      assert.equal(env('xd', 'effects.bin')[key], undefined);
+    }
+  }
+});
+
+test('XD Shadow animations fall back when the disc is missing, wrong or incomplete', t => {
+  const animations = require('../src/xd-shadow-animations');
+  const folder = temporary(t), logs = [];
+  assert.equal(animations.prepare('', folder, note => logs.push(note)), null);
+  assert.equal(animations.prepare(path.join(folder, 'missing.iso'), folder, note => logs.push(note)), null);
+  assert.equal(logs.length, 2);
+  assert.throws(() => animations.pack({ gameId: 'GC6E01' }), /North American/);
+  assert.throws(() => animations.pack({ gameId: 'GXXE01', file: () => Buffer.alloc(0) }), /original disc/);
+  assert.deepEqual(fs.readdirSync(folder), []);
+});
+
+test('the XD disc converts to the 36 aligned WZX entries expected by Colosseum', { skip: !process.env.TEST_XD_DISC }, t => {
+  const animations = require('../src/xd-shadow-animations');
+  const file = animations.prepare(process.env.TEST_XD_DISC, temporary(t), message => assert.fail(message));
+  const data = fs.readFileSync(file);
+  assert.equal(data.toString('ascii', 0, 4), 'XWZ1');
+  assert.equal(data.length, 7422240);
+  let previous = 0;
+  for (let i = 0; i < 36; i++) {
+    const offset = data.readUInt32BE(4 + 4 * i);
+    assert.ok(offset > previous && offset % 32 === 0 && offset + 160 <= data.length);
+    assert.equal(data.readUInt32BE(offset + 104), 2);
+    assert.ok(data.readUInt32BE(offset + 116) > 1);
+    previous = offset;
+  }
+  let hash = 2166136261;
+  for (const byte of data) hash = Math.imul(hash ^ byte, 16777619);
+  assert.equal(hash >>> 0, 0x7e41d5a7);
 });

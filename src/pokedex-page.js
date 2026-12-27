@@ -24,7 +24,7 @@ const WALKS = { walk: 'Walking', run: 'Running' };
 let going = null;
 const MOTION_LABEL = { idle: 'Idle', physical: 'Physical move', special: 'Special move', hit: 'Hit', faint: 'Faint', extra: 'Extra' };
 
-let species = null, packProblems = [], canMakePacks = false, loading = null, visible = false, filter = 'all', selected = null, form = null, viewer = null;
+let species = null, packProblems = [], discNote = '', canMakePacks = false, loading = null, visible = false, filter = 'all', selected = null, form = null, viewer = null;
 // The Look menu's choice (a look that isn't a shiny one) and the Shiny switch, which stays on from one Pokémon to the next
 let look = null, shiny = false;
 // The newest choice: a slower answer to an older one is dropped.
@@ -145,6 +145,8 @@ function renderList() {
   const packs = listed.filter(entry => entry.status.kind === 'pack').length, later = listed.filter(entry => entry.status.kind === 'generation').length;
   $('pokedex-summary').textContent = summary(listed, disc.length, later, packs);
   $('pokedex-pack-problems').hidden = !packProblems.length;
+  $('pokedex-disc-note').textContent = discNote;
+  $('pokedex-disc-note').hidden = !discNote;
   $('pokedex-pack-problem-list').replaceChildren(...packProblems.map(text => Object.assign(document.createElement('li'), { textContent: text })));
   renderFilters();
   $('pokedex-list').replaceChildren(...listed.map(renderEntry));
@@ -418,6 +420,7 @@ async function load(choose = null) {
     if (mine !== listFor) return;
     species = combine(list.species, list.packs);
     packProblems = list.problems;
+    discNote = list.discNote || '';
     canMakePacks = Boolean(list.canMakePacks);
     renderList();
     const chosen = choose && species.find(entry => entry.key === choose);

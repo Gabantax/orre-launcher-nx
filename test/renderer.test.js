@@ -126,6 +126,36 @@ async function renderer(data = state(), copyError = null, notes = { releases: []
     async click(id) { elements.get(id).click(); await new Promise(setImmediate); } };
 }
 
+test('Santa hats appear only on the two local Christmas dates and retain an opt-out', async () => {
+  for (const game of ['colosseum', 'xd']) {
+    const ui = await renderer({ ...state(), currentGame: games.summary(game) });
+    const row = ui.elements.get('santaHats-field');
+    const input = ui.elements.get('santaHats');
+    assert.equal(row.classList.contains('feature-off'), false);
+    const at = date => ui.run(`renderSantaHats(new Date(${date}))`);
+    at('2026, 11, 23, 23, 59, 59');
+    assert.equal(row.hidden, true);
+    at('2026, 11, 24, 0, 0, 0');
+    assert.equal(row.hidden, false);
+    assert.equal(input.checked, true);
+    input.checked = false;
+    input.dispatch('change');
+    await new Promise(setImmediate);
+    assert.equal(ui.calls.find(call => call[0] === 'saveSettings')[1].santaHats, false);
+    at('2026, 11, 25, 23, 59, 59');
+    assert.equal(row.hidden, false);
+    assert.equal(input.checked, false);
+    at('2026, 11, 26, 0, 0, 0');
+    assert.equal(row.hidden, true);
+    assert.equal(ui.run('settingsValue().santaHats'), false);
+    at('2027, 6, 25');
+    assert.equal(row.hidden, true);
+    at('2027, 11, 24');
+    assert.equal(row.hidden, false);
+    assert.equal(input.checked, false);
+  }
+});
+
 const offered = ui => ['menu-update-play', 'menu-update-only', 'menu-play-now'].filter(id => !ui.elements.get(id).hidden);
 
 // A new player at the last setup step: files downloaded, disc chosen, nothing built yet.

@@ -511,6 +511,7 @@ def _parse_mesh(data, start, length):
             'colors': colors,
             'weights': bone_indices,
             'triangles': tris,
+            'point_indices': raw_indices,  # geometry shaders can consume individual points, including a trailing pair
             'has_color': ATTR_COLOR in has_attr,
         })
 

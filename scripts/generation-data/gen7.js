@@ -26,7 +26,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Dex } = require('@pkmn/dex');
-const { inheritsBase } = require('./form-learnsets');
+const { inheritsBase, formLevelUp } = require('./form-learnsets');
 
 const OUT = path.join(__dirname, '..', '..', 'src', 'generations');
 const POKEAPI = process.argv[2] || path.join(__dirname, '..', '..', '..', 'ref', 'pokeapi');
@@ -198,7 +198,7 @@ async function main() {
     const levelUp = learned.levelUp.length ? learned.levelUp : entry.levelUp;
     if (hiddenOf(s)) hidden++;
     species[n] = { ...entry, types: s.types, stats: statsOf(s), abilities: abilitiesOf(s), ...(hiddenOf(s) ? { hidden: hiddenOf(s) } : {}),
-      levelUp, tm: learned.tm.length ? learned.tm : entry.tm, tutor: learned.tutor.length ? learned.tutor : entry.tutor,
+      levelUp: formLevelUp(s.name, 7) || levelUp, tm: learned.tm.length ? learned.tm : entry.tm, tutor: learned.tutor.length ? learned.tutor : entry.tutor,
       egg: learned.egg.length ? learned.egg : entry.egg };
     if (!hiddenOf(s)) delete species[n].hidden;
     learnsets[n] = { levelUp, ...(learned.levelUp.length ? learned.kinds : {}) };
@@ -236,6 +236,7 @@ async function main() {
     const inherit = inheritsBase(s, 7);
     const merged = kind => [...new Set([...(inherit ? baseOwn[kind] || [] : []), ...(own.kinds[kind] || [])])].sort((a, b) => a - b);
     const levelUp = own.levelUp.length ? own.levelUp : old?.levelUp?.length ? old.levelUp : baseOwn.levelUp;
+    const speciesLevelUp = formLevelUp(s.name, 7) || levelUp;
     const kinds = Object.fromEntries(['tm', 'tutor', 'egg', 'event'].map(kind => [kind, merged(kind)]).filter(([, list]) => list.length));
     const folder = old ? old.folder : GEN7_FORMS.find(([each]) => each === name)[1];
     // its evolutions: generation 6's file's (Pumpkaboo's sizes, the Alola forms'), or generation 7's (Rockruff's Own
@@ -244,7 +245,7 @@ async function main() {
     species[number] = { ...base, name: s.name, gameName: base.name, formOf: s.num, forme: s.forme, folder,
       types: s.types, stats: statsOf(s), abilities: abilitiesOf(s), ...(hiddenOf(s) ? { hidden: hiddenOf(s) } : {}),
       gender: genderOf(s), height: s.heightm, weight: s.weightkg, evolutions,
-      levelUp, tm: kinds.tm || [], tutor: kinds.tutor || [], egg: kinds.egg || [] };
+      levelUp: speciesLevelUp, tm: kinds.tm || [], tutor: kinds.tutor || [], egg: kinds.egg || [] };
     if (!hiddenOf(s)) delete species[number].hidden;
     learnsets[number] = { levelUp, ...kinds };
   }

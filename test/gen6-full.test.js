@@ -390,3 +390,33 @@ test('a form\'s row cries with its form\'s own cry where the 3DS games have one 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('form-changeable Pokémon (Deoxys, Shaymin, Hoopa) keep each form\'s own level-up moves in gen6 and gen7', () => {
+  for (const gen of [6, 7]) {
+    const data = generations.load(gen);
+    const hasMove = (id, level, move) => data.species[id].levelUp.some(([lv, mv]) => lv === level && mv === move);
+    const movesOf = id => new Set(data.species[id].levelUp.map(([, mv]) => mv));
+
+    // Deoxys: Normal (386), Attack (10748), Defense (10749), Speed (10750)
+    assert.equal(data.species[386].levelUp.length, 14, `gen${gen} Deoxys Normal`);
+    assert.equal(data.species[10748].levelUp.length, 14, `gen${gen} Deoxys-Attack`);
+    assert.equal(data.species[10749].levelUp.length, 16, `gen${gen} Deoxys-Defense`);
+    assert.equal(data.species[10750].levelUp.length, 14, `gen${gen} Deoxys-Speed`);
+    assert.ok(hasMove(386, 55, 322) && !movesOf(386).has(276) && !movesOf(386).has(334) && !movesOf(386).has(245), `gen${gen} Deoxys Normal only learns its own moves`);
+    assert.ok(hasMove(10748, 37, 276) && hasMove(10748, 61, 192) && !movesOf(10748).has(105), `gen${gen} Deoxys-Attack learns Superpower & Zap Cannon, not Recover`);
+    assert.ok(hasMove(10749, 25, 191) && hasMove(10749, 55, 334) && hasMove(10749, 73, 68) && hasMove(10749, 73, 243) && !movesOf(10749).has(63), `gen${gen} Deoxys-Defense learns Spikes/Iron Defense/Counter/Mirror Coat`);
+    assert.ok(hasMove(10750, 13, 104) && hasMove(10750, 37, 129) && hasMove(10750, 55, 97) && hasMove(10750, 73, 245) && !movesOf(10750).has(100), `gen${gen} Deoxys-Speed learns Double Team/Swift/Agility/Extreme Speed`);
+
+    // Shaymin: Land (492) vs Sky (10759)
+    assert.equal(data.species[492].levelUp.length, 12, `gen${gen} Shaymin Land`);
+    assert.equal(data.species[10759].levelUp.length, 12, `gen${gen} Shaymin-Sky`);
+    assert.ok(hasMove(492, 28, 235) && hasMove(492, 64, 312) && hasMove(492, 91, 361) && !movesOf(492).has(403), `gen${gen} Shaymin Land`);
+    assert.ok(hasMove(10759, 28, 98) && hasMove(10759, 64, 403) && hasMove(10759, 91, 437) && !movesOf(10759).has(235), `gen${gen} Shaymin-Sky`);
+
+    // Hoopa: Confined (720) vs Unbound (10773)
+    assert.equal(data.species[720].levelUp.length, 19, `gen${gen} Hoopa Confined`);
+    assert.equal(data.species[10773].levelUp.length, 17, `gen${gen} Hoopa-Unbound`);
+    assert.ok(hasMove(720, 1, 593) && hasMove(720, 55, 247) && !movesOf(720).has(621) && !movesOf(720).has(282), `gen${gen} Hoopa Confined`);
+    assert.ok(hasMove(10773, 1, 621) && hasMove(10773, 46, 282) && hasMove(10773, 55, 399) && !movesOf(10773).has(593) && !movesOf(10773).has(247), `gen${gen} Hoopa-Unbound`);
+  }
+});

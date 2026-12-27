@@ -12,6 +12,7 @@ const { FIRST_ID, LAST_ID, FIRST_PAST_GAP } = require('./pokemon-packs');
 const { speciesToColosseum } = require('./trade-convert');
 const xdSave = require('./xd-save');
 const formRows = require('./form-rows');
+const { MINT_AT, natureOf } = require('./mint-nature');
 const pokemonSize = require('./pokemon-size');
 
 const SAVE = 'pokemon_colosseum.dat';
@@ -69,6 +70,8 @@ function readMember(plain, at) {
     egg: plain[at + AT.egg] !== 0,
     // the look the Pokémon editor forced on it (src/save-pokemon-edit.js: 'F' 'V' and the form in its last bytes), or null
     variant: forcedVariant(plain, at + 0x135),
+    // its spare word, where a mint's nature is kept (src/mint-nature.js)
+    amari: plain.readUInt16BE(at + MINT_AT.colosseum),
     // the size kept with it, in hundredths, or null: its personality's
     size: pokemonSize.storedOf(plain.subarray(at, at + POKEMON), 'colosseum')
   };
@@ -77,6 +80,8 @@ function forcedVariant(bytes, at) { return bytes[at] === 0x46 && bytes[at + 1] =
 
 // Personality and trainer ID together: the game's own test for a shiny (pokemonCheckRare).
 const isShiny = member => ((member.trainer >>> 16) ^ (member.trainer & 0xffff) ^ (member.rnd >>> 16) ^ (member.rnd & 0xffff)) < 8;
+// What a member's game reads of it beyond its numbers: shininess, and its nature (a mint's, else its personality's)
+const derived = member => ({ shiny: isShiny(member), nature: natureOf(member.rnd, member.amari) });
 
 // A move of XD's save in Colosseum's numbers; a Shadow move (which a purified Pokémon never has) is none.
 function xdMove(move) {
@@ -114,7 +119,7 @@ function readXdParty(saveDir) {
     const species = speciesToColosseum('xd', member.species);
     if (packSpecies(species)) { packsLeftOut++; continue; }
     const moves = member.moves.map(([move, ups]) => [xdMove(move), ups]).map(([move, ups]) => (move ? [move, ups] : [0, 0]));
-    members.push({ ...member, species, moves, item: xdItem(member.item), shiny: isShiny(member) });
+    members.push({ ...member, species, moves, item: xdItem(member.item), ...derived(member) });
   }
   return { trainer, members, leftOut, packsLeftOut, modified: fs.statSync(file).mtimeMs };
 }
@@ -152,7 +157,7 @@ function readStoryParty(saveDir, gameId = 'colosseum') {
     if (member.egg) continue;
     if (member.shadow) { leftOut++; continue; }
     if (packSpecies(member.species)) { packsLeftOut++; continue; }
-    members.push({ ...member, shiny: isShiny(member) });
+    members.push({ ...member, ...derived(member) });
   }
   return { trainer: String.fromCharCode(...trainer), members, leftOut, packsLeftOut, modified: fs.statSync(file).mtimeMs };
 }

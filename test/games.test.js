@@ -34,7 +34,7 @@ test('the registry has Colosseum, the default, with every feature, and XD with o
   assert.equal(games.get('nonsense').id, 'colosseum');
   assert.equal(games.get('colosseum').release, game.release, 'Colosseum builds the pin it always has');
   assert.deepEqual(games.FEATURES.filter(feature => games.supports('colosseum', feature)), games.FEATURES.filter(feature => feature !== 'pokeSpots'), 'all but XD\'s Poké Spots');
-  assert.deepEqual(games.FEATURES.filter(feature => games.supports('xd', feature)), ['online', 'generations', 'randomizer', 'widescreen', 'hdText', 'hdTextures', 'languagePacks', 'discordPresence', 'storyParty', 'gbaLink', 'quickMoves', 'battleSpeed', 'fastForward', 'skipMovies', 'starters', 'shiny', 'pokemonPacks', 'pbrAssets', 'pokedex', 'jukebox', 'teamBuilder', 'gciSaves', 'tmNames', 'playAs', 'customize', 'partnerPass', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'shadowAura', 'pokemonSizes', 'follower', 'premierBalls', 'rewards', 'soundtrack', 'storyEditor']);
+  assert.deepEqual(games.FEATURES.filter(feature => games.supports('xd', feature)), ['online', 'generations', 'randomizer', 'widescreen', 'hdText', 'hdTextures', 'languagePacks', 'discordPresence', 'storyParty', 'gbaLink', 'quickMoves', 'battleSpeed', 'fastForward', 'skipMovies', 'starters', 'shiny', 'pokemonPacks', 'pbrAssets', 'pokedex', 'jukebox', 'teamBuilder', 'gciSaves', 'tmNames', 'playAs', 'customize', 'partnerPass', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'santaHats', 'shadowAura', 'pokemonSizes', 'follower', 'premierBalls', 'mints', 'rewards', 'soundtrack', 'storyEditor']);
   const { name, discId, executable, decompFolder, buildEnv, needsMainDol } = games.get('xd');
   assert.deepEqual({ name, discId, executable, decompFolder, buildEnv, needsMainDol },
     { name: 'Pokémon XD: Gale of Darkness', discId: 'GXXE01', executable: 'xd', decompFolder: 'pkmn-xd', buildEnv: { COLO_GAME: 'xd' }, needsMainDol: false });
@@ -451,4 +451,20 @@ test('each game has its own HD texture pack: Colosseum its pinned one, XD its ow
   assert.equal(fs.existsSync(pbrKept), true, 'the rest of the PBR pack stays');
   assert.equal(port.pbrTexturesInstalled(pbrWork), true, 'and still counts as installed');
   assert.deepEqual(port.dropLeftOutPbrTextures(pbrWork), [], 'once removed, nothing to do');
+});
+
+test('Doduo’s striped body texture is removed from both base HD packs as well as Battle Revolution', t => {
+  const body = 'tex1_128x16_35b0a39ad3a81354_4.png';
+  assert.ok(port.PBR_TEXTURE_PACK.leaveOut.includes(body));
+  for (const id of ['colosseum', 'xd']) {
+    const root = temporary(t);
+    const pack = port.texturePack(id);
+    const folder = path.join(port.texturePackDirectory(root), pack.folder);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, '.release'), JSON.stringify({ sha256: pack.sha256, patch: pack.patch.sha256 }));
+    fs.writeFileSync(path.join(folder, body), 'png');
+    assert.deepEqual(port.dropLeftOutTextures(root, id), [body], id);
+    assert.equal(fs.existsSync(path.join(folder, body)), false);
+    assert.equal(port.texturePackInstalled(root, id), true);
+  }
 });

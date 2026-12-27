@@ -62,7 +62,7 @@ async function resolveRef({ repository, ref }, { remote }) {
 async function inTemporaryRepository({ git, capture, env }, callback) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), `colo-source-${crypto.randomBytes(3).toString('hex')}-`));
   try {
-    await capture(git, ['init', '-q', directory], undefined, env);
+    await capture(git, ['init', '-q'], directory, env);
     return await callback(directory);
   } finally {
     // Best effort, and not rmSync: on Windows it cannot remove the read-only

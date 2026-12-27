@@ -444,6 +444,17 @@ test('a hidden ability: Colosseum\'s ability byte 2, XD\'s 0x40 of the last byte
   assert.equal(se.xdRow(xd, { ...member({ species: 25 }), nature: null, ability: 1 })[0x1f], 0x80, 'random, its second ability: no hidden mark');
 });
 
+test('a mint is a bag item: sold in a shop, its price written, but never held', () => {
+  const on = withLater(coloData());
+  on.later.items.push({ id: 0x312, name: 'Lonely Mint', price: 9800, coupons: 0, group: 'mints', bagOnly: true, available: true });
+  on.later.prices = { ok: true };
+  const version = se.normalizeVersion({ name: 'Mints', shops: { 0: [13, 0x312] },
+    trainers: { t20: [member({ species: 1, item: 0x312 }), null, null, null, null, null] } }, on);
+  assert.equal(version.trainers.t20[0].item, 0, 'a Pokémon given one holds nothing');
+  const played = se.compileEdits(on, version);
+  assert.ok(played.text.includes(`shop 0 13 ${0x312}`) && played.text.includes(`price ${0x312} 9800 0`), played.text);
+});
+
 test('battle quotes and shiny opponents survive sharing without changing Shadow Pokémon', () => {
   const data = coloData(), team = data.trainers[0].team;
   const edit = se.normalizeVersion({ quotes: { t20: ['Go!\n', '', 'Well played!'], t999: ['Wrong trainer'] },

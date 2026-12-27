@@ -252,6 +252,9 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     infiniteTms: Boolean(input.infiniteTms),
     // A Premier Ball for every ten balls of any kind bought at once, as in later games. On unless turned off: it only adds.
     premierBalls: input.premierBalls !== false,
+    // Sword and Shield's nature mints, sold where each game sells vitamins and used from the bag: a mint sets a Pokémon's
+    // nature and leaves its personality (size, gender, shininess, Wurmple's evolution) as it is. On unless turned off.
+    mints: input.mints !== false,
     // Exp All: the Pokémon that battled get the game's own EXP from a knockout, and the rest of the party expAllShare of
     // what one of them gets, with a held EXP. SHARE still adding its own share. Off unless turned on.
     expAll: Boolean(input.expAll),
@@ -259,6 +262,10 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     // A Pokémon with four moves isn't asked to learn a move at its new level, and doesn't learn it (host/levelmoves.c).
     // Off unless turned on.
     skipMovePrompt: Boolean(input.skipMovePrompt),
+    // Trade evolutions trigger on level-up instead (level 36, or holding their item, host/evolutions.c). Off unless turned on.
+    noTradeEvolutions: Boolean(input.noTradeEvolutions),
+    // Ability-Free Mode: every Pokémon's ability acts as Illuminate (no battle effect, host/species.c). Off unless turned on.
+    abilityFree: Boolean(input.abilityFree),
     // The party is healed as at a Pokémon Center after each story battle won (host/healafter.c). Off unless turned on.
     healAfterBattle: Boolean(input.healAfterBattle),
     // Colosseum: the C-Stick walks and moves menu cursors like the Control Stick, as in XD. Off unless turned on.
@@ -281,9 +288,14 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     // In battle, the lights behind the Pokémon come from the front and all are 15% brighter (host/battlelight.c). On
     // unless turned off.
     battleLighting: input.battleLighting !== false,
+    // Remember the player's preference year-round. The game checks the local date while running.
+    santaHats: input.santaHats !== false,
     // A Shadow Pokémon's black aura stays on it all battle once you know it's one (host/shadowaura.c), in both games. Off
     // unless turned on.
     shadowAura: Boolean(input.shadowAura),
+    xdShadowMoves: input.xdShadowMoves === true,
+    xdShadowAnimations: input.xdShadowAnimations === true,
+    xdShadowDamage: input.xdShadowDamage === true,
     // Every Pokémon's battle model is drawn at the size its personality gives it, in both games, Microscopic to Gigantic
     // (host/pokemonsize.c). Off unless turned on.
     pokemonSizes: Boolean(input.pokemonSizes),
@@ -335,6 +347,8 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     // A crashed game or a failed step offers to send its logs to the developers (src/log-report.js).
     offerLogReports: input.offerLogReports !== false,
     darkMode: Boolean(input.darkMode),
+    // Launcher UI and text zoom in percent (80% to 150%; 100 is unchanged).
+    uiScale: numberSetting(input.uiScale, 100, 80, 150),
     // Keys and controller buttons the player changed in Settings → Controls; the rest stay the game's defaults.
     keyBindings: bindings.normalize(input.keyBindings),
     padBindings: bindings.normalizePads(input.padBindings),
@@ -355,6 +369,8 @@ function normalizeSettings(input = {}, platform = process.platform, arch = gameA
     volumeMaster: numberSetting(input.volumeMaster, 100, 0, 100),
     volumeMusic: numberSetting(input.volumeMusic, 100, 0, 100),
     volumeEffects: numberSetting(input.volumeEffects, 100, 0, 100),
+    // Mutes game audio while another window has focus (host/settings.c). Off unless turned on.
+    muteUnfocused: Boolean(input.muteUnfocused),
     // Pokémon cries at a volume of their own (COLO_CRY_VOLUME). Off, they keep the volume they always had: the music's in
     // XD, which streams them as it streams its songs, and the sound effects' in Colosseum.
     cryVolumeOwn: input.cryVolumeOwn === true,
@@ -508,6 +524,7 @@ const FEATURE_ENVIRONMENT = {
   tmNames: ['COLO_TM_NAMES'],
   infiniteTms: ['COLO_INFINITE_TMS'],
   premierBalls: ['COLO_PREMIER_BALLS'],
+  mints: ['COLO_MINTS'],
   expAll: ['COLO_EXP_ALL'],
   skipMovePrompt: ['COLO_SKIP_MOVE_PROMPT'],
   healAfterBattle: ['COLO_HEAL_AFTER_BATTLE'],
@@ -515,7 +532,9 @@ const FEATURE_ENVIRONMENT = {
   cstickMove: ['COLO_CSTICK_MOVE'],
   partnerPass: ['COLO_PARTNER_PASS'],
   battleLighting: ['COLO_BATTLE_LIGHT'],
+  santaHats: ['COLO_SANTA_HATS'],
   shadowAura: ['COLO_SHADOW_AURA'],
+  xdShadowMoves: ['COLO_XD_SHADOW_MOVES', 'COLO_XD_SHADOW_ANIMATIONS', 'COLO_XD_SHADOW_DAMAGE'],
   pokemonSizes: ['COLO_POKEMON_SIZES'],
   follower: ['COLO_FOLLOWER', 'COLO_POKEMON_WALKS'],
   muteAlarm: ['COLO_MUTE_ALARM'],
@@ -532,7 +551,7 @@ const FEATURE_ENVIRONMENT = {
 // What the game reads when it starts, as run.sh and run.cmd set it up. `customTextures` is the custom
 // textures folder, for playing (texturePackFolders). `game` is which game (games.js): its renderer, display
 // and input settings are every game's, the rest only where the game has that feature.
-function buildEnvironment(settings, disc, root, { customTextures = null, pbrTextures = null, usumTextures = null, laterGenerations = false, gen6Randomizer = false, gen7Randomizer = false, packPokemon = false, noRepeats = false, baseForms = false,
+function buildEnvironment(settings, disc, root, { shadowAnimations = null, customTextures = null, pbrTextures = null, usumTextures = null, laterGenerations = false, gen6Randomizer = false, gen7Randomizer = false, packPokemon = false, noRepeats = false, baseForms = false,
   spread = false, fullBand = false, game = games.DEFAULT } = {}) {
   if (!root) throw new Error('The port folder is required to configure texture packs.');
   const env = {
@@ -600,8 +619,11 @@ function buildEnvironment(settings, disc, root, { customTextures = null, pbrText
   if (settings.infiniteTms) env.COLO_INFINITE_TMS = '1';
   // Unset is the original games' rule: one Premier Ball for ten or more Poké Balls only.
   if (settings.premierBalls) env.COLO_PREMIER_BALLS = '1';
+  if (settings.mints) env.COLO_MINTS = '1';
   if (settings.expAll) env.COLO_EXP_ALL = settings.expAllShare.toFixed(2);
   if (settings.skipMovePrompt) env.COLO_SKIP_MOVE_PROMPT = '1';
+  if (settings.noTradeEvolutions) env.COLO_NO_TRADE_EVOLUTIONS = '1';
+  if (settings.abilityFree) env.COLO_NO_ABILITIES = '1';
   if (settings.healAfterBattle) env.COLO_HEAL_AFTER_BATTLE = '1';
   if (settings.cstickMove) env.COLO_CSTICK_MOVE = '1';
   if (settings.partnerPass === false) env.COLO_PARTNER_PASS = '0';
@@ -609,8 +631,15 @@ function buildEnvironment(settings, disc, root, { customTextures = null, pbrText
   // Unset is on in the game: the Trade Center opens before the story's end.
   if (settings.gbaTradeAnytime === false) env.COLO_GBA_TRADE_ANYTIME = '0';
   if (settings.battleLighting === false) env.COLO_BATTLE_LIGHT = '0';
+  // Leave the date check active even if the game stays open past midnight.
+  if (settings.santaHats === false) env.COLO_SANTA_HATS = '0';
+  else delete env.COLO_SANTA_HATS;
   // Said either way: unset is off in the game, but was on in the games Beta built before it changed.
   env.COLO_SHADOW_AURA = settings.shadowAura ? '1' : '0';
+  env.COLO_XD_SHADOW_MOVES = settings.xdShadowMoves ? '1' : '0';
+  if (settings.xdShadowMoves && settings.xdShadowAnimations && shadowAnimations) env.COLO_XD_SHADOW_ANIMATIONS = shadowAnimations;
+  else delete env.COLO_XD_SHADOW_ANIMATIONS;
+  env.COLO_XD_SHADOW_DAMAGE = settings.xdShadowMoves && settings.xdShadowDamage ? '1' : '0';
   if (settings.pokemonSizes) env.COLO_POKEMON_SIZES = '1';
   if (settings.pokemonFollow) env.COLO_FOLLOWER = '1';
   if (settings.pokeSpotPool === false) env.COLO_POKESPOT_POOL = '0';
@@ -631,6 +660,7 @@ function buildEnvironment(settings, disc, root, { customTextures = null, pbrText
   // The volumes, when not as the game plays (host/settings.c)
   for (const [key, name] of [['volumeMaster', 'COLO_VOLUME'], ['volumeMusic', 'COLO_MUSIC_VOLUME'], ['volumeEffects', 'COLO_SFX_VOLUME']])
     if (settings[key] !== undefined && settings[key] !== 100) env[name] = String(settings[key]);
+  if (settings.muteUnfocused) env.COLO_MUTE_UNFOCUSED = '1';
   if (settings.cryVolumeOwn) env.COLO_CRY_VOLUME = String(settings.volumeCries ?? 100);
   if (/^\d+x\d+$/.test(settings.exclusiveResolution || '')) env.SMS_FULLSCREEN_MODE = settings.exclusiveResolution;
   if (settings.display === 'primary') env.SMS_DISPLAY = '0';
@@ -790,8 +820,13 @@ function buildCommand(root, platform = process.platform, base = process.env, gam
   // Its tools/env.sh reads PYTHON as a command. Use the bundled Python 3.14's command-line override because the
   // port runs it with -I, which ignores PYTHON_CPU_COUNT. Recompute this for each retry, including a single job.
   if (/^[1-9]\d*$/.test(env.JOBS)) env.PYTHON = `${env.PYTHON || 'python3 -X utf8'} -X cpu_count=${env.JOBS}`;
-  return { command: bash, args: ['-c', 'exec sh "$(cygpath -u "$1")" "$(cygpath -u "$2")"', 'colosseum-launcher', script, root],
-    cwd: root, env };
+  // MSYS2 parses a native parent's Windows command line with single quotes as delimiters, while Node/libuv only
+  // double-quotes spaces, tabs and ". An apostrophe in a Windows username or folder path (in bash's own path or an
+  // argument without spaces) is stripped and swallows the rest of the command line, ending bash with exit 127.
+  // Keep every user path off the command line: pass argv0 as a plain name and hand the paths through the environment.
+  return { command: bash, argv0: 'bash',
+    args: ['-c', 'exec sh "$(cygpath -u "$COLO_BUILD_SCRIPT")" "$(cygpath -u "$COLO_BUILD_ROOT")"'],
+    cwd: root, env: { ...env, COLO_BUILD_SCRIPT: script, COLO_BUILD_ROOT: root } };
 }
 
 // How many build jobs run at once: one a core, but no more than the memory holds, about 1.5 GB each, as compiling

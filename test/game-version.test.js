@@ -407,8 +407,40 @@ test('a download GitHub drops partway is tried again over HTTP/1.1, unless the p
     wait: async () => {}, stopped: () => true }), /stopped/);
 });
 
+test('checkout runs git init inside the folder so paths with apostrophes stay off git\'s command line', { skip: process.platform === 'win32' }, async t => {
+  const home = folder(t, 'colo checkout-');
+  const pinned = sourceFrom(home);
+  const root = path.join(home, "Alex'", 'game');
+  const initCalls = [];
+  const { run: real, capture, env } = runner(process.env);
+  const run = (command, args, options, label) => {
+    if (args[0] === 'init') initCalls.push({ args, cwd: options?.cwd });
+    return real(command, args, options, label);
+  };
+  await game.checkout(root, { run, capture, env, source: pinned, wait: async () => {} });
+  assert.ok(initCalls.length >= 2);
+  for (const call of initCalls) {
+    assert.deepEqual(call.args, ['init', '-q']);
+    assert.ok(call.cwd && call.cwd.includes("Alex'"));
+  }
+  assert.equal(game.matchesSource(root, pinned), true);
+});
+
 test('this release pins every repository to a whole commit', () => {
   const { renderer } = source;
   for (const commit of [source.commit, source.decomp, ...(renderer ? [renderer.commit, renderer.decomp] : [])]) assert.match(commit, /^[a-f0-9]{40}$/);
   for (const url of [source.repository, source.decompRepository, ...(renderer ? [renderer.repository, renderer.decompRepository] : [])]) assert.match(url, /^https:\/\//);
+});
+
+test('buildSafely retries when Windows briefly locks the previous build folder', async t => {
+  const { root, binary, saves } = fixture(t);
+  let blocked = 0;
+  const flaky = (from, to) => {
+    if (blocked++ < 2) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: 'EPERM' });
+    fs.renameSync(from, to);
+  };
+  const rename = (from, to) => tools.renameRetrying(from, to, { platform: 'win32', rename: flaky, sleep: async () => {} });
+  await build(root, saves, async () => { fs.mkdirSync(path.dirname(binary)); fs.writeFileSync(binary, 'new game'); }, { rename });
+  assert.equal(blocked, 4); // 2 EPERM retries + 1 succeeded build move + 1 metadata rename
+  assert.equal(fs.readFileSync(binary, 'utf8'), 'new game');
 });

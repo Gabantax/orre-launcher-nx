@@ -202,6 +202,31 @@ const SPOILER_TEXT = {
 // left out: thousands of lines, and each trainer's turn to surprise (in XD a row is its deck's kind * 4096 plus its
 // row, which says nothing to a player either). species are named by their National Pokédex
 // numbers, and packs (Pokémon packs' own, { packId, name }) by their places in the species table.
+function spoilerData(raw, species, packs = [], gameId = 'colosseum') {
+  const words = SPOILER_TEXT[gameId] || SPOILER_TEXT.colosseum;
+  const nameOf = number => number >= PACK_SPECIES
+    ? packs.find(entry => entry.packId === number - PACK_SPECIES)?.name || 'a Pokémon of a pack that isn\'t here now'
+    : species.find(entry => entry.national === number)?.name || `#${number}`;
+  const lines = String(raw).trim().split('\n'), [, seed] = (lines[0] || '').split(' ');
+  const rows = lines.map(line => line.split(' '));
+  const sections = [];
+  const push = (id, title, kind, map) => {
+    const items = rows.filter(parts => parts[0] === kind).map(map);
+    if (items.length) sections.push({ id, title, items });
+  };
+  const swap = ([, was, now]) => ({ was: Number(was), now: Number(now), wasName: nameOf(Number(was)), nowName: nameOf(Number(now)), snagged: false });
+  push('starters', words.starters, 'starter', swap);
+  push('gifts', words.gifts, 'gift', swap);
+  push('shadows', 'Shadow Pokémon', 'shadow', ([, id, was, now, mark]) => ({
+    id: Number(id), was: Number(was), now: Number(now), wasName: nameOf(Number(was)), nowName: nameOf(Number(now)), snagged: mark === 'snagged'
+  }));
+  push('extra', 'Extra Shadow Pokémon', 'extra', ([, id, was, now, mark]) => ({
+    id: Number(id), was: Number(was), now: Number(now), wasName: nameOf(Number(was)), nowName: nameOf(Number(now)),
+    same: was === now, snagged: mark === 'snagged'
+  }));
+  return { title: words.title, seed: seed || '', game: gameId, sections };
+}
+
 function spoilerText(raw, species, packs = [], gameId = 'colosseum') {
   const words = SPOILER_TEXT[gameId] || SPOILER_TEXT.colosseum;
   const nameOf = number => number >= PACK_SPECIES
@@ -364,4 +389,4 @@ function applyRunToSave(saveDirectory, run, { gameId = 'colosseum', backups = sa
   return { ...result, backup: backup.directory || null };
 }
 
-module.exports = { OPTIONS, GENERATIONS, PACKS, NO_REPEATS, BASE_FORMS, SPREAD, FULL_BAND, SPOILER_FILE, FROZEN_MARK, hasGen4, hasGen56, hasGen7, newSeed, normalizeSeed, normalize, plannedRun, environmentValue, runsEqual, runOf, writeStamp, readSave, createSaveReader, spoilerText, spoilerHeader, spoilerSeed, spoilerMatches, parseSpoilerShadows, runSummary, applyRunToSave };
+module.exports = { OPTIONS, GENERATIONS, PACKS, NO_REPEATS, BASE_FORMS, SPREAD, FULL_BAND, SPOILER_FILE, FROZEN_MARK, hasGen4, hasGen56, hasGen7, newSeed, normalizeSeed, normalize, plannedRun, environmentValue, runsEqual, runOf, writeStamp, readSave, createSaveReader, spoilerData, spoilerText, spoilerHeader, spoilerSeed, spoilerMatches, parseSpoilerShadows, runSummary, applyRunToSave };

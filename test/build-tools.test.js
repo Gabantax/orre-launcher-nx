@@ -426,11 +426,11 @@ test('a rename that stays blocked says why; other errors and systems fail at onc
   const sleep = async () => {};
   const blocked = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
   await assert.rejects(tools.renameRetrying('C:\\tools\\.unpack-x', 'C:\\tools\\windows-x64', { platform: 'win32', attempts: 3, rename: blocked, sleep }),
-    error => error.code === 'EPERM' && /couldn't be moved into place \(EPERM\)\. Antivirus/.test(error.message));
+    error => error.code === 'EPERM' && error.buildHint === 'folder-locked' && /couldn't be moved into place \(EPERM\)\. Antivirus/.test(error.message));
   // a game folder on a Desktop OneDrive backs up (player report b9aca551)
   const onedrive = 'C:\\Users\\x\\OneDrive\\Desktop\\Games\\Colosseum Game.releases\\d371d95-594f';
   await assert.rejects(tools.renameRetrying(`${onedrive}.download-1`, onedrive, { platform: 'win32', attempts: 3, rename: blocked, sleep }),
-    error => /\(EPERM\)\. OneDrive syncing .*pause OneDrive.*Change folder under Settings, Manage game\./.test(error.message));
+    error => error.buildHint === 'folder-locked' && /\(EPERM\)\. OneDrive syncing .*pause OneDrive.*Change folder under Settings, Manage game\./.test(error.message));
   let calls = 0;
   const missing = () => { calls++; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
   await assert.rejects(tools.renameRetrying('a', 'b', { platform: 'win32', rename: missing, sleep }), { code: 'ENOENT' });
@@ -605,6 +605,14 @@ test('buildSteadily: fewer jobs after random failures, the real error after the 
   assert.match(r.said[0], /^The build stopped \(EEXIST: file already exists, open .+\.launcher-transaction\.json'\) with 12 jobs at once\. Building again with 3/);
   assert.match(r.error.message, /^EEXIST/);
   assert.equal(r.error.buildHint, undefined);
+  // Two rename errors that differ only by a random UUID in `.previous-<uuid>` are still the same error,
+  // and a locked-folder hint stops at once without retrying with fewer jobs.
+  const renameErr = id => new Error(`EPERM: operation not permitted, rename 'C:\\game\\build' -> 'C:\\game\\build.previous-${id}'`);
+  assert.equal(tools.failedTheSameWay(renameErr('5d6d7d15-25d5-4b8f-ab9b-a5a6ec7bb06c'), renameErr('11111111-2222-3333-4444-555555555555')), true);
+  r = await run([Object.assign(new Error('Windows kept build in use'), { buildHint: 'folder-locked' })]);
+  assert.deepEqual(r.tried, [21]);
+  assert.equal(r.error.buildHint, 'folder-locked');
+
   // Different early errors are still random.
   r = await run([new Error('one'), new Error('two'), new Error('three')], 12);
   assert.deepEqual(r.tried, [12, 3, 2]);

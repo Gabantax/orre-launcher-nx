@@ -212,6 +212,8 @@ test('the disc\'s moves, items and learnsets are where the team builder reads th
   assert.equal(move('Psycho Boost').id, T.MOVE_LAST);
   assert.equal(data.items.find(item => item.name === 'Leftovers').doc, 'A hold item that gradually restores HP in battle.');
   assert.ok(!data.items.some(item => item.name === 'Potion'));
+  assert.ok(data.saveItems.some(item => item.name === 'Potion' && item.doc));
+  assert.ok(data.saveItems.some(item => item.name === 'Water Stone' && item.doc));
   assert.equal(data.balls.length, 16);
   const umbreon = new Map(data.species[UMBREON].learnset);
   assert.equal(umbreon.get(236), 'Lv 52');     // Moonlight

@@ -100,3 +100,8 @@ test('the volumes reach the game only when they are not 100', () => {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('muteUnfocused translates from in-game Settings', () => {
+  assert.deepEqual(gameSettings.translate({ muteUnfocused: 'On' }), { muteUnfocused: true });
+  assert.deepEqual(gameSettings.translate({ muteUnfocused: 'Off' }), { muteUnfocused: false });
+});

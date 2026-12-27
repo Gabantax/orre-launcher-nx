@@ -19,7 +19,7 @@ const RESULTS = 120;
 
 let state = null;          // { game, data, versions, active, takesEdits }
 let visible = false, loading = null, view = 'places';
-let room = null, openAreas = new Set(), shadowId = null, shopId = null;
+let room = null, openAreas = new Set(), shadowId = null, addedShadow = null, shopId = null;
 const fieldSelection = { spots: 0, tms: 1, chests: 1 };
 const fieldView = () => Object.hasOwn(fieldSelection, view);
 let open = null;           // the member whose fields are shown: { card, key, k }
@@ -81,7 +81,7 @@ async function load() {
       state = next;
       if (view === 'spots' && !state.data.spots.length) view = 'places';
       prepare();   // The same disc can have different packs, moves and items after a settings change.
-      if (!sameDisc) { cardStates.clear(); unlinked.clear(); open = null; shadowId = null; shopId = null; room = null; }
+      if (!sameDisc) { cardStates.clear(); unlinked.clear(); open = null; shadowId = null; addedShadow = null; shopId = null; room = null; }
       const remembered = localStorage.getItem(selectedKey());
       try { showing = localStorage.getItem(showKey()) === 'run' ? 'run' : 'disc'; } catch (_) { showing = 'disc'; }
       currentId = state.versions.some(version => version.id === currentId) ? currentId
@@ -102,8 +102,8 @@ async function load() {
   return loading;
 }
 
-// The later games' held items (main.js storyLaterLists `group`): each group's heading, and the settings that put it in the
-// game (the game has these items only under them: host/gen4.c colo_gen4_item_row)
+// The later games' items (main.js storyLater, storyLaterLists `group`): each group's heading, the settings that put it in the
+// game (the game has these items only under them: host/gen4.c colo_gen4_item_row; the mints are only of use with theirs)
 const ITEM_GROUPS = [
   ['gen4', 'Generation 4 items', 'Diamond and Pearl (Gen 4) battle rules or later'],
   ['gen6', 'Generation 5 and 6 items', 'X and Y (Gen 6) battle rules or later, or the Gen 6 items rule'],
@@ -111,12 +111,13 @@ const ITEM_GROUPS = [
   ['balls', 'Game Corner Poké Balls', 'an updated game'],
   ['mega', 'Mega Stones', 'X and Y (Gen 6) battle rules or later, or the Mega Evolution rule'],
   ['z', 'Z-Crystals', 'Sun and Moon (Gen 7) battle rules, or the Z-Moves rule'],
-  ['gen7', 'Generation 7 items', 'Sun and Moon (Gen 7) battle rules, or the Gen 7 items rule']
+  ['gen7', 'Generation 7 items', 'Sun and Moon (Gen 7) battle rules, or the Gen 7 items rule'],
+  ['mints', 'Nature mints', 'the Nature mints switch (Settings → Gameplay)']
 ];
-// What a later item needs to be held in battle, or '' for one it is now (an older game takes none of them)
+// What a later item needs to be held in battle or sold, or '' for one it is now (an older game takes none of them)
 function itemNeeds(item) {
   if (!item?.group || item.available !== false) return '';
-  if (!shadowsTaken()) return 'an update of the game (Play page)';
+  if (!shadowsTaken() || item.needsUpdate) return 'an update of the game (Play page)';
   return ITEM_GROUPS.find(([key]) => key === item.group)?.[2] || 'later battle rules';
 }
 const itemOrder = new Intl.Collator(undefined, { numeric: true });
@@ -463,7 +464,7 @@ function searchHtml(q) {
   }
   const results = found.sort((a, b) => a.rank - b.rank || a.order - b.order).slice(0, RESULTS);
   if (!results.length) return '<p class="helper pokedex-empty">No trainers match.</p>';
-  return results.map(({ card, place, area }) => {
+  return `<p class="se-list-label">${plural(found.length, 'match')}${found.length > RESULTS ? ` (first ${RESULTS})` : ''} · Enter opens first</p>` + results.map(({ card, place, area }) => {
     const trainer = lookup.trainers.get(card.stages[0].keys[0]);
     const team = trainer.team.map((_, k) => shownMember(trainer, k)).filter(Boolean).slice(0, 6).map(member => sprite(member.species, ' small')).join('');
     return `<button class="se-result" type="button" data-room="${escape(place.key)}" data-card="${escape(card.key)}">${portraitHtml(state.game, trainer.model, 'small')}
@@ -485,9 +486,15 @@ function shadowListHtml(q) {
     const where = [...lookup.cards.values()].find(each => each.card.stages.some(stage => stage.keys.includes(entry.trainer.key)));
     return where && { ...entry, where };
   })).filter(entry => entry && (!q || `${speciesName(entry.member.species)} ${entry.where.card.name}`.toLowerCase().includes(q)));
-  const addedHtml = added.length ? `<p class="se-list-label">${run ? 'More Shadow Pokémon in your run' : 'Added in this version'}</p>` + added.map(({ member, where }) => `<button class="pokedex-entry se-entry" type="button" data-room="${escape(where.room.key)}" data-card="${escape(where.card.key)}">
+  const addedHtml = added.length ? `<p class="se-list-label">${run ? 'More Shadow Pokémon in your run' : 'Added in this version'}</p>` + added.map(({ member, trainer, k, where }) => {
+    const on = !run && addedShadow && addedShadow.key === trainer.key && addedShadow.k === k;
+    const attrs = run
+      ? `data-room="${escape(where.room.key)}" data-card="${escape(where.card.key)}"`
+      : `data-added-shadow="${escape(trainer.key)}" data-added-k="${k}" aria-selected="${on}"`;
+    return `<button class="pokedex-entry se-entry${on ? ' selected' : ''}" type="button" ${attrs}>
       ${sprite(member.species)}<span class="pokedex-entry-label"><span>${escape(speciesName(member.species))} <small class="se-level">Lv ${member.level}</small></span>
-      <small>${escape(where.card.name)} · ${escape(where.area.name)}</small></span></button>`).join('') : '';
+      <small>${escape(where.card.name)} · ${escape(where.area.name)}</small></span></button>`;
+  }).join('') : '';
   if (!ids.length && !added.length) return '<p class="helper pokedex-empty">No Shadow Pokémon match.</p>';
   return (added.length && ids.length ? '<p class="se-list-label">The story\'s</p>' : '') + ids.map(id => {
     const member = shownShadow(id), met = lookup.met.get(id) || [], on = id === shadowId;
@@ -606,7 +613,7 @@ function renderDetail() {
   if (!state) return;
   const detail = $('story-detail');
   if (view === 'places') detail.innerHTML = roomHtml(lookup.rooms.get(room));
-  else if (view === 'shadows') detail.innerHTML = shadowHtml(shadowId);
+  else if (view === 'shadows') detail.innerHTML = addedShadow && !runOn() ? addedShadowHtml(addedShadow) : shadowHtml(shadowId);
   else if (fieldView()) detail.innerHTML = fieldHtml();
   else detail.innerHTML = shopId === null ? `<div class="se-empty"><p>Choose a shop to change what it sells and what each item costs.</p><p class="helper">${escape(PRICE_NOTE)}</p></div>`
     : shopHtml(state.data.shops.find(shop => shop.id === shopId), true);
@@ -911,6 +918,18 @@ function shadowHtml(id) {
     ${run ? `<p class="helper se-intro">${escape(member?.moves.filter(Boolean).map(move => lookup.moves.get(move)?.name || '?').join(' · ') || 'No moves')}</p>` : holder && k >= 0 ? `<article class="se-card se-card-solo" data-key="${escape(holder.key)}"><div class="se-editor" data-key="${escape(holder.key)}">${fillValues(memberHtml(holder, k, { closable: false }))}</div></article>` : ''}`;
 }
 
+function addedShadowHtml(sel) {
+  const trainer = sel && lookup.trainers.get(sel.key), member = trainer && memberOf(trainer, sel.k);
+  if (!trainer || !member?.addShadow) {
+    addedShadow = null;
+    return shadowHtml(shadowId);
+  }
+  const where = [...lookup.cards.values()].find(each => each.card.stages.some(stage => stage.keys.includes(trainer.key)));
+  return `<div class="se-room-head"><div><small class="se-crumb">Added Shadow Pokémon · Slot ${sel.k + 1}</small><h2>${escape(speciesName(member.species))} <small class="se-level">Lv ${member.level}</small></h2></div></div>
+    ${where ? `<div class="se-met"><span class="se-label">Battled by</span><button class="se-met-card" type="button" data-goto="${escape(where.room.key)}" data-goto-card="${escape(where.card.key)}"><b>${escape(where.card.name)}</b><small>${escape(where.area.name === where.room.name ? where.room.name : `${where.area.name} › ${where.room.name}`)}</small></button></div>` : ''}
+    <article class="se-card se-card-solo" data-key="${escape(trainer.key)}"><div class="se-editor" data-key="${escape(trainer.key)}">${fillValues(memberHtml(trainer, sel.k, { closable: false }))}</div></article>`;
+}
+
 // ---- a shop ----
 const PRICE_NOTE = 'A price is the item\'s own: change it here and it costs that in every shop that sells it, and selling it pays half. An item at 0 is free.';
 // A shop item's price field, in the shop's money: Poké Dollars, or Poké Coupons at a Poké Coupon exchange
@@ -924,12 +943,51 @@ function priceHtml(id, coupons) {
   return `<label class="se-price${free ? ' free' : ''}${edited ? ' edited' : ''}" title="${escape(title)}">${coupons ? '' : '<span>₽</span>'}<input class="se-price-input" type="number" min="0" max="65535" step="1" inputmode="numeric" value="${value}" data-price-item="${id}" data-price-field="${field}" aria-label="${escape(`${item?.name || `Item ${id}`} price${coupons ? ' in Poké Coupons' : ''}`)}"${pricesTaken() ? '' : ' disabled'}>${coupons ? '<span>coupons</span>' : ''}<b class="se-free">free</b></label>`;
 }
 const shopTagsHtml = shop => shopEdited(shop) ? '<span class="badge se-edited-badge">Edited</span><button class="subtle se-small" type="button" data-action="reset-shop">Reset</button>' : '';
+const BULK_EVO_RE = /(?:Stone|Shard|Metal Coat|King's Rock|Dragon Scale|Up-Grade|Dubious Disc|Protector|Electirizer|Magmarizer|Reaper Cloth|Razor Claw|Razor Fang|Prism Scale|Deep Sea|Sachet|Whipped Dream)$/i;
+function shopBulkCategory(item) {
+  const name = item?.name || '';
+  if (item?.group === 'machines' || /^TM\d+/i.test(name)) return 'tms';
+  if (/Z$/i.test(name) && /ium Z$/i.test(name)) return 'zmoves';
+  if (/(?:ite(?: [XY])?|Red Orb|Blue Orb)$/.test(name) && item?.group === 'gen6') return 'megas';
+  if (/Ball$/i.test(name)) return 'balls';
+  if (BULK_EVO_RE.test(name)) return 'evo';
+  return 'other';
+}
+
+function shopBulkHtml(shop, existing) {
+  const have = new Set(existing);
+  const all = sortedItems([...state.data.items, ...(state.data.later?.items || [])]).filter(item => !have.has(item.id));
+  const checks = all.map(item => {
+    const cat = shopBulkCategory(item), need = itemNeeds(item);
+    return `<label class="se-bulk-row" data-cat="${cat}" data-name="${escape(item.name.toLowerCase())}">
+      <input type="checkbox" data-bulk-item="${item.id}">
+      <span>${escape(item.name)}${need ? ` <small>(${escape(need)})</small>` : ''}</span>
+      <small>₽${item.price || 0}</small></label>`;
+  }).join('');
+  return `<details class="se-shop-bulk"><summary>Add multiple items…</summary>
+    <div class="se-bulk-tools">
+      <input class="pokedex-search se-bulk-search" type="search" placeholder="Filter items…" aria-label="Filter items to add">
+      <div class="se-bulk-cats">
+        <button class="subtle se-small" type="button" data-bulk-select="visible">All shown</button>
+        <button class="subtle se-small" type="button" data-bulk-select="megas">Mega Stones</button>
+        <button class="subtle se-small" type="button" data-bulk-select="zmoves">Z-Crystals</button>
+        <button class="subtle se-small" type="button" data-bulk-select="tms">TMs</button>
+        <button class="subtle se-small" type="button" data-bulk-select="balls">Poké Balls</button>
+        <button class="subtle se-small" type="button" data-bulk-select="evo">Evo items</button>
+        <button class="subtle se-small" type="button" data-bulk-select="none">Clear</button>
+      </div>
+    </div>
+    <div class="se-bulk-list">${checks || '<p class="helper">Every item is already in this shop.</p>'}</div>
+    <div class="se-bulk-foot"><span class="helper se-bulk-count">0 selected</span><button class="solid se-small" type="button" data-action="add-bulk" disabled>Add selected</button></div>
+  </details>`;
+}
+
 function shopHtml(shop, solo = false) {
   if (!shop) return '';
   const items = shopItems(shop), edited = shopEdited(shop), coupons = shop.kind >= 2 && shop.kind <= 4;
   const rows = items.map((id, i) => {
     const item = lookup.items.get(id), need = itemNeeds(item);
-    return `<li class="se-shop-item${need ? ' off' : ''}"><span class="se-shop-name">${escape(item?.name || `Item ${id}`)}${need ? `<small>Sold with ${escape(need)}${shadowsTaken() ? ' (Settings → Later generations)' : ''}</small>` : ''}</span>
+    return `<li class="se-shop-item${need ? ' off' : ''}"><span class="se-shop-name">${escape(item?.name || `Item ${id}`)}${need ? `<small>Sold with ${escape(need)}${shadowsTaken() && item.group !== 'mints' ? ' (Settings → Later generations)' : ''}</small>` : ''}</span>
       ${priceHtml(id, coupons)}
       <span class="se-shop-buttons"><button class="subtle se-small" type="button" data-action="up" data-i="${i}" aria-label="Move up"${i ? '' : ' disabled'}>↑</button>
       <button class="subtle se-small" type="button" data-action="down" data-i="${i}" aria-label="Move down"${i < items.length - 1 ? '' : ' disabled'}>↓</button>
@@ -943,6 +1001,7 @@ function shopHtml(shop, solo = false) {
     <ol class="se-shop">${rows || '<li class="helper">This shop sells nothing. Add an item below.</li>'}</ol>
     <div class="se-shop-add"><select class="se-add-item" aria-label="Item to add to ${escape(shop.name)}">${shopPick ? options.shopItems.replace(`<option value="${shopPick}">`, `<option value="${shopPick}" selected>`) : options.shopItems}</select>
       <button class="solid" type="button" data-action="add-item"${items.length >= 100 ? ' disabled' : ''}>Add to the shop</button></div>
+    ${items.length < 100 ? shopBulkHtml(shop, items) : ''}
   </article>`;
 }
 
@@ -1156,6 +1215,13 @@ function onShopAction(button, holder) {
     shopPick = id;
     if (items.includes(id)) { setStatus('The shop already sells that.', 'error'); return; }
     items.push(id);
+  } else if (action === 'add-bulk') {
+    const picked = [...holder.querySelectorAll('[data-bulk-item]:checked')].map(el => Number(el.dataset.bulkItem)).filter(id => !items.includes(id));
+    if (!picked.length) return;
+    const room = Math.max(0, 100 - items.length);
+    const added = picked.slice(0, room);
+    items.push(...added);
+    if (picked.length > room) setStatus(`Added ${added.length} items (shop limit is 100).`, 'warn');
   } else if (action === 'remove-item') items.splice(i, 1);
   else if (action === 'up' && i > 0) [items[i - 1], items[i]] = [items[i], items[i - 1]];
   else if (action === 'down' && i < items.length - 1) [items[i + 1], items[i]] = [items[i], items[i + 1]];
@@ -1196,8 +1262,29 @@ function onPriceChange(input) {
   changed();
 }
 
+function updateBulkCount(bulk) {
+  if (!bulk) return;
+  const count = bulk.querySelectorAll('[data-bulk-item]:checked').length;
+  const label = bulk.querySelector('.se-bulk-count');
+  const btn = bulk.querySelector('[data-action="add-bulk"]');
+  if (label) label.textContent = `${count} selected`;
+  if (btn) btn.disabled = count === 0;
+}
+
 function onDetailClick(event) {
   const target = event.target;
+  const bulkSelect = target.closest('[data-bulk-select]');
+  if (bulkSelect) {
+    const bulk = bulkSelect.closest('.se-shop-bulk'), mode = bulkSelect.dataset.bulkSelect;
+    for (const row of bulk.querySelectorAll('.se-bulk-row')) {
+      const box = row.querySelector('[data-bulk-item]');
+      if (mode === 'none') box.checked = false;
+      else if (mode === 'visible') { if (!row.hidden) box.checked = true; }
+      else if (row.dataset.cat === mode) box.checked = true;
+    }
+    updateBulkCount(bulk);
+    return;
+  }
   const action = target.closest('[data-field-action]');
   if (action) { changeField(action); return; }
   const go = target.closest('[data-goto]');
@@ -1263,6 +1350,11 @@ function wire() {
     renderDetail();
   });
   $('story-search').addEventListener('input', () => renderList());
+  $('story-search').addEventListener('keydown', event => {
+    if (event.key !== 'Enter') return;
+    const first = $('story-list').querySelector('button[data-room], button[data-shadow], button[data-added-shadow], button[data-shop-entry], button[data-field-entry]');
+    if (first) { event.preventDefault(); first.click(); }
+  });
   $('story-show').addEventListener('click', event => {
     const button = event.target.closest('[data-show]');
     if (!button || !state || button.dataset.show === showing) return;
@@ -1276,7 +1368,7 @@ function wire() {
   $('story-list').addEventListener('click', event => {
     const target = event.target;
     const area = target.closest('[data-area]'), place = target.closest('[data-room]');
-    const shadow = target.closest('[data-shadow]'), shop = target.closest('[data-shop-entry]');
+    const shadow = target.closest('[data-shadow]'), addedBtn = target.closest('[data-added-shadow]'), shop = target.closest('[data-shop-entry]');
     const entry = target.closest('[data-field-entry]');
     if (entry) {
       fieldSelection[view] = Number(entry.dataset.fieldEntry);
@@ -1293,11 +1385,18 @@ function wire() {
       }
       renderList();
     } else if (place) goTo(place.dataset.room, place.dataset.card || null);
-    else if (shadow) { shadowId = Number(shadow.dataset.shadow); renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
+    else if (addedBtn) { shadowId = null; addedShadow = { key: addedBtn.dataset.addedShadow, k: Number(addedBtn.dataset.addedK) }; renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
+    else if (shadow) { addedShadow = null; shadowId = Number(shadow.dataset.shadow); renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
     else if (shop) { shopId = Number(shop.dataset.shopEntry); renderList(); renderDetail(); $('story-detail').scrollTop = 0; }
   });
   $('story-detail').addEventListener('input', event => {
     const input = event.target;
+    if (input.matches('.se-bulk-search')) {
+      const q = input.value.trim().toLowerCase();
+      for (const row of input.closest('.se-shop-bulk').querySelectorAll('.se-bulk-row'))
+        row.hidden = Boolean(q && !row.dataset.name.includes(q));
+      return;
+    }
     if (!input.matches('[data-quote]')) return;
     const key = input.closest('[data-key]').dataset.key, version = editable();
     input.value = input.value.replace(/[^ -~À-ÿ’“”…]/g, '');
@@ -1317,6 +1416,7 @@ function wire() {
     changed();
   });
   $('story-detail').addEventListener('change', event => {
+    if (event.target.matches('[data-bulk-item]')) { updateBulkCount(event.target.closest('.se-shop-bulk')); return; }
     if (event.target.matches('[data-field-change]')) { changeField(event.target); return; }
     if (event.target.matches('[data-price-item]')) onPriceChange(event.target);
     else if (event.target.matches('.se-add-item')) shopPick = Number(event.target.value);

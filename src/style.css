@@ -2469,3 +2469,31 @@ pre { height: 120px; margin: 0; padding: 12px; overflow: auto; border-radius: 8p
 .se-field > label { display: grid; gap: 4px; max-width: 380px; }
 .se-field > label input[type="number"] { max-width: 100px; }
 .se-field .se-shop:empty { display: none; }
+
+/* Story editor bulk shop picker */
+.se-shop-bulk { max-width: 640px; margin-top: 8px; border: 1px solid var(--dex-line); border-radius: 10px; background: var(--dex-panel); padding: 8px 10px; }
+.se-shop-bulk summary { cursor: pointer; font-weight: 650; font-size: 12.5px; }
+.se-bulk-tools { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.se-bulk-cats { display: flex; flex-wrap: wrap; gap: 4px; }
+.se-bulk-list { max-height: 220px; overflow: auto; display: grid; gap: 3px; padding-right: 4px; }
+.se-bulk-row { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; font-size: 12.5px; cursor: pointer; }
+.se-bulk-row:hover { background: var(--se-card); }
+.se-bulk-row span { flex: 1; }
+.se-bulk-row small { color: var(--dex-muted); font-size: 11px; }
+.se-bulk-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--dex-line); }
+
+/* Randomizer spoiler list modal */
+.spoiler-dialog { width: min(680px, 92vw); max-height: 84vh; }
+.spoiler-dialog-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden; }
+.spoiler-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.spoiler-toolbar .pokedex-search { flex: 1; min-width: 180px; border: 1px solid var(--line, rgba(128,128,128,0.28)); background: var(--surface, rgba(255,255,255,0.05)); }
+.spoiler-sections { overflow: auto; display: flex; flex-direction: column; gap: 16px; max-height: 58vh; padding-right: 4px; }
+.spoiler-section h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 6px; font-size: 14px; }
+.spoiler-section h2 small { color: var(--dex-muted, #888); font-weight: 500; font-size: 12px; }
+.spoiler-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 6px; }
+.spoiler-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border: 1px solid var(--line, rgba(128,128,128,0.22)); border-radius: 8px; font-size: 13px; }
+.spoiler-row.snagged { opacity: 0.72; }
+.spoiler-row-text { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.spoiler-was { color: var(--dex-muted, #888); }
+.spoiler-arrow { opacity: 0.5; }
+.spoiler-snagged { font-size: 11px; }

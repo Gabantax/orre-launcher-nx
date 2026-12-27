@@ -233,6 +233,47 @@ test('a text field the controller reaches is read-only until A picks it', () => 
   assert.equal(page.document.body.classList.contains('gamepad-active'), false);
 });
 
+test('while typing, controller buttons and right-stick scroll stay locked out until B', () => {
+  const { start } = require('../src/gamepad-nav');
+  let buttons = [], axes = [0, 0, 0, 0];
+  const page = fakePage({ pads: () => [pad({ buttons, axes })] });
+  const button = page.element('BUTTON', 'submit', rect(0, 0, 100, 40));
+  const search = page.element('INPUT', 'search', rect(0, 100, 100, 40));
+  const container = { scrollHeight: 2000, clientHeight: 500, scrollTop: 100, parentElement: null };
+  search.parentElement = container;
+  page.window.getComputedStyle = element => ({ overflowY: element === container ? 'auto' : 'visible' });
+  const fired = [];
+  const actions = Object.fromEntries(['previous', 'next', 'alternate', 'view', 'menu', 'back'].map(name => [name, () => fired.push(name)]));
+  start({ document: page.document, window: page.window, defaultFocus: () => [button], actions });
+  const tap = index => {
+    buttons = [index]; page.frames(1);
+    buttons = []; page.frames(1);
+  };
+  tap(13); // down: focus default button
+  tap(13); // down: focus search (read-only)
+  tap(0);  // A: enter typing mode
+  assert.equal(page.document.activeElement, search);
+  assert.equal(search.readOnly, false);
+  // Buttons used by Steam's on-screen keyboard (A, X, LB, RB, Select, Start, d-pad) must not click or fire actions.
+  for (const index of [0, 2, 4, 5, 8, 9, 12, 13, 14, 15]) tap(index);
+  axes = [0, 0, 0, 0.9];
+  page.frames(5);
+  axes = [0, 0, 0, 0];
+  assert.equal(page.document.activeElement, search);
+  assert.equal(search.clicked || 0, 0);
+  assert.deepEqual(fired, []);
+  assert.equal(container.scrollTop, 100);
+  // B leaves typing mode without triggering the launcher's back action; after that, actions and scrolling work again.
+  tap(1);
+  assert.equal(search.readOnly, true);
+  assert.deepEqual(fired, []);
+  tap(5);
+  assert.deepEqual(fired, ['next']);
+  axes = [0, 0, 0, 0.9];
+  page.frames(5);
+  assert.ok(container.scrollTop > 100);
+});
+
 // A team builder move field: a combobox whose list opens on Down, steps with Up and Down, picks with Enter (leaving
 // the field, as src/team-builder.js does) and closes on Escape.
 function moveField(page, box, moves) {

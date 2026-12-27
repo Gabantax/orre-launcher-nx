@@ -16,7 +16,7 @@
   ],
   "size": 3812426865,
   "unpacked": 3809920667,
-  "leaveOut": ["tex1_206x38_e68a1e9c283fc1f5_aab65f9f2b104709_9.png"],
+  "leaveOut": ["tex1_206x38_e68a1e9c283fc1f5_aab65f9f2b104709_9.png", "tex1_128x16_35b0a39ad3a81354_4.png"],
   "patch": {
     "version": "2026.12.06",
     "url": "https://github.com/chasem-dev/pokemon-colosseum-extras/releases/download/texture-fixes-2026.12.06/xd-texture-fixes-2026-12-06.zip",

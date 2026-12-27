@@ -36,6 +36,7 @@ const ROTOM_FORMS = [10753, 10754, 10755, 10756, 10757], THUNDER_SHOCK = 84;
 // games' own order (277 to 411: Volbeat is 386 and Deoxys 410), not the National Pokédex's.
 const FIRST_FORM = 10000;   // (a form's number is its row plus this: src/generations.js)
 const FIRST_HOENN = 277, LAST_HOENN = 411, LAST_FORM_ROW = 765 + SPECIES_OFFSET, GEN7_OFFSET = 70, LAST_GEN7_ROW = 887;   // (src/save-import.js)
+const { MINT_AT, natureOf } = require('./mint-nature');
 const HOENN_OF_NATIONAL = new Map(Object.entries(require('./generations/gen4-transfer.json').species).map(([national, game]) => [Number(national), game]));
 const NATIONAL_OF_HOENN = new Map([...HOENN_OF_NATIONAL].map(([national, game]) => [game, national]));
 const gameSpecies = number => (number >= FIRST_FORM ? number - FIRST_FORM : HOENN_OF_NATIONAL.get(number)
@@ -106,7 +107,7 @@ function changeForm(bytes, game, to, data, { speciesFromColosseum = (g, id) => i
   const level = bytes[at.level], rnd = bytes.readUInt32BE(at.rnd);
   const ivs = Array.from({ length: 6 }, (_, i) => (at.ivWord ? bytes.readUInt16BE(at.ivs + 2 * i) : bytes[at.ivs + i]) & 0x1f);
   const evs = Array.from({ length: 6 }, (_, i) => bytes.readUInt16BE(at.evs + 2 * i));
-  const stats = statsOf(entry, level, ivs, evs, rnd % 25);
+  const stats = statsOf(entry, level, ivs, evs, natureOf(rnd, bytes.readUInt16BE(MINT_AT[game])));   // (a mint's nature: src/mint-nature.js)
   const hp = bytes.readUInt16BE(at.hp), maxHp = bytes.readUInt16BE(at.stats);
   bytes.writeUInt16BE(speciesFromColosseum(game, gameSpecies(to)), at.species);
   stats.forEach((value, i) => bytes.writeUInt16BE(value, at.stats + 2 * i));

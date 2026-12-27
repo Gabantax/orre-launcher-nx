@@ -1,0 +1,110 @@
+{
+  "source": "the game port's host/gen6_items.h (its nature mints)",
+  "items": [
+    {
+      "id": 786,
+      "name": "Lonely Mint",
+      "price": 9800
+    },
+    {
+      "id": 787,
+      "name": "Adamant Mint",
+      "price": 9800
+    },
+    {
+      "id": 788,
+      "name": "Naughty Mint",
+      "price": 9800
+    },
+    {
+      "id": 789,
+      "name": "Brave Mint",
+      "price": 9800
+    },
+    {
+      "id": 790,
+      "name": "Bold Mint",
+      "price": 9800
+    },
+    {
+      "id": 791,
+      "name": "Impish Mint",
+      "price": 9800
+    },
+    {
+      "id": 792,
+      "name": "Lax Mint",
+      "price": 9800
+    },
+    {
+      "id": 793,
+      "name": "Relaxed Mint",
+      "price": 9800
+    },
+    {
+      "id": 794,
+      "name": "Modest Mint",
+      "price": 9800
+    },
+    {
+      "id": 795,
+      "name": "Mild Mint",
+      "price": 9800
+    },
+    {
+      "id": 796,
+      "name": "Rash Mint",
+      "price": 9800
+    },
+    {
+      "id": 797,
+      "name": "Quiet Mint",
+      "price": 9800
+    },
+    {
+      "id": 798,
+      "name": "Calm Mint",
+      "price": 9800
+    },
+    {
+      "id": 799,
+      "name": "Gentle Mint",
+      "price": 9800
+    },
+    {
+      "id": 800,
+      "name": "Careful Mint",
+      "price": 9800
+    },
+    {
+      "id": 801,
+      "name": "Sassy Mint",
+      "price": 9800
+    },
+    {
+      "id": 802,
+      "name": "Timid Mint",
+      "price": 9800
+    },
+    {
+      "id": 803,
+      "name": "Hasty Mint",
+      "price": 9800
+    },
+    {
+      "id": 804,
+      "name": "Jolly Mint",
+      "price": 9800
+    },
+    {
+      "id": 805,
+      "name": "Naive Mint",
+      "price": 9800
+    },
+    {
+      "id": 806,
+      "name": "Serious Mint",
+      "price": 9800
+    }
+  ]
+}

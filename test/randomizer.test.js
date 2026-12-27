@@ -534,3 +534,27 @@ test('applyRunToSave works on XD saves (enable, update to Gen 5+6, revert) and f
   pack = xdSave.newestPack(fs.readFileSync(path.join(folder, 'PokemonXD.dat'))).plain;
   assert.equal(pack.readUInt16BE(xdSave.sectionAt(pack, 'darkPokemon') + 1 * 0x48 + 0x1a), 418);
 });
+
+test('spoilerData parses starters, gifts, shadows and extra shadows with snagged flags', () => {
+  const raw = [
+    'seed 1234ABCD options 15 generations 7',
+    'starter 196 25',
+    'gift 311 133',
+    'shadow 1 296 150 snagged',
+    'shadow 2 153 249',
+    'extra 1 25 25 snagged'
+  ].join('\n');
+  const species = [
+    { national: 25, name: 'Pikachu' }, { national: 133, name: 'Eevee' }, { national: 150, name: 'Mewtwo' },
+    { national: 153, name: 'Bayleef' }, { national: 196, name: 'Espeon' }, { national: 249, name: 'Lugia' },
+    { national: 296, name: 'Makuhita' }, { national: 311, name: 'Plusle' }
+  ];
+  const data = randomizer.spoilerData(raw, species, [], 'colosseum');
+  assert.equal(data.seed, '1234ABCD');
+  assert.equal(data.sections.length, 4);
+  assert.deepEqual(data.sections[0].items[0], { was: 196, now: 25, wasName: 'Espeon', nowName: 'Pikachu', snagged: false });
+  assert.equal(data.sections[2].items[0].snagged, true);
+  assert.equal(data.sections[2].items[1].snagged, false);
+  assert.equal(data.sections[3].items[0].same, true);
+  assert.equal(data.sections[3].items[0].snagged, true);
+});

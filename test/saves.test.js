@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const saves = require('../src/saves');
 
-test('switching build tools preserves custom saves in place and keeps the old build', () => {
+test('switching build tools preserves custom saves in place and keeps the old build', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-save-tool-switch-'));
   const build = path.join(root, 'build');
   const previous = path.join(root, 'build.previous');
@@ -17,7 +17,7 @@ test('switching build tools preserves custom saves in place and keeps the old bu
     fs.writeFileSync(path.join(build, 'CMakeCache.txt'), 'old compiler');
     fs.writeFileSync(path.join(card, 'pokemon_colosseum.dat'), 'existing progress');
     fs.writeFileSync(path.join(card, 'index.txt'), 'memory card index');
-    const backup = saves.moveBuildKeepingSaves(build, previous, card, path.join(root, 'backups'));
+    const backup = await saves.moveBuildKeepingSaves(build, previous, card, path.join(root, 'backups'));
     assert.equal(backup.count, 2);
     assert.equal(fs.readFileSync(path.join(card, 'pokemon_colosseum.dat'), 'utf8'), 'existing progress');
     assert.equal(fs.readFileSync(path.join(card, 'index.txt'), 'utf8'), 'memory card index');
@@ -27,7 +27,7 @@ test('switching build tools preserves custom saves in place and keeps the old bu
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('a failed save restore puts the original build and progress back', context => {
+test('a failed save restore puts the original build and progress back', async context => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-save-tool-rollback-'));
   const build = path.join(root, 'build');
   const previous = path.join(root, 'build.previous');
@@ -40,7 +40,7 @@ test('a failed save restore puts the original build and progress back', context 
       if (String(destination).includes('.restore-')) throw new Error('Restore could not write the file');
       return originalCopy(source, destination, ...args);
     });
-    assert.throws(() => saves.moveBuildKeepingSaves(build, previous, build, path.join(root, 'backups')), /could not write/);
+    await assert.rejects(saves.moveBuildKeepingSaves(build, previous, build, path.join(root, 'backups')), /could not write/);
     assert.equal(fs.readFileSync(path.join(build, 'CMakeCache.txt'), 'utf8'), 'old compiler');
     assert.equal(fs.readFileSync(path.join(build, 'pokemon_colosseum.dat'), 'utf8'), 'existing progress');
     assert.equal(fs.existsSync(previous), false);

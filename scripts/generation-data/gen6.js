@@ -24,7 +24,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Dex } = require('@pkmn/dex');
-const { inheritsBase } = require('./form-learnsets');
+const { inheritsBase, formLevelUp } = require('./form-learnsets');
 
 const OUT = path.join(__dirname, '..', '..', 'src', 'generations');
 const POKEAPI = process.argv[2] || path.join(__dirname, '..', '..', '..', 'ref', 'pokeapi');
@@ -219,7 +219,7 @@ async function main() {
     // (generation 5 on gives each Pokémon its own base experience: Blissey's 608, not Platinum's 255)
     const later = pokemonRows.get(Number(n));
     species[n] = { ...entry, ...(later ? { baseExp: Number(later.base_experience) } : {}), types: s.types, stats: statsOf(s), abilities: [s.abilities[0], s.abilities[1]].filter(Boolean),
-      ...(s.abilities.H ? { hidden: s.abilities.H } : {}), levelUp: learned.levelUp, tm: learned.tm, tutor: learned.tutor, egg: learned.egg,
+      ...(s.abilities.H ? { hidden: s.abilities.H } : {}), levelUp: formLevelUp(s.name, 6) || learned.levelUp, tm: learned.tm, tutor: learned.tutor, egg: learned.egg,
       evolutions: [...entry.evolutions, ...newEvolutions(Number(n))] };
     learnsets[n] = { levelUp: learned.levelUp, ...learned.kinds };
   }
@@ -234,7 +234,7 @@ async function main() {
       name: s.name.normalize('NFC'), types: s.types, stats: statsOf(s), abilities: [s.abilities[0], s.abilities[1]].filter(Boolean),
       ...(s.abilities.H ? { hidden: s.abilities.H } : {}), gender: genderOf(s), height: Number(mon.height) / 10, weight: Number(mon.weight) / 10,
       eggGroups: s.eggGroups, evolutions: newEvolutions(n),
-      levelUp: learned.levelUp, tm: learned.tm, tutor: learned.tutor, egg: learned.egg,
+      levelUp: formLevelUp(s.name, 6) || learned.levelUp, tm: learned.tm, tutor: learned.tutor, egg: learned.egg,
       catchRate: Number(api.capture_rate), baseExp: Number(mon.base_experience), evYield: evYields.get(Number(mon.id)),
       baseFriendship: Number(api.base_happiness), growthRate: GROWTH[api.growth_rate_id]
     };
@@ -267,6 +267,7 @@ async function main() {
     for (const [level, move] of own.levelUp) levelMap.set(move, Math.min(levelMap.get(move) ?? 100, level));
     // (a form's level-up moves are its own where it has a list, else its base's)
     const levelUp = own.levelUp.length ? own.levelUp : baseOwn.levelUp;
+    const speciesLevelUp = formLevelUp(s.name, 6) || levelUp;
     const kinds = Object.fromEntries(['tm', 'tutor', 'egg', 'event'].map(kind => [kind, merged(kind)]).filter(([, list]) => list.length));
     // Pumpkaboo's sizes evolve into Gourgeist's of the same size, by trade
     const evolutions = /^Pumpkaboo-/.test(formName) ? [{ into: formNumber(formName.replace('Pumpkaboo', 'Gourgeist')), trade: true }]
@@ -275,7 +276,7 @@ async function main() {
       types: s.types, stats: statsOf(s), abilities: [s.abilities[0], s.abilities[1]].filter(Boolean),
       ...(s.abilities.H ? { hidden: s.abilities.H } : {}),
       gender: genderOf(s), height: s.heightm, weight: s.weightkg, evolutions,
-      levelUp, tm: kinds.tm || [], tutor: kinds.tutor || [], egg: kinds.egg || [] };
+      levelUp: speciesLevelUp, tm: kinds.tm || [], tutor: kinds.tutor || [], egg: kinds.egg || [] };
     if (!s.abilities.H) delete species[number].hidden;   /* (not its base's: Landorus-Therian has none) */
     learnsets[number] = { levelUp, ...kinds };
   }

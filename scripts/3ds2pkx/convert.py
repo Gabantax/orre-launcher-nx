@@ -1409,7 +1409,8 @@ def _puffs(gf, gf_mats, tex_dict, skip):
             units = m.get('tex_coords') or []
             if not units or units[0]['name'].lower() not in tex_dict:
                 continue
-            points = sorted({v for tri in sm['triangles'] for v in tri if v < len(sm['positions'])})
+            # FireGeom consumes points, not triangles. Weezing's B1 and B2 have four and five indices.
+            points = sorted({v for v in sm['point_indices'] if v < len(sm['positions'])})
             for v in points:
                 weights = sm['weights'][v] if v < len(sm.get('weights') or []) else []
                 if not weights:

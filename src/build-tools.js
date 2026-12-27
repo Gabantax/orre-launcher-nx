@@ -328,6 +328,11 @@ function errorSummary(error) {
   return String(error?.message ?? error ?? '').split('\n')[0].trim().slice(0, 300);
 }
 
+const RANDOM_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+function normalizedSummary(error) {
+  return errorSummary(error).replace(RANDOM_UUID, '<id>');
+}
+
 // Whether a build that failed again failed the way a real error does: at the same step, with no crash; or, where no step
 // failed (the build stopped before Ninja got to one, or never started, as when moving the old build aside fails), with
 // the same error both times. (Player report 7a003e33, Dec 9: three tries that never logged a step were called an
@@ -336,7 +341,7 @@ function failedTheSameWay(previous, error) {
   if (buildCrashed(error)) return false;
   const step = failedStep(error);
   if (step) return step === failedStep(previous);
-  return !failedStep(previous) && !buildCrashed(previous) && errorSummary(error) === errorSummary(previous);
+  return !failedStep(previous) && !buildCrashed(previous) && normalizedSummary(error) === normalizedSummary(previous);
 }
 
 // A Python tool's exception in a failed build's output, as "<file>:<line>: <exception>": the innermost frame outside
@@ -798,6 +803,7 @@ async function renameRetrying(from, to, { platform = process.platform, attempts 
               'in a folder OneDrive doesn\'t back up, such as C:\\Games, with Change folder under Settings, Manage game.'
             : `Antivirus scanning new files usually causes this: try again, or exclude ${path.dirname(to)} from scanning.`) +
           ` (${error.message})`;
+        error.buildHint = 'folder-locked';
         throw error;
       }
       await sleep(Math.min(delayMs * attempt, 2000));

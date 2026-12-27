@@ -50,21 +50,22 @@ function readMoves(data, messages) {
   return moves;
 }
 
-// The items to hold in battle: those the game gives a held effect, and its balls for the Pokémon to come out of.
+// Keep the bag text for the save editor before filtering for battle effects in the team builder.
 function readItems(dol, messages, docs) {
   const rows = pokedex.dolOffset(dol, ITEMS.rows), slots = pokedex.dolOffset(dol, ITEMS.slots);
-  const items = [], balls = [];
+  const items = [], balls = [], bag = new Map();
   for (let id = 1; id < ITEMS.count; id++) {
     const slot = dol.readUInt16BE(slots + id * 2);
     if (!slot) continue;
     const at = rows + slot * ITEMS.size, kind = dol[at], name = messages.get(dol.readUInt32BE(at + 0x10));
     if (!name) continue;
     const entry = { id, name: pokedex.displayName(name), doc: prose(docs.get(dol.readUInt32BE(at + 0x14))) };
+    bag.set(id, entry);
     if (kind === KIND.ball) balls.push(entry);
     else if ((kind === KIND.item || kind === KIND.berry) && dol.readUInt16BE(at + 0x0a)) items.push({ ...entry, berry: kind === KIND.berry });
   }
   for (const ball of BALLS.slice(12)) balls.push({ ...ball, doc: '' });
-  return { items: items.sort((a, b) => a.name.localeCompare(b.name)), balls };
+  return { items: items.sort((a, b) => a.name.localeCompare(b.name)), balls, saveItems: require('./save-items').list(bag) };
 }
 
 function bagText(disc) {

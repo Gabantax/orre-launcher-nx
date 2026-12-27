@@ -36,4 +36,4 @@ function main() {
 }
 
 if (require.main === module) main();
-module.exports = { read };
+module.exports = { read, title };

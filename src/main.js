@@ -56,6 +56,7 @@ const presence = require('./presence');
 const parties = require('./parties');
 const formats = require('./formats');
 const storyParty = require('./story-party');
+const { battleMember } = require('./battle-personality');
 const crossplay = require('./crossplay');
 const pokedexNames = require('./pokedex');
 const heroLook = require('./hero-look');
@@ -98,6 +99,7 @@ const { retrying, httpError } = require('./retry');
 const savePokemon = require('./save-pokemon');
 const ecards = require('./ecards');
 const savePokemonEdit = require('./save-pokemon-edit');
+const saveItems = require('./save-items');
 const shadowtrade = require('./shadowtrade');
 const { GameLink } = require('./game-link');
 const { OnlineTrades, summary: tradeSummary } = require('./online-trades');
@@ -121,6 +123,8 @@ function requireFeature(feature, what) {
 }
 
 let window;
+let applyWindowZoom = null;
+let previewUiScale = null;
 let config;
 const saveRun = randomizer.createSaveReader();
 // Each game's spoiler log is its own: a run of one game opened doesn't overwrite the other's.
@@ -1202,7 +1206,7 @@ async function build(forceFresh = false) {
       const cmd = port.buildCommand(root, process.platform, buildEnv, chosen.id);
       return game.buildSafely(root, saveDirectory,
         // A build that fails because antivirus deleted or blocked a tool says so instead of the compiler's error.
-        () => launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env }, `Build ${chosen.name}`)
+        () => launch(cmd.command, cmd.args, { cwd: cmd.cwd, env: cmd.env, ...(cmd.argv0 ? { argv0: cmd.argv0 } : {}) }, `Build ${chosen.name}`)
           .catch(error => {
             const userData = app.getPath('userData');
             throw hintedError(error) || buildTools.deletedToolsError(userData) || buildTools.blockedToolError(userData, error.output) || error;
@@ -2111,6 +2115,7 @@ function preparePlayPacks(rom, folder, battle = null, settings = config.settings
 let pokedexTextures = { key: null, index: new Map() };
 function pokedexTextureIndex(fresh = false) {
   const settings = { ...config.settings, textures: Boolean(config.repo && config.settings.textures && port.texturePackInstalled(config.repo, config.game)) };
+  if (settings.textures) port.dropLeftOutTextures(config.repo, config.game);
   if (pbrTexturesWanted(settings)) port.dropLeftOutPbrTextures(pbrWork());
   const folders = port.texturePackFolders(settings, config.repo, customTextureDirectory(), pbrTextureFolder(), usumTextureFolder()), key = folders.join('\n');
   if (fresh || key !== pokedexTextures.key) pokedexTextures = { key, index: texturePackLookup.indexFolders(folders) };
@@ -2435,7 +2440,13 @@ function pokedexList(rom) {
   return { species: species.map(entry => ({ ...entry, sprite: asListImage(entry.sprite), spriteShiny: asListImage(entry.spriteShiny), hasCry: hasCry(entry.national) })),
     packs: packs.map(entry => ({ ...entry, sprite: asListImage(entry.sprite), spriteShiny: asListImage(entry.spriteShiny),
       speciesId: tradeConvert.speciesFromColosseum(config.game, entry.packId), hasCry: hasCry(entry.key) })), problems,
-    canMakePacks: supports('pokemonPacks') && (own || teamDiscReady()) };
+    canMakePacks: supports('pokemonPacks') && (own || teamDiscReady()), discNote: laterGenerationsDiscNote() };
+}
+// Why another game's Pokédex has no later generations yet: they're made from Colosseum's disc, which isn't set up
+function laterGenerationsDiscNote() {
+  if (config.game === games.DEFAULT || teamDiscReady() || !(config.settings?.generationPokemon || []).length) return '';
+  const name = activeGame().shortName;
+  return `Your Generation 4 to 7 Pokémon aren't listed yet: later generations in ${name} are made from your Pokémon Colosseum disc. Choose Colosseum on the Play page and set up its disc, then come back to ${name}.`;
 }
 
 // The Pokédex's ways to have a Pokémon that the settings give (pokedex.js availability): Choose starters, unless the
@@ -2932,10 +2943,10 @@ let storyLaterMade = null;
 const STORY_ALL_GENERATIONS = { battleRules: 7, generationPokemon: [4, 6, 7] };
 function storyLater(discData, rom, root = config.repo) {
   const game = discData.game;
-  let takes = true, priced = true, hiddenTaken = true, extras = true;
+  let takes = true, priced = true, hiddenTaken = true, extras = true, mints = true;
   try {
     const features = binaryReady(root) ? onlineFeatures(root, game) : null;
-    if (features) { takes = features.storyLater; priced = features.storyPrices; hiddenTaken = features.storyHidden; extras = features.storyExtras; }
+    if (features) { takes = features.storyLater; priced = features.storyPrices; hiddenTaken = features.storyHidden; extras = features.storyExtras; mints = features.mints; }
   } catch (_) { /* not set up yet: as the next game will */ }
   const shadows = { ok: takes, pool: storyEdits.ADDED_SHADOWS[game] }, prices = { ok: priced };
   const chosen = generations.normalize(withFairyType(config.settings || {}));
@@ -2944,7 +2955,8 @@ function storyLater(discData, rom, root = config.repo) {
   let disc = null, packsStamp = 0;
   try { if (supports('pokemonPacks') || supports('generations')) disc = packsDisc(rom, 'The Story editor\'s later Pokémon are read'); } catch (_) { /* no Colosseum disc for XD's */ }
   try { packsStamp = fs.statSync(pokemonPacksDirectory()).mtimeMs; } catch (_) { /* no packs folder */ }
-  const key = JSON.stringify([game, rom, disc, takes, priced, hiddenTaken, extras, chosen, packsStamp, tradeReceiver(game)]);
+  const mintsOn = config.settings?.mints !== false;
+  const key = JSON.stringify([game, rom, disc, takes, priced, hiddenTaken, extras, mints, chosen, mintsOn, packsStamp, tradeReceiver(game)]);
   if (storyLaterMade?.key === key && storyLaterMade.disc === discData) return storyLaterMade.data;
   let later = { species: [], moves: [], items: [], shadows, prices, hidden, abilities: {}, partial: !disc };
   if (disc) {
@@ -2954,6 +2966,11 @@ function storyLater(discData, rom, root = config.repo) {
     catch (error) { log(`Story editor: the Pokémon's abilities under your battle rules couldn't be read (${error.message}).`); }
   }
   later.items.push(...storyEdits.cornerItems(discData, later.moves, extras));
+  // the nature mints, which a game with them (`mints`) has under any battle rules (host/mints.c), as it has the Game
+  // Corner's TMs and balls: bag items too, and of use with the Mints switch
+  for (const { id, name, price } of require('./generations/mints.json').items)
+    later.items.push({ id: tradeConvert.itemFromColosseum(game, id), name, price, coupons: 0, group: 'mints', bagOnly: true,
+      available: mints && mintsOn, needsUpdate: !mints });
   try { later.sets = storyEdits.competitiveSets(discData, later, chosen); }
   catch (error) { log(`Story editor: the competitive movesets couldn't be read (${error.message}).`); }
   const data = { ...discData, later: { ...later, extras } };
@@ -3159,6 +3176,8 @@ async function playGame(installation = null, battle = null, { restarted = false 
   fs.mkdirSync(cacheFolder, { recursive: true });
   const languageEnv = supports('languagePacks')
     ? await languagePacks.playEnvironment(settings, languageFolder(), { rom, game: chosen.id, cacheFolder, battle: Boolean(battle) }) : {};
+  const shadowAnimations = !battle && chosen.id === 'colosseum' && settings.xdShadowMoves && settings.xdShadowAnimations
+    ? require('./xd-shadow-animations').prepare(games.allFields(config).xd?.rom, cacheFolder, log) : null;
   const { file: packsFile, own: packPokemon } = preparePlayPacks(rom, cacheFolder, battle, settings);
   // its Pokémon's faces and sprites in HD, with the HD textures on
   const spriteFolder = packsFile && settings.textures && supports('hdTextures') ? makeHdSprites(packsFile, path.join(cacheFolder, `hd-sprites-${chosen.id}`), chosen.id) : null;
@@ -3196,7 +3215,7 @@ async function playGame(installation = null, battle = null, { restarted = false 
   if (before) throw heldGameError(before, battle || playingTogether ? null : installation && installation === config.previousInstall ? 'playPrevious' : 'play');
   if (!battle) closeAdoptLink();
   const storyLink = !battle ? await openStoryLink(chosen.id) : null;
-  const playEnv = { ...port.buildEnvironment(settings, rom, root, { customTextures: customTextureDirectory(), pbrTextures: pbrTextureFolder(settings), usumTextures: usumTextureFolder(settings),
+  const playEnv = { ...port.buildEnvironment(settings, rom, root, { shadowAnimations, customTextures: customTextureDirectory(), pbrTextures: pbrTextureFolder(settings), usumTextures: usumTextureFolder(settings),
     ...randomizerCapabilities(root, true, packPokemon > 0), game: chosen.id }),
     ...saves.gameDataEnvironment(), ...bindingsEnvironment(settings),
     ...languageEnv,
@@ -3218,6 +3237,7 @@ async function playGame(installation = null, battle = null, { restarted = false 
     SMS_GX_SHADER_CACHE: path.join(cacheFolder, chosen.id === games.DEFAULT ? 'gx-programs.bin' : `gx-programs-${chosen.id}.bin`),
     SMS_TEXTURE_PACK_CACHE: path.join(cacheFolder, 'texture-mips'),
     COLO_SETTINGS_SAVE: gameSettingsFile,
+    ...(!battle ? { COLO_CHEATS_SAVE: path.join(app.getPath('userData'), chosen.id === games.DEFAULT ? 'cheats.txt' : `cheats-${chosen.id}.txt`) } : {}),
     ...(storyLink ? { ...storyLink.environment(), COLO_LINK_FILE: gameLinkFile() } : {}),
     ...(battle ? { COLO_ONLINE: String(battle.port), COLO_SKIP_MOVIES: '1', COLO_NOCARD: '1' } : {}),
     // the song the player chose for this game's online battles (Online page), in the ones they play, watch and replay
@@ -4024,12 +4044,11 @@ async function importPokemon(places) {
 // disc's moves/items/species/pack data for the editor, validates and backs up the save before writing changes back.
 function saveEditCatalog(game) {
   const chosen = generations.normalize(withFairyType(config.settings || {}));
-  const baseReceiver = tradeReceiver(game);
   const receiver = {
-    ...baseReceiver,
-    gen6Items: baseReceiver.gen6Items || chosen.mechanics.includes('items'),
-    gen7Items: baseReceiver.gen7Items || chosen.mechanics.includes('gen7Items'),
-    // (the Mega Stones and orbs, the Z-Crystals: the game has them with Mega Evolution or Z-Moves on by themselves too)
+    ...tradeReceiver(game),
+    // The game's item rows follow the individual switches, including overrides of the rules preset.
+    gen6Items: chosen.mechanics.includes('items'),
+    gen7Items: chosen.mechanics.includes('gen7Items'),
     megaItems: chosen.mechanics.includes('megaEvolution'), zItems: chosen.mechanics.includes('zMoves'),
     fairyType: Boolean(chosen.fairyType),
     hiddenAbilities: chosen.mechanics.includes('hiddenAbilities'),
@@ -4108,7 +4127,8 @@ function saveEditCatalog(game) {
     }
   }
 
-  return { game, receiver, battleRules, battle, dex: [...dexByColosseum.values()], packSpecies, ...editFormsCatalog([...dexByColosseum.values()]) };
+  const items = battle.saveItems.filter(item => !saveItems.problem(item.id, receiver));
+  return { game, receiver, battleRules, battle, items, dex: [...dexByColosseum.values()], packSpecies, ...editFormsCatalog([...dexByColosseum.values()]) };
 }
 
 // The editor's Form and Variant: families of a Pokémon and its forms that are Pokémon of their own (generation 6's
@@ -4575,13 +4595,15 @@ function onlineFeatures(root, id = config.game) {
         storyExtras: bytes.includes('story edits: encounters:'),
         storyPrices: bytes.includes('story edits: prices'), storyHidden: bytes.includes('story edits: hidden abilities'),
         // the trainers' Pokémon as a run battles them, for the Story editor's Your run (host/randomizer.c write_story_teams)
-        storyTeams: bytes.includes('story teams: ') };
+        storyTeams: bytes.includes('story teams: '),
+        // the nature mints (host/mints.c, both games)
+        mints: bytes.includes('COLO_MINTS') };
     }
     return onlineBinary;
   } catch (_) {
     return { online: false, story: false, members: false, rules: false, timers: false, picks: false, platinum: false, crossPlatinum: false, crossGen6: false, crossplay: false, spectate: false, replays: false,
       looks: false, storyEdits: false, storyLater: false, storyExtras: false, storyPrices: false, storyHidden: false, storyTeams: false, randomizer: false, randomizerGenerations: false, randomizerGen6: false, randomizerGen7: false, randomizerPacks: false, randomizerNoRepeats: false, randomizerBaseForms: false,
-      randomizerSpread: false, randomizerFullBand: false, fairy: false, mechanics: false, music: false, battle: null };
+      randomizerSpread: false, randomizerFullBand: false, mints: false, fairy: false, mechanics: false, music: false, battle: null };
   }
 }
 
@@ -4682,7 +4704,7 @@ function storyState() {
     crossLeftOut: party ? crossplay.storyMembers(party.members, storyParty.wireMember, partyNames(), config.online.battleRules >= 4 ? crossLater(ownRoomRules()) : {}).leftOut.map(each => each.why[0]) : [],
     members: (party?.members || []).map(member => ({ species: member.species, nickname: member.nickname, level: member.level, shiny: member.shiny,
       // all the team builder needs to copy it into a party of the player's own
-      set: { species: member.species, nickname: member.nickname, item: member.item, ability: member.ability, nature: member.rnd % 25,
+      set: { species: member.species, nickname: member.nickname, item: member.item, ability: member.ability, nature: member.nature,
         genderByte: member.rnd & 0xff, shiny: member.shiny, moves: member.moves.map(([move]) => move).filter(Boolean), evs: member.evs,
         ivs: member.ivs, friendship: member.friendship, ball: member.ball } })) };
 }
@@ -4719,7 +4741,7 @@ function battleParty(size, { cross = false, platinum = false, rules = ownRoomRul
       for (const { why } of leftOut) log(`Online: left out of the Story party for a room for both games: ${why.join(' ')}`);
       members = kept;
     }
-    members = members.slice(0, parties.PARTY_SIZE);
+    members = members.slice(0, parties.PARTY_SIZE).map(battleMember);
     // (and the looks its save forces, which a room passes on to the other player's game: src/story-party.js wireVariants; their sizes too)
     const variants = storyParty.wireVariants(members), sizes = storyParty.wireSizes(members);
     return { party: members.map(member => member.species), members: members.map(storyParty.wireMember),
@@ -5419,6 +5441,8 @@ function state() {
     otherGame: otherGameState(),
     active: activityState(), appUpdate, logs: activityLog.snapshot(), logResetSequence: activityLog.resetSequence(),
     saveDirectory: currentSaveDirectory(), backupDirectory: saves.backupRoot(), saveSlots: saveSlots(), saveSlotsSupported: playsSaveSlots(),
+    // the Nature mints switch: not for a game on disk from before them (one not built yet will have them)
+    mintsSupported: !binaryReady() || onlineFeatures(config.repo).mints,
     backups: saves.listBackups().filter(item => item.source === currentSaveDirectory()),
     crashReports: crashReports.summary(crashReports.directory()), directPlayFailure, reportOffer: publicOffer(), openglOffer, closeGameOffer: publicCloseGameOffer(), discNotice,
     // The run on the memory card, and whether the game on disk can play one.
@@ -5623,6 +5647,11 @@ function registerHandlers() {
     return { saved: true };
   });
   const senderWindow = event => BrowserWindow.fromWebContents(event.sender);
+  ipcMain.handle('set-ui-scale', (_event, value) => {
+    const n = Number(value);
+    previewUiScale = Number.isFinite(n) ? Math.min(150, Math.max(80, Math.round(n))) : null;
+    applyWindowZoom?.();
+  });
   ipcMain.handle('window-state', event => windowState(senderWindow(event)));
   ipcMain.handle('window-minimize', event => {
     const target = senderWindow(event);
@@ -5649,17 +5678,25 @@ function registerHandlers() {
   ipcMain.handle('state', async () => { await checkTools(); return state(); });
   ipcMain.handle('randomizer-new-seed', () => randomizer.newSeed());
   ipcMain.handle('select-game', (_event, id) => selectGame(String(id)));
-  ipcMain.handle('randomizer-spoilers', async () => {
+  const readSpoilerInputs = () => {
     requireFeature('randomizer', 'The randomizer');
     const { run } = saveRun(currentSaveDirectory(), config.game);
     if (!run) throw new Error('Your save isn\'t a randomized run, so there are no spoilers to show.');
     let raw = null;
     try { raw = fs.readFileSync(spoilerFile(), 'utf8'); } catch (_) { /* written when the game opens the run */ }
     if (!randomizer.spoilerMatches(raw, run)) throw new Error('Open your save in the game once first: the spoiler log is written when it loads.');
-    const readable = path.join(app.getPath('userData'), 'Randomizer spoilers.txt');
     // the disc's Pokémon and a later generation's, which the log has by number, then packs' own, which it has by their places
     const list = pokedexList(port.validateRom(config.rom, config.game)), later = entry => entry.pack.id.startsWith('generation-');
-    fs.writeFileSync(readable, randomizer.spoilerText(raw, [...list.species, ...list.packs.filter(later)], list.packs.filter(entry => !later(entry)), config.game));
+    return { raw, species: [...list.species, ...list.packs.filter(later)], packs: list.packs.filter(entry => !later(entry)) };
+  };
+  ipcMain.handle('randomizer-spoilers-data', () => {
+    const { raw, species, packs } = readSpoilerInputs();
+    return randomizer.spoilerData(raw, species, packs, config.game);
+  });
+  ipcMain.handle('randomizer-spoilers', async () => {
+    const { raw, species, packs } = readSpoilerInputs();
+    const readable = path.join(app.getPath('userData'), 'Randomizer spoilers.txt');
+    fs.writeFileSync(readable, randomizer.spoilerText(raw, species, packs, config.game));
     await shell.openPath(readable);
   });
   ipcMain.handle('randomizer-apply-to-save', () => {
@@ -6096,7 +6133,9 @@ function registerHandlers() {
     const autoOn = settings.autoUpdate && !config.settings.autoUpdate;
     const followOn = settings.pokemonFollow && !config.settings.pokemonFollow;
     config.settings = settings;
+    previewUiScale = null;
     saveConfig();
+    applyWindowZoom?.();
     if (followOn) ensureWalks();
     if (updater) updater.autoDownload = settings.autoUpdate;
     // Turned on with an update waiting: it downloads now, as it would have.
@@ -6556,7 +6595,13 @@ function createWindow() {
     frame: false, backgroundColor: '#1a1420', title: 'Orre Launcher',
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  if (windowsScaling) displayScale.followDisplayScale(window, screen, WINDOW_SIZE, zoom);
+  const userZoom = () => ((previewUiScale ?? config?.settings?.uiScale ?? 100) / 100);
+  if (windowsScaling) applyWindowZoom = displayScale.followDisplayScale(window, screen, WINDOW_SIZE, zoom, userZoom);
+  else {
+    applyWindowZoom = () => { if (window && !window.isDestroyed()) window.webContents.setZoomFactor(userZoom()); };
+    window.webContents.on('did-navigate', applyWindowZoom);
+    window.webContents.on('did-finish-load', applyWindowZoom);
+  }
   window.setMenuBarVisibility(false);
   window.on('closed', closeJukeboxWindow);
   if (config?.launcherWindow === 'fullscreen') window.setFullScreen(true);

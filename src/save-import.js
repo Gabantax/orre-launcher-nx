@@ -30,6 +30,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const gen3 = require('./gen3-save');
+const { natureOf } = require('./mint-nature');
 const ds = require('./ds-save');
 const gen5Save = require('./gen5-save');
 const gen6Save = require('./gen6-save');
@@ -172,7 +173,7 @@ function finish(p, national) {
   const entry = speciesData(national);
   if (entry) {
     p.level = levelOf(entry.growthRate, p.exp);
-    p.stats = statsOf(national, p.level, p.ivs, p.evs, p.rnd % 25);
+    p.stats = statsOf(national, p.level, p.ivs, p.evs, natureOf(p.rnd, p.amari));   // (a mint's nature: src/mint-nature.js)
     p.hp = p.stats[0];
     for (const move of p.moves) move.pp = Math.min(move.pp, maxPp(move.id, move.ppUps));
   }
@@ -507,4 +508,4 @@ function judge(entry, receiver) {
 }
 
 module.exports = { KINDS, readFile, parse, judge, fromGba, fromDs, fromGen5, fromGen6, fromGen7, gamePersonality, laterItem, unicodeText,
-  speciesFromNational, nationalOf, levelOf, expAt, statsOf };
+  speciesFromNational, nationalOf, unownLetter, levelOf, expAt, statsOf };

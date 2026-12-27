@@ -22,7 +22,7 @@ const { VERSION: MOTIONS_VERSION } = require('./walk-motions');
 const HINTS = require('./walk-hints.json');
 
 // Raise it whenever what's made changes (pokemon-walk.js, own-walk.js or walk-file.js): made again
-const VERSION = 2;
+const VERSION = 4;
 // A walk that doesn't follow the 3DS games' Pokémon, or pulls the model out of shape, isn't that Pokémon's: a pack's
 // Pokémon based on another
 const UNLIKE = 0.26, TORN = 0.08, ADRIFT = 0.07, EITHER = 0.28;
@@ -86,6 +86,7 @@ function make(source, motion, hash) {
     if (made && /-walks/.test(hint)) made.run = null;
   }
   made ||= ownWalk(model, [getIdle()], parts);
+  if (made && /-walks/.test(HINTS[hash]?.[3] || '')) made.run = null;
   if (rig) {
     const all = () => true;
     for (const each of ['walk', 'run', 'stand']) if (made[each]) made[each] = { ...made[each], values: snag.withTargets(model, rig, { ...made[each], samples: made[each].frames }, all).values };

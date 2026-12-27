@@ -27,7 +27,7 @@ test('games play together at the very same commit', () => {
 
 test('a joining game has the host\'s Pokémon: its generations, battle rules, mechanics and Fairy type', () => {
   const host = together.pokemonRules({ battleRules: 7, generationPokemon: [7, 4, 6, 99], mechanicChanges: { gen7Items: false }, fairyType: true, textures: true });
-  assert.deepStrictEqual(Object.keys(host).sort(), ['battleRules', 'fairyType', 'generationPokemon', 'learnsets', 'mechanicChanges']);
+  assert.deepStrictEqual(Object.keys(host).sort(), ['battleRules', 'fairyType', 'generationPokemon', 'learnsets', 'mechanicChanges', 'xdShadowDamage', 'xdShadowMoves']);
   assert.deepStrictEqual(host.generationPokemon, [4, 6, 7]);
   assert.strictEqual(host.battleRules, 7);
   assert.strictEqual(host.fairyType, true);
@@ -167,4 +167,14 @@ test('wireLiveHost: a room the story can\'t host (Story editor edits on) says wh
   edits = false;
   assert.deepStrictEqual(await ctrl.host(), { code: 'KQ7-M2D', gamePort: 52000 });
   assert.equal(hosted, 1);
+});
+
+test('co-op uses the host’s Shadow moves and effectiveness for that game only', () => {
+  const mine = { xdShadowMoves: true, xdShadowDamage: true };
+  const neutral = together.withHostPokemon(mine, together.pokemonRules({ xdShadowMoves: true }));
+  assert.equal(neutral.xdShadowMoves, true);
+  assert.equal(neutral.xdShadowDamage, false);
+  assert.equal(together.withHostPokemon(mine, { generationPokemon: [] }).xdShadowMoves, false);
+  assert.equal(together.withHostPokemon({}, together.pokemonRules(mine)).xdShadowDamage, true);
+  assert.equal(mine.xdShadowDamage, true);
 });

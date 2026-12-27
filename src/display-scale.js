@@ -42,7 +42,7 @@ function resizedBounds(bounds, ratio, area) {
 }
 
 // Resizing waits for a drag to end: mid-drag it could pull the window back onto the display it came from.
-function followDisplayScale(window, screen, size, zoom) {
+function followDisplayScale(window, screen, size, zoom, userScale = () => 1) {
   let sizedFor = zoom, dragging = false;
   const isWindowed = () => !window.isMaximized() && !window.isFullScreen() && !window.isMinimized();
   const resize = () => {
@@ -52,7 +52,7 @@ function followDisplayScale(window, screen, size, zoom) {
     sizedFor = zoom;
   };
   // Zoom only applies to a loaded page, and Chromium restores the zoom from the last run on each load.
-  const applyZoom = () => window.webContents.setZoomFactor(zoom);
+  const applyZoom = () => { if (!window.isDestroyed()) window.webContents.setZoomFactor(zoom * userScale()); };
   const fit = () => {
     if (window.isDestroyed()) return;
     const next = displayZoom(screen.getDisplayMatching(window.getBounds()));
@@ -76,6 +76,7 @@ function followDisplayScale(window, screen, size, zoom) {
   screen.on('display-metrics-changed', displayChanged);
   window.once('closed', () => screen.off('display-metrics-changed', displayChanged));
   fit();
+  return applyZoom;
 }
 
 module.exports = { zoomFor, displayZoom, scaledSize, followDisplayScale };

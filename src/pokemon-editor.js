@@ -8,7 +8,7 @@
   const SHEDINJA = 303;
   const message = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
   const number = national => `#${String(national).padStart(3, '0')}`;
-  const key = text => String(text || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const key = text => String(text || '').normalize('NFD').toLowerCase().replace(/[^a-z0-9]/g, '');
   const el = (tag, props = {}, ...children) => {
     const node = Object.assign(document.createElement(tag), props);
     for (const child of children) if (child !== null && child !== undefined && child !== false) node.append(child);
@@ -57,17 +57,6 @@
       return [...base.map(move => b.fairy.retyped.includes(move.id) ? { ...move, type: 'Fairy' } : move), ...b.fairy.moves];
     }
     return base;
-  }
-
-  function itemsOf() {
-    const b = battle(), r = receiver();
-    if (r.gen7Items) return b.generations?.[7]?.items || b.generations?.[6]?.items || b.generations?.[4]?.items || b.items || [];
-    const items = r.gen6Items ? (b.generations?.[6]?.items || b.generations?.[4]?.items || b.items || [])
-      : r.laterItems ? (b.generations?.[4]?.items || b.items || []) : (b.items || []);
-    // the Mega Stones and orbs with Mega Evolution on by itself, the Z-Crystals with Z-Moves (generation 7's Pokémon's too)
-    const more = (r.megaItems || r.zItems) ? (b.generations?.[6]?.items || []).filter(item =>
-      (r.megaItems && item.id >= 0x2a5 && item.id <= 0x2d5) || (r.zItems && item.id >= 0x2d6 && item.id <= 0x2f7)) : [];
-    return more.length ? [...items, ...more.filter(item => !items.some(each => each.id === item.id))].sort((a, b) => a.name.localeCompare(b.name)) : items;
   }
 
   function pickable() {
@@ -209,9 +198,8 @@
 
   function itemDocText(draft) {
     if (draft.heldKeyItem && !draft.clearItem) return 'This Pokémon holds a key item. Clear it or pick another item to replace it.';
-    if (draft.item) return session.itemById.get(draft.item)?.doc || 'Held item from your save.';
-    if (battle().fallback && !itemsOf().length) return 'Set up Pokémon Colosseum\'s disc on the Play page to browse held items.';
-    return 'Choose an item for it to hold in battle.';
+    if (draft.item) return session.itemById.get(draft.item)?.doc || '';
+    return 'Choose an item for this Pokémon to hold.';
   }
 
   function renderSet() {
@@ -771,9 +759,13 @@
   function openItems(input, draft, text, sync) {
     const query = key(text);
     const rows = query ? [] : [{ value: 0, cells: [el('span', { className: 'tb-list-name', textContent: 'No item' }), el('span', { className: 'tb-list-doc', textContent: 'It holds nothing.' })] }];
-    for (const item of itemsOf()) {
-      if (query && !key(item.name).includes(query) && !key(item.doc).includes(query)) continue;
-      rows.push({ value: item.id, title: item.doc, cells: [el('span', { className: 'tb-list-name', textContent: item.name }), el('span', { className: 'tb-list-doc', textContent: item.doc })] });
+    for (const item of session.catalog.items) {
+      const name = key(item.name);
+      if (query && !name.includes(query) && !key(item.doc).includes(query)) continue;
+      const row = { value: item.id, title: item.doc, cells: [el('span', { className: 'tb-list-name', textContent: item.name }), el('span', { className: 'tb-list-doc', textContent: item.doc })] };
+      // Enter picks the first result, so “Potion” should come before “Hyper Potion”.
+      if (query && name === query) rows.unshift(row);
+      else rows.push(row);
     }
     openList(input, rows, id => { draft.item = id; draft.clearItem = true; sync(); }, null, 'items');
   }
@@ -851,10 +843,7 @@
         if (existing) moveById.set(id, { ...existing, type: 'Fairy' });
       }
     }
-    const itemById = new Map((b.items || []).map(item => [item.id, item]));
-    for (const list of [b.generations?.[7]?.items, b.generations?.[6]?.items, b.generations?.[4]?.items]) {
-      for (const item of list || []) if (!itemById.has(item.id)) itemById.set(item.id, item);
-    }
+    const itemById = new Map(b.saveItems.map(item => [item.id, item]));
 
     const draft = {
       species: pokemon.species,

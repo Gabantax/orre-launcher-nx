@@ -196,13 +196,14 @@
       return true;
     }
 
-    // In a field being typed in, the d-pad stays: Steam's on-screen keyboard is chosen from with the same d-pad,
-    // and the launcher still reads it. B stops typing and the d-pad moves on again; the field keeps what was typed.
+    // In a field being typed in, the controller belongs to Steam's on-screen keyboard: directions, A, X, bumpers,
+    // Start and Select are all used there, and the launcher still reads them. B stops typing and navigation resumes;
+    // the field keeps what was typed.
     function typing(name, focused) {
-      if (DIRECTIONS.includes(name)) return true;
-      if (name !== 'back') return false;
-      delete focused.dataset.gamepadTyping;
-      hold(focused);
+      if (name === 'back') {
+        delete focused.dataset.gamepadTyping;
+        hold(focused);
+      }
       return true;
     }
 
@@ -304,7 +305,8 @@
       if (!gamepads.some(gamepad => gamepad?.connected)) return;
       const quiet = !document.hasFocus() || paused();
       for (const name of repeat(heldInputs(gamepads, 0.5, letters), now, quiet)) handle(name);
-      const axis = quiet ? 0 : scrollAxis(gamepads);
+      const typingNow = Boolean(document.activeElement && 'gamepadTyping' in document.activeElement.dataset);
+      const axis = quiet || typingNow ? 0 : scrollAxis(gamepads);
       if (axis) scroll(axis * Math.min(50, now - lastFrame) * 0.9);
       lastFrame = now;
       frame = window.requestAnimationFrame(loop);

@@ -300,3 +300,10 @@ test('tidy removes stale per-worker partial walk files', () => {
     assert.deepEqual(fs.readdirSync(folder), [keep]);
   } finally { fs.rmSync(folder, { recursive: true, force: true }); }
 });
+
+test('a -walks hint drops the run clip even when making an own walk without 3DS motions', () => {
+  const model = biped(), idle = idleOf(model), pkx = Buffer.alloc(0x80);
+  const made = walks.make({ model, pkx, idle, clips: [idle] }, null, 'db5d9412ba08ffda');
+  assert.ok(made.walk);
+  assert.equal(made.run, null);
+});
