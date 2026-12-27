@@ -1,0 +1,8 @@
+# Vivid colours: no pass and no texture read of its own, the cheapest kind of pack.
+format = 1
+name = Vivid colours
+author = Orre Launcher
+about = Stronger colours and deeper shadows, as on a well set TV.
+option = COLOUR   | Colour   | 50 | 0 | 100 | 5
+option = CONTRAST | Contrast | 30 | 0 | 100 | 5
+option = SHADOWS  | Shadows  | 20 | 0 | 100 | 5

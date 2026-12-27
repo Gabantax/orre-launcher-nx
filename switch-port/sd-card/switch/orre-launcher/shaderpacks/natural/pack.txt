@@ -1,0 +1,17 @@
+# Natural look: floors that mirror what stands on them, shadows where things meet, a tube's soft light, finer surfaces.
+# The game's own colours. The mirror and the shadows are the world step: drawn on the 3D picture, under menus and texts.
+format = 1
+name = Natural look
+author = Orre Launcher
+about = Floors that mirror, soft shadows and light, in the game's own colours.
+pass = mirror.glsl | size=1/4 | at=world
+pass = soft.glsl | size=1/4 | at=world
+pass = shadow.glsl | size=1/4 | at=world
+world = world.glsl
+pass = bright.glsl | size=1/4
+pass = blur.glsl | size=1/4
+option = MIRROR | Reflections | 50 | 0 | 100 | 5
+option = CONTACT | Contact shadows | 50 | 0 | 100 | 5
+option = GLOW    | Glow            | 15 | 0 | 100 | 5
+option = DEPTH  | Deep tones  | 45 | 0 | 100 | 5
+option = DETAIL | Fine detail | 50 | 0 | 100 | 5

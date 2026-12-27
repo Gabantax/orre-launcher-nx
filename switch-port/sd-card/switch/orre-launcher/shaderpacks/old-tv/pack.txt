@@ -1,0 +1,11 @@
+# Old TV: two small passes make the glow (each a sixteenth of the screen's pixels), the final shader the rest.
+format = 1
+name = Old TV
+author = Orre Launcher
+about = Scan lines, a soft glow and dark edges.
+pass = bright.glsl | size=1/4
+pass = blur.glsl | size=1/4
+option = LINES  | Scan lines | 45 | 0 | 100 | 5
+option = GLOW   | Glow       | 25 | 0 | 100 | 5
+option = CURVE  | Curved     | 0  | 0 | 1   | 1
+option = CORNER | Dark edges | 40 | 0 | 100 | 5

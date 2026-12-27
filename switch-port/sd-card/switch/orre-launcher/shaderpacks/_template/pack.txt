@@ -1,0 +1,12 @@
+# Copy this folder, give the copy a name without _ in front, and change it.
+# Everything a pack can do: docs/shader-packs.md in the project.
+format = 1
+name = My first pack
+author = Your name
+about = What it does, in one line.
+
+# option = NAME | Label in the menu | start | lowest | highest | step
+option = WARMTH | Warmth | 30 | 0 | 100 | 5
+
+# A pass draws a small picture of its own first; the shaders after it read it as PASS1, PASS2, ...
+# pass = blur.glsl | size=1/4

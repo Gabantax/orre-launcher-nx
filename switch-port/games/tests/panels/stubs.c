@@ -64,6 +64,35 @@ int colo_card_has_save(void) { return has_save; }
 void colo_gba_shutdown(void) {}
 void colo_switch_close_game(void) {}
 
+/* ---- the shader packs' renderer side (gx_shaderpack.cpp): one pack with two options; the page itself is the real one */
+int pack_on, pack_saves, pack_level = 100, pack_value[2] = {3, 1};
+ShaderPackStatus pack_status;
+void shaderpack_status(ShaderPackStatus* out) { *out = pack_status; }
+int shaderpack_count(void) { return 2; }
+const char* shaderpack_name(int i) { return i ? "Vivid colours" : "Off"; }
+const char* shaderpack_author(int i) { return i ? "Orre Launcher" : ""; }
+const char* shaderpack_about(int i) { return i ? "Stronger colours and deeper shadows, as on a well set TV." : ""; }
+int shaderpack_chosen(void) { return pack_on; }
+void shaderpack_choose(int i) { pack_on = i; }
+int shaderpack_last(void) { return 1; }
+int shaderpack_strength(void) { return pack_level; }
+void shaderpack_set_strength(int v) { pack_level = v; }
+static int pack_guard = 1;
+int shaderpack_guard(void) { return pack_guard; }
+void shaderpack_set_guard(int on) { pack_guard = on; }
+int pack_world = 1;
+int shaderpack_has_world(void) { return pack_on; }
+int shaderpack_world(void) { return pack_world; }
+void shaderpack_set_world(int on) { pack_world = on; }
+int shaderpack_options(void) { return pack_on ? 2 : 0; }
+const char* shaderpack_option_label(int o) { return o ? "Curved" : "Colour"; }
+int shaderpack_option_count(int o) { return o ? 2 : 21; }
+int shaderpack_option_get(int o) { return pack_value[o]; }
+void shaderpack_option_set(int o, int v) { pack_value[o] = v; }
+void shaderpack_option_name(int o, int v, char* out, int size) { if (o) snprintf(out, (size_t)size, "%s", v ? "On" : "Off"); else snprintf(out, (size_t)size, "%d", v * 5); }
+void shaderpack_reload(void) {}
+void shaderpack_save(void) { pack_saves++; }
+
 /* ---- the settings: three pages, made up */
 static int v_res = 1, v_hd = 1, v_vol = 8, v_aa = 2, v_more[12];
 void stubs_reset(void) { v_res = 1; v_hd = 1; v_vol = 8; v_aa = 2; memset(v_more, 0, sizeof v_more); }
@@ -106,10 +135,11 @@ static const ColoSettingRow sound_rows[] = {
     {"Music", "The music's volume.", COLO_ROW_SLIDER, &S_VOL},
     {"Reset to defaults", "Every setting back to how it was.", COLO_ROW_ACTION, &S_HD},
 };
-const char* colo_settings_page_name(int page) { static const char* n[] = {"Display", "Graphics", "Sound", "Co-op"}; return n[page]; }
-int colo_settings_rows(int page) { return page == 0 ? 10 : page == 2 ? 2 : 0; }
+const char* colo_settings_page_name(int page) { static const char* n[] = {"Display", "Graphics", "Sound", "Shaders", "Co-op"}; return n[page]; }
+int colo_settings_rows(int page) { return page == COLO_SETTINGS_SHADERS ? colo_shaderpage_rows() : page == 0 ? 10 : page == 2 ? 2 : 0; }
 const ColoSettingRow* colo_settings_row(int page, int i)
 {
+    if (page == COLO_SETTINGS_SHADERS) return colo_shaderpage_row(i);
     if (page == 0 && i < 10) return &display[i];
     if (page == 2 && i < 2) return &sound_rows[i];
     return NULL;

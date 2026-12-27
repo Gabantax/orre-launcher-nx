@@ -1,0 +1,48 @@
+# why: XD stopped for good while a place loaded (black picture; seen entering Pyrite). A finished disc read is handled on a thread that shares core 0 with the game at a lower priority; interrupted by the game in the middle of it, it never ran again, because the game waited for it with sched_yield, which on Horizon only gives way to threads of the same priority. The game now sleeps 20 us a turn there.
+diff --git a/host/os.c b/host/os.c
+--- a/host/os.c
++++ b/host/os.c
+@@ -390,6 +390,17 @@ static void* last_disable_ra;
+ /* completion callbacks the async thread runs beside the game (see async_thread): like an
+  * interrupt, never inside a section that has interrupts off */
+ static volatile int async_busy;
++/* waits for them: on the Switch asleep, not with sched_yield. The async thread shares core 0 with the game's thread at
++ * a lower priority (libnx's 0x3B against 0x2C), and Horizon's yield only gives way to threads of the same priority: a
++ * completion the game's thread had preempted never went on, and the game waited for it for good (XD, entering Pyrite) */
++static inline void async_wait_turn(void)
++{
++#ifdef __SWITCH__
++    svcSleepThread(20000);
++#else
++    sched_yield();
++#endif
++}
+ /* The game's running thread is blocked in the renderer, waiting for its GL thread (a shader being
+  * compiled, a texture uploaded): no game code runs then, so the audio thread may run the DSP's mix
+  * meanwhile and the sound goes on (audio.c). port_wait_end waits for a mix it is running. */
+@@ -462,7 +473,7 @@ s32 OSDisableInterrupts(void)
+     int o = t->ie; if (o) last_disable_ra = __builtin_return_address(0);
+     t->ie = 0;
+     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+-    while (__atomic_load_n(&async_busy, __ATOMIC_SEQ_CST)) sched_yield();
++    while (__atomic_load_n(&async_busy, __ATOMIC_SEQ_CST)) async_wait_turn();
+     return o;
+ }
+ s32 OSEnableInterrupts(void)
+@@ -585,7 +596,7 @@ int colo_run_held_interrupt(void (*fn)(void*), void* arg)
+     const int ie = me->ie;
+     me->ie = 0;
+     __atomic_thread_fence(__ATOMIC_SEQ_CST);
+-    while (__atomic_load_n(&async_busy, __ATOMIC_SEQ_CST)) sched_yield();
++    while (__atomic_load_n(&async_busy, __ATOMIC_SEQ_CST)) async_wait_turn();
+     pthread_mutex_lock(&L);
+     const int nested = in_interrupt;
+     if (!(nested ? irq_outer_ie : ie)) { pthread_mutex_unlock(&L); me->ie = ie; return 0; }
+@@ -1561,5 +1572,6 @@ void colo_spin(void)
+     while (run_async_one()) {}
+     colo_det_poll();
+     colo_poll();
+-    sched_yield();
++    if (__atomic_load_n(&async_busy, __ATOMIC_SEQ_CST)) async_wait_turn();   /* (it may be the one waited for) */
++    else sched_yield();
+ }

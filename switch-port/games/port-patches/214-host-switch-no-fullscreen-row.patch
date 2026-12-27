@@ -1,0 +1,15 @@
+# why: Settings, Display, Fullscreen came from the PC port. The Switch's screen is always filled; switching it over made the window 1920x1080 while its picture stayed 1280x720, so only a corner of the game was shown, enlarged. The row is gone there (the launcher hides it too).
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -233,9 +233,7 @@ static const struct {
+     const char* hint;
+     int kind;
+ } defs[] = {
+-#ifdef __SWITCH__   /* (no keyboard on a Switch) */
+-    {COLO_SETTINGS_DISPLAY, "fullscreen", "Fullscreen", "Fills the whole screen.", COLO_ROW_SWITCH},
+-#else
++#ifndef __SWITCH__   /* (the game always fills the Switch's screen: turned over, the window grew past its picture) */
+     {COLO_SETTINGS_DISPLAY, "fullscreen", "Fullscreen", "Fills the whole screen. F11 or Alt+Enter does this too.", COLO_ROW_SWITCH},
+ #endif
+     {COLO_SETTINGS_DISPLAY, "fullscreenMode", "Fullscreen type",

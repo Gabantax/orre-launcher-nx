@@ -1,0 +1,8 @@
+{
+  "name": "orre-sd-maker",
+  "productName": "Orre SD Maker",
+  "version": "1.0.0",
+  "description": "Makes the Switch version's HD textures and 3DS models on a PC",
+  "main": "main.js",
+  "license": "MIT"
+}

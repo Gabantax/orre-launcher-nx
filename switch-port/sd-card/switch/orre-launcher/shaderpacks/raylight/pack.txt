@@ -1,0 +1,16 @@
+# Ray tracing look: no rays are traced. The picture's own light is spread around and laid on again: colours that fall on
+# what is near, shadows where things meet, shine below lamps, and a camera's way with bright light.
+# Four small passes, together a sixth of the screen's pixels.
+format = 1
+name = Ray tracing look
+author = Orre Launcher
+about = Strong light, deep shadows, colours that light up what is near.
+pass = light.glsl | size=1/4
+pass = blur.glsl | size=1/4
+pass = wide.glsl | size=1/8
+pass = wide2.glsl | size=1/8
+option = LIGHT  | Light           | 50 | 0 | 100 | 5
+option = SHADOW | Contact shadows | 50 | 0 | 100 | 5
+option = BOUNCE | Bounced colour  | 50 | 0 | 100 | 5
+option = SHINE  | Shine           | 50 | 0 | 100 | 5
+option = COLOUR | Colour          | 10 | 0 | 100 | 5

@@ -37,9 +37,9 @@ grep -q "ui_list = (UiListPlace){0, 84, 1112, 116, 52}" "$G/../launcher/src/host
 # 2. the screens, both games
 for xd in 0 1; do
     ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -fsanitize=address,undefined \
-        -D__SWITCH__ -D_GNU_SOURCE -DCOLO_XD=$xd -I"$D/include" -I"$D" -I"$G/src/host" -I"$TREE/host" -I"$TREE/ext/port_headers" -I"$TREE/ext" \
+        -D__SWITCH__ -D_GNU_SOURCE -DCOLO_XD=$xd -I"$D/include" -I"$D" -I"$G/src/host" -I"$TREE/host" -I"$TREE" -I"$TREE/ext/port_headers" -I"$TREE/ext" \
         -Wa,-I"$TREE/ext/inter" -o "$T/panels$xd" "$D/harness.c" "$D/stubs.c" "$TREE/host/settingsmenu.c" "$TREE/host/quitmenu.c" \
-        "$TREE/host/saveslots.c" "$G/src/host/orrepanel.c" "$G/src/host/i18n.c" -lm 2>"$T/cc$xd" || { cat "$T/cc$xd"; exit 1; }
+        "$TREE/host/saveslots.c" "$G/src/host/orrepanel.c" "$G/src/host/shaderpage.c" "$G/src/host/i18n.c" -lm 2>"$T/cc$xd" || { cat "$T/cc$xd"; exit 1; }
     if [ -n "$PANELS_OUT" ]; then mkdir -p "$PANELS_OUT/$( [ $xd = 1 ] && echo xd || echo colosseum)"; fi
     PANELS_OUT=${PANELS_OUT:+$PANELS_OUT/$( [ $xd = 1 ] && echo xd || echo colosseum)} COLO_UI_LANGUAGE= "$T/panels$xd" || fail=1
 done
@@ -75,4 +75,8 @@ for f in host/settings.c ext/sms_gx/src/gx_settings.cpp ext/sms_gx/src/gx_cheat_
     grep -v '^[[:space:]]*#[[:space:]]*include' "$TREE/$f" | ${CXX:-c++} -E -P -nostdinc -x c++ -D__SWITCH__ - 2>/dev/null | grep -qE 'F11|F9|F8|Alt\+Enter|Alt and Enter|backtick|Esc\b|Enter\b' \
         && { echo "FAIL: the Switch's $f names a keyboard key"; fail=1; } || echo "switch: $f names no keyboard key"
 done
+#    (2026-12-27) no Fullscreen row: on the Switch it enlarged the window past the picture
+grep -v '^[[:space:]]*#[[:space:]]*include' "$TREE/host/settings.c" | ${CC:-cc} -E -P -nostdinc -x c -D__SWITCH__ - 2>/dev/null > "$T/sw"
+if grep -q '"brightness"' "$T/sw" && ! grep -q '"fullscreen"' "$T/sw"; then echo "switch: no Fullscreen row"
+else echo "FAIL: the Switch's Settings have a Fullscreen row"; fail=1; fi
 [ $fail = 0 ] && echo "PASS: panels" || { echo "FAIL: panels"; exit 1; }

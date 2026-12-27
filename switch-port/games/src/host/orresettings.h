@@ -33,7 +33,8 @@ static void draw(int pic_w, int pic_h)
         const ColoSettingRow* r = colo_settings_row(page, i);
         const PortSetting* ps = r->s;
         char value[64];
-        shown_name(ps->valueName(ps->get()), value, sizeof value);
+        if (!strcmp(ps->id, SHADERPAGE_PACK)) snprintf(value, sizeof value, "%s", ps->valueName(ps->get()));
+        else shown_name(ps->valueName(ps->get()), value, sizeof value);
         const float y = ORRE_LIST_Y + (i - first[page]) * ORRE_LIST_ROW;
         const int on = i == sel[page];
         const float mid = orre_row(&s, ORRE_LIST_X, ORRE_LIST_W, y, ORRE_LIST_ROW, r->label, value, on, 0, r->kind != COLO_ROW_ACTION);
@@ -54,7 +55,9 @@ static void draw(int pic_w, int pic_h)
 
     /* the foot line */
     char hints[160];
-    snprintf(hints, sizeof hints, "A  %s   B  Back   L / R  Pages", r && r->kind == COLO_ROW_ACTION ? "Select" : "Change");
+    const char* verb = r && r->kind == COLO_ROW_ACTION ? "Select" : "Change";
+    if (page == COLO_SETTINGS_SHADERS) snprintf(hints, sizeof hints, "A  %s   B  Back   Y  Look   L / R  Pages", verb);   /* (Y: settingsmenu.c) */
+    else snprintf(hints, sizeof hints, "A  %s   B  Back   L / R  Pages", verb);
     orre_hints(&s, hints);
 
     GXPC_GamePanelLeft(-1);

@@ -379,7 +379,7 @@ def tree(src, dst, jobs):
             with Pool(jobs) as pool:
                 for i, (f, st) in enumerate(pool.imap_unordered(_tree_job, todo, chunksize=4)):
                     total += st
-                    if (i + 1) % 100 == 0: print('pkxstrip: %d/%d' % (i + 1, len(todo)), flush=True)
+                    if (i + 1) % 20 == 0 or i + 1 == len(todo): print('pkxstrip: %d/%d' % (i + 1, len(todo)), flush=True)
         else:
             for job in todo: total += _tree_job(job)[1]
     with open(stamp, 'w') as f: f.write(me + '\n')
@@ -389,7 +389,7 @@ def tree(src, dst, jobs):
 
 def main(argv):
     if len(argv) >= 3 and argv[0] == '--tree':
-        jobs = os.cpu_count() or 1
+        jobs = min(os.cpu_count() or 1, 60)   # (Windows waits on 63 processes at most)
         if '-j' in argv: jobs = int(argv[argv.index('-j') + 1])
         tree(argv[1], argv[2], jobs); return 0
     if len(argv) == 3 and argv[0] == '--check':
