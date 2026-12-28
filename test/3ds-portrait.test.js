@@ -159,6 +159,21 @@ idle = [(None, [0])]
 faces = [('Eye', [(0, {'unit': 0, 'scale': (1.0, 1.0), 'translation': (0.0, 0.0)}, 'Eye', 1.0)])]
 `;
 
+test('Crabrawler uses the open eye on both sides only for its shiny box icon', { skip: !python }, () => {
+  const draws = JSON.parse(run(`${converter(['_menu_pictures', '_portraits', '_faces_moved', '_face_offset', '_cell_value'])}${creature}
+import poses
+motions[0]['uv'] = cells((0, 0.0))
+motions[3] = motions[12] = motions[0]
+meshes[1].uv_layers[0].uvs = [(-1, 0), (-0.75, 0), (-0.5, 0)]
+def draw(**how):
+    return scope['_portraits']({'skeleton': None}, None, meshes, geometry, bones, motions, idle, faces=faces, **how)
+for p in poses.PICTURES[739]:
+    scope['_menu_pictures'](draw, p, {}, print)
+print(json.dumps([[how['only'], parts[1]['uvs'][0][0]] for parts, how in drawn]))
+`));
+  assert.deepEqual(draws, [['face', -1], ['body', -1], ['face', -1], ['body', -0.5]]);
+});
+
 test('3DS pictures: a posed picture is its motion\'s frame, with the eyes it has there and without what it hides, or another\'s', { skip: !python }, () => {
   const { usual, early, late, borrowed, at, how } = JSON.parse(run(`${converter(['_portraits', '_faces_moved', '_face_offset', '_cell_value'])}${creature}
 def draw(**how):
@@ -221,6 +236,8 @@ const POSED = {
   36: [495, 500, 518, 571, 607, 618, 656, 700, 702, 727, 745, 778],
   37: [543, 591, 594, 626, 660, 691, 711, 733, 747, 748, 756, 795],
   38: [533, 544, 566, 602, 604, 631, 637, 646, 712, 713, 715, 797],
+  39: [545, 562, 581, 603, 605, 606, 611, 612, 615, 616, 652, 671, 689, 690, 695, 709, 717, 718, 739, 752, 768, 776, 794, 800],
+  40: [551, 552, 633, 643, 644, 739],
 };
 
 test('3DS pictures: every Pokémon posed by hand is made again for players who have it already', { skip: !python }, () => {

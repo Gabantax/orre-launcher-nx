@@ -1,6 +1,7 @@
 {
   "beta": {
     "launcher": [
+      "Run Make 3DS Pokémon assets again for clearer battle portraits and box icons for Sandile, Krokorok, Deino, Reshiram and Zekrom, plus new PC box poses for Crabrawler.",
       "Fixed Doduo still looking striped with HD textures enabled in Colosseum and XD.",
       "Under Gameplay → Shiny and Shadow Pokémon, Colosseum can import XD Shadow animations from the disc you selected for Pokémon XD.",
       "Run Make 3DS Pokémon assets again to restore missing smoke puffs that left a frozen spike above Weezing’s smaller head.",
@@ -50,6 +51,8 @@
       "Online battles with your Story party keep the natures your mints gave, and the Pokémon editor, trades and the Online page show them.",
       "Nature mints have a switch under Settings → Gameplay, on by default, and the Story editor can put them in shops and chests.",
       "Updated the party and PC box icons of Snivy, Emboar, Musharna, Zoroark, Litwick, Stunfisk, Froakie, Sylveon, Dedenne, Incineroar, Lycanroc, Mimikyu, Venipede, Amoonguss, Alomomola, Bouffalant, Diggersby, Dragalge, Gourgeist, Toucannon, Mareanie, Toxapex, Shiinotic, Pheromosa, Gurdurr, Whirlipede, Archen, Tynamo, Eelektross, Heatmor, Volcarona, Kyurem, Bergmite, Avalugg, Noivern and Celesteela: their shinies have their own poses, and faces that were hidden or cut off now show.",
+      "Updated the party and PC box icons for 24 more Pokémon, giving shinies distinct poses and expressions and making faces easier to see for Scolipede, Yamask, Swanna, Eelektrik, Elgyem, Beheeyem, Fraxure, Haxorus, Cryogonal, Shelmet, Chesnaught, Florges, Barbaracle, Skrelp, Heliolisk, Trevenant, Yveltal, Zygarde, Crabrawler, Araquanid, Golisopod, Turtonator, Buzzwole and Necrozma.",
+      "Normal Shelmet, Haxorus and Scolipede keep their original PC box icons alongside their new party portraits.",
       "Fixed language packs failing to download with \"operation not permitted\" on Windows when antivirus briefly held the launcher's folder; if Windows keeps blocking it, the message now says how to allow it instead of asking you to check your connection.",
       "Fixed following Battle Revolution Pokémon that fell apart or lost their shape when they walked or ran: Kangaskhan ran on its belly, Sandshrew went flat and Sandslash curled into a still ball when running, Ninetales lay flat with its tails stretched out, Jigglypuff's and Heracross's bodies came apart, and Scizor stretched out. Hitmontop walked above the ground and now spins on its head as it does in battle.",
       "A copy button next to the launcher and game versions at the top of the window copies them, ready to paste into a support request.",

@@ -2295,7 +2295,7 @@ def _posed(gf_skel, order, bone_fields, motion, frame):
 
 
 def _portraits(gf, order, meshes, geometry, bone_fields, parsed_motions, slot_actions, portrait_cache=None,
-               pose=None, faces=(), eyes=None, crop=None, mirror=False, only=None):
+               pose=None, faces=(), eyes=None, crop=None, mirror=False, only=None, body_eye_center=None):
     """The model's body and face pictures (portrait.render), posed as its idle animation's first frame shows it
     (meshes it hides there, such as closed eyes, are left out). Its face is what its Head bone carries.
     `pose`: (battle motion, frame, degrees turned, degrees tilted towards the viewer) to draw it in instead, with the
@@ -2457,6 +2457,9 @@ def _portraits(gf, order, meshes, geometry, bone_fields, parsed_motions, slot_ac
 
     def uvs_of(gi, layer):
         uvs, by = meshes[gi].uv_layers[layer].uvs, slid.get((geometry[gi][2]['id'], layer))
+        if body_eye_center is not None and by is not None:
+            # Reflect the open half of Crabrawler’s idle eye and its iris masks across the tile center.
+            uvs = [(body_eye_center + abs(u - body_eye_center), v) for u, v in uvs]
         return [(u - by[0], v - by[1]) for u, v in uvs] if by and any(by) else uvs
 
     parts = []
@@ -2513,7 +2516,9 @@ def _menu_pictures(draw, posed, portrait_cache, log):
             body, face = draw(pose=posed['face'], crop=posed['crop'], mirror=posed['mirror'], eyes=posed['eyes'],
                               only='face' if posed['body'] else None)
             if posed['body']:
-                body = draw(pose=posed['body'], eyes=posed['eyes'], only='body')[0]
+                center = posed.get('body_eye_center')
+                body = draw(pose=posed['body'], eyes=(0, 0) if center is not None else posed['eyes'],
+                            only='body', body_eye_center=center)[0]
             return {'body': body, 'face': face}
         except Exception as error:
             log('  posed portraits: %s' % error)
