@@ -13,17 +13,18 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function settings() {
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch { /* the first start */ }
-  return { colosseum: true, xd: true, models: true, iso: '', rom: '', out: path.join(app.getPath('home'), 'Orre-SD'), ...saved };
+  return { colosseum: true, xd: true, models: true, extras: true, iso: '', xdiso: '', rom: '', out: path.join(app.getPath('home'), 'Orre-SD'), ...saved };
 }
 
 // The choices as the window sends them, nothing else
-const clean = o => ({ colosseum: Boolean(o?.colosseum), xd: Boolean(o?.xd), models: Boolean(o?.models),
-  iso: String(o?.iso || '').trim(), rom: String(o?.rom || '').trim(), out: String(o?.out || '').trim() });
+const clean = o => ({ colosseum: Boolean(o?.colosseum), xd: Boolean(o?.xd), models: Boolean(o?.models), extras: Boolean(o?.extras),
+  iso: String(o?.iso || '').trim(), xdiso: String(o?.xdiso || '').trim(), rom: String(o?.rom || '').trim(), out: String(o?.out || '').trim() });
 
 // What the window shows beside each choice, and whether the run can start
 function look(options) {
-  const seen = { iso: null, rom: null, out: null, parts: {}, need: 0, free: null, ready: false };
+  const seen = { iso: null, xdiso: null, rom: null, out: null, parts: {}, need: 0, free: null, ready: false };
   if (options.iso) seen.iso = checks.colosseumDisc(options.iso);
+  if (options.xdiso) seen.xdiso = checks.xdDisc(options.xdiso);
   if (options.rom) seen.rom = checks.pokemonRom(options.rom, jobs.usumRom());
   if (!options.out) seen.out = { problem: 'outMissing' };
   else if (!path.isAbsolute(options.out)) seen.out = { problem: 'outWrong' };
@@ -34,8 +35,10 @@ function look(options) {
     seen.free = checks.freeSpace(options.out);
     if (seen.free !== null && seen.free < need) seen.out = { problem: 'outFull' };
   }
-  seen.chosen = options.colosseum || options.xd || options.models;
-  const files = !options.models || (seen.iso && !seen.iso.problem && seen.rom && !seen.rom.problem);
+  seen.chosen = options.colosseum || options.xd || options.models || options.extras;
+  // (a file that is given must be right; the 3DS game may be missing for the extras, XD always)
+  const right = (one, needed) => one ? !one.problem : !needed;
+  const files = !(options.models || options.extras) || (right(seen.iso, true) && right(seen.xdiso, false) && right(seen.rom, options.models));
   seen.ready = Boolean(seen.chosen && files && !seen.out?.problem);
   return seen;
 }
@@ -87,7 +90,8 @@ function open() {
 ipcMain.handle('first', () => ({ settings: settings(), version: app.getVersion(), downloads: { colosseum: jobs.download('colosseum'), xd: jobs.download('xd') } }));
 ipcMain.handle('look', (_event, options) => look(clean(options)));
 ipcMain.handle('pick', async (_event, kind, now) => {
-  const filters = { iso: [{ name: 'GameCube', extensions: ['iso', 'gcm'] }], rom: [{ name: 'Nintendo 3DS', extensions: ['3ds', 'cci'] }] }[kind];
+  const disc = [{ name: 'GameCube', extensions: ['iso', 'gcm'] }];
+  const filters = { iso: disc, xdiso: disc, rom: [{ name: 'Nintendo 3DS', extensions: ['3ds', 'cci'] }] }[kind];
   const at = typeof now === 'string' && path.isAbsolute(now) ? now : undefined;
   const { canceled, filePaths } = await dialog.showOpenDialog(win, kind === 'out' ? { title: t('outTitle'), defaultPath: at, properties: ['openDirectory', 'createDirectory'] }
     : { title: t(`${kind}Title`), defaultPath: at, properties: ['openFile'], filters: [...filters, { name: t('allFiles'), extensions: ['*'] }] });
@@ -108,7 +112,8 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(() => {
-    Menu.setApplicationMenu(null);
+    // (a Mac's copy, paste and quit keys come from its menu)
+    Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]) : null);
     open();
   });
   app.on('window-all-closed', () => app.quit());

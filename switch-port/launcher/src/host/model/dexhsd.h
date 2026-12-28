@@ -14,6 +14,10 @@ extern __thread int dexhsd_scene_set, dexhsd_scene_sets;
 #define DEXHSD_MAP (-2)   /* dexhsd_force_clip for a map's part: no motion (it rests, one frame), and texels several image headers share made once */
 extern __thread int dexhsd_map_motion;   /* DEXHSD_MAP: the set's animation to play (-1: held still) */
 
+/* While set, dexhsd_payload draws the model with its file's shiny filter (hsd-model.js readHeader, hsd-material.js: channels
+ * swapped, a brightness), and dexhsd_shiny_plain says whether the model made last had none, so looks the same shiny. */
+extern __thread int dexhsd_shiny, dexhsd_shiny_plain;
+
 /* Customize (heroretarget.c): a pkx's battle motion slots' first clips (-1 for none) in out[16], and how many slots it has (-1: unreadable). */
 int dexhsd_slots_of(const unsigned char* pkx, size_t n, int out[16]);
 /* `src`'s clip number src_clip moved onto `hero`'s skeleton (frames x joints x 9 floats, malloc'd; NULL with why), and `hero`'s payload (as

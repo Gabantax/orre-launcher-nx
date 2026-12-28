@@ -14,9 +14,9 @@ enum { DP_MAX = 1100, DP_LOOKS = 1600, DP_EVOS = 1600, DP_NATIONAL = 1200 };
 typedef struct {
     DexMon m;
     int form, next, pack, spack;
-    DexBlob model, sprite;
+    DexBlob model, sprite, shiny_model, shiny_sprite;
     char label[40];
-    unsigned char has_row, in_game;
+    unsigned char has_row, in_game, plain;   /* plain: its shiny filter changes nothing (known once its shiny model was made) */
 } DpLook;
 typedef struct { int look, evo, nevo; unsigned char later, bad; SDL_Texture* tex; int inches, tenths; } DpEnt;   /* look: its first; inches, tenths: the search's (dp_keys) */
 
@@ -37,14 +37,18 @@ static int dq_open, dq_row, dq_btn, dq_focus_was, dq_refind;   /* dq_refind: the
 static DexModel* dp_model;
 static int dp_model_key = -1, dp_model_failed, dp_want = -1, dp_asked, dp_motion, dp_motion_key = -1;
 static char dp_model_why[160];
+static int dp_shiny;         /* the Shiny switch: stays on from one Pokémon to the next, as the PC's */
+static struct { int look; SDL_Texture* tex; } dp_shiny_pic;   /* the shiny look's sprite, the shown one's only (look: from 1; tex NULL: it has none) */
 static ModelStage dx_stage = MODEL_STAGE;
 static float dp_yaw = -0.45f, dp_pitch = 0.12f, dp_zoom = 1, dp_zoom_shown = 1, dp_pinch;
 
 /* ---------------------------------------------------------------- the worker */
 static struct {
     pthread_t th;
-    int on, done, kind, quit, ok, key;    /* kind: 1 the files, 2 a model, 3 a sprite, 4 a model from the disc */
+    int on, done, kind, quit, ok, key;    /* kind: 1 the files, 2 a model, 3 a sprite, 4 a model from the disc, 5 a model saved */
     int national, motion;                 /* (kind 4: which, and 0 standing, 1 walking, 2 running) */
+    int shiny, plain;                     /* (kinds 4 and 5: the shiny look; made: its filter changes nothing) */
+    char label[96], saved[160];           /* (kind 5: what the message calls it; the file's name) */
     double ms;                            /* (kinds 2 and 4: the read and the bake, on the worker) */
     char path[2][300], why[200];
     DexPacks pk[2];
@@ -52,6 +56,47 @@ static struct {
     unsigned char* data; size_t size; int w, h;
     float aspect, share; DexFit fit;      /* (kinds 2 and 4: the model framed for this view too, dexmodel_fit_payload) */
 } dp_job;
+
+/* ---- Save model (the PC's src/model-file.js): a disc Pokémon's archive byte for byte under its own name, a generations
+ * file's model as a .pkx named as the page calls it */
+#define DP_SAVED ORRE_DIR "/saved-models"
+/* madeModelName, without the .pkx: the characters a file name can't have as one space, 80 characters at most */
+static void dp_file_name(const char* label, char* out, size_t n)
+{
+    size_t o = 0;
+    int chars = 0, space = 0;
+    for (const char* c = label; *c && chars < 80; c++) {
+        const unsigned char u = (unsigned char)*c;
+        if (u <= ' ' || strchr("\\/:*?\"<>|", u)) { space = o > 0; continue; }
+        if ((u & 0xc0) != 0x80) {   /* (a character begins) */
+            const size_t need = u < 0x80 ? 1 : u < 0xe0 ? 2 : u < 0xf0 ? 3 : 4;
+            if (chars + space >= 80 || o + space + need >= n) break;
+            if (space) { out[o++] = ' '; chars++; }
+            space = 0; chars++;
+        }
+        out[o++] = (char)u;
+    }
+    out[o] = 0;
+    if (!o) snprintf(out, n, "model");
+}
+/* writes the file under its name, or "name (2).ext" and so on when there is one already; name: the one it got */
+static int dp_save_file(char* name, size_t nn, const unsigned char* data, size_t size)
+{
+    char base[160], path[400];
+    mkdir(DP_SAVED, 0777);
+    snprintf(base, sizeof base, "%s", name);
+    char* ext = strrchr(base, '.');
+    const char* tail = strrchr(name, '.');
+    char kind[16]; snprintf(kind, sizeof kind, "%s", tail ? tail : "");
+    if (ext) *ext = 0;
+    struct stat st;
+    for (int k = 1; k < 1000; k++) {
+        if (k > 1) snprintf(name, nn, "%s (%d)%s", base, k, kind);
+        snprintf(path, sizeof path, DP_SAVED "/%s", name);
+        if (stat(path, &st)) return fs_write_atomic(path, data, size);
+    }
+    return 0;
+}
 
 static void* dp_worker(void* arg)
 {
@@ -69,9 +114,31 @@ static void* dp_worker(void* arg)
             if (dexpacks_open(&dp_job.pk[i], dp_job.path[i], &dp_job.quit, dp_job.why, sizeof dp_job.why)) dp_job.ok = 1;
             else colo_log("launcher: the Pokédex: %s: %s\n", dp_job.path[i], dp_job.why);
         }
+    } else if (dp_job.kind == 5) {
+        unsigned char* d;
+        size_t n = dp_job.blob.len;
+        if (dp_job.path[0][0]) {
+            DexPacks file;
+            memset(&file, 0, sizeof file);
+            snprintf(file.path, sizeof file.path, "%s", dp_job.path[0]);
+            d = dexpacks_blob(&file, dp_job.blob);
+            if (!d) snprintf(dp_job.why, sizeof dp_job.why, TRF("the generations file can't be read"));
+            char name[140];
+            dp_file_name(dp_job.label, name, sizeof name);
+            snprintf(dp_job.saved, sizeof dp_job.saved, "%s.pkx", name);
+        } else {
+            dexdisc_shiny = dp_job.shiny;
+            d = dexdisc_model_archive(dx_disc, dp_job.national, dp_job.saved, sizeof dp_job.saved, &n, dp_job.why, sizeof dp_job.why);
+            dexdisc_shiny = 0;
+        }
+        if (d && !(dp_job.ok = dp_save_file(dp_job.saved, sizeof dp_job.saved, d, n))) snprintf(dp_job.why, sizeof dp_job.why, "%s", TR("is the SD card full?"));
+        free(d);
     } else if (dp_job.kind == 4) {   /* (disc_read locks the file: the page reads sprites from it meanwhile) */
+        dexdisc_shiny = dp_job.shiny;
         dp_job.data = dp_job.motion ? dexdisc_model_walk(dx_disc, dp_job.national, dx_walks, dp_job.motion == 2, &dp_job.size, dp_job.why, sizeof dp_job.why)
                                     : dexdisc_model(dx_disc, dp_job.national, &dp_job.size, dp_job.why, sizeof dp_job.why);
+        dexdisc_shiny = 0;
+        dp_job.plain = dexhsd_shiny_plain;
         dp_job.ok = dp_job.data != NULL;
     } else {
         DexPacks file;
@@ -99,7 +166,7 @@ static int dp_start(int kind)
     pthread_attr_t a;
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 512 * 1024);
-    dp_job.kind = kind; dp_job.done = 0; dp_job.quit = 0; dp_job.data = NULL;
+    dp_job.kind = kind; dp_job.plain = 0; dp_job.done = 0; dp_job.quit = 0; dp_job.data = NULL;
     dp_job.on = pthread_create(&dp_job.th, &a, dp_worker, NULL) == 0;
     pthread_attr_destroy(&a);
     return dp_job.on;
@@ -171,6 +238,12 @@ static void dp_model_drop(void)
     if (dp_model) dexmodel_free(dp_model);
     dp_model = NULL; dp_model_key = -1; dp_model_failed = 0;
 }
+static struct { int on, national, shiny; char path[300], label[96]; DexBlob blob; } dp_save;   /* asked for: the worker's next job (dp_update) */
+static void dp_shiny_pic_drop(void)
+{
+    if (dp_shiny_pic.tex) SDL_DestroyTexture(dp_shiny_pic.tex);
+    dp_shiny_pic.tex = NULL; dp_shiny_pic.look = 0;
+}
 /* Gives the page's list back (dx_free: another game, the launcher's end). */
 static void dx_model_free(void)
 {
@@ -183,6 +256,7 @@ static void dx_model_free(void)
     memset(dp, 0, sizeof dp);
     dp_n = dp_nlook = dp_nevo = dp_later = 0;
     dp_vn = dp_sel = dp_first = dp_form = dp_sel_national = dp_nf_was = 0;
+    dp_shiny_pic_drop(); dp_save.on = 0;
     dp_state = 0; dp_chosen = -1; dp_want = -1; dp_path[0][0] = dp_path[1][0] = dp_chosen_path[0] = dp_why[0] = 0;
 }
 
@@ -273,7 +347,7 @@ static DpLook* dp_form_look(DpEnt* e, int form)
     dp_look[l].next = k;
     dp_look[k].m = dp_look[e->look].m;
     dp_look[k].form = form; dp_look[k].in_game = 0;
-    dp_look[k].sprite = dp_look[e->look].sprite; dp_look[k].spack = dp_look[e->look].spack;
+    dp_look[k].sprite = dp_look[e->look].sprite; dp_look[k].shiny_sprite = dp_look[e->look].shiny_sprite; dp_look[k].spack = dp_look[e->look].spack;
     return &dp_look[k];
 }
 /* the game's species number to the National one, by a file's rows, else the disc's */
@@ -312,8 +386,8 @@ static void dp_apply(int k, int chosen)
         DpLook* l = &dp_look[e->look];
         dp_row(&l->m, s);
         l->has_row = 1; l->in_game |= chosen; if (chosen) l->m.locked = 0;
-        if (s->model.len) { l->model = s->model; l->pack = k; }
-        if (s->sprite.len) { l->sprite = s->sprite; l->spack = k; }
+        if (s->model.len) { l->model = s->model; l->shiny_model = s->shiny_model; l->pack = k; }
+        if (s->sprite.len) { l->sprite = s->sprite; l->shiny_sprite = s->shiny_sprite; l->spack = k; }
         dp_evolutions(e, p, s->evo, s->nevo);
     }
     for (int i = 0; i < p->n; i++) {
@@ -326,8 +400,8 @@ static void dp_apply(int k, int chosen)
         if (!l) continue;
         if (s->has_row) { dp_row(&l->m, s); l->has_row = 1; }
         l->in_game |= chosen;
-        if (s->model.len && (s->has_row || !l->model.len || l->pack != k)) { l->model = s->model; l->pack = k; }
-        if (s->sprite.len) { l->sprite = s->sprite; l->spack = k; }
+        if (s->model.len && (s->has_row || !l->model.len || l->pack != k)) { l->model = s->model; l->shiny_model = s->shiny_model; l->pack = k; }
+        if (s->sprite.len) { l->sprite = s->sprite; l->shiny_sprite = s->shiny_sprite; l->spack = k; }
         if (s->label[0]) { snprintf(l->label, sizeof l->label, "%s", s->label); dl_apply(DL_FORM, l->label, sizeof l->label); }   /* (the ROM's names: dexlang.h) */
     }
     for (int i = 0; i < p->nrow; i++) {   /* the disc's own Pokémon's evolutions as these settings have them */
@@ -344,6 +418,7 @@ static unsigned dp_gen;   /* (each dp_build: dp_view_make's and the filters' cou
 static void dp_build(void)
 {
     dp_gen++;
+    dp_shiny_pic_drop();
     for (int i = 0; i < dp_n; i++) if (dp[i].tex) SDL_DestroyTexture(dp[i].tex);
     memset(dp, 0, sizeof dp);
     memset(dp_of, 0, sizeof dp_of);
@@ -422,7 +497,7 @@ static void dp_files(char* full, char* chosen, size_t n)
         off_t most = 0;
         for (struct dirent* e; d && (e = readdir(d));) {
             const size_t l = strlen(e->d_name);
-            if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7))) continue;
+            if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7)) || strstr(e->d_name, "-packs")) continue;
             snprintf(f, sizeof f, ORRE_DIR "/generations/%s", e->d_name);
             struct stat st;
             if (stat(f, &st) || st.st_size < most || (st.st_size == most && largest[0] && strcmp(f, largest) > 0)) continue;
@@ -465,7 +540,12 @@ static void dp_update(void)
     if (dp_job.on && __atomic_load_n(&dp_job.done, __ATOMIC_ACQUIRE)) {
         pthread_join(dp_job.th, NULL);
         dp_job.on = 0;
-        if (dp_job.kind == 1) {
+        if (dp_job.kind == 4 && dp_job.ok && dp_job.shiny && dp_job.key / 6 < dp_nlook) dp_look[dp_job.key / 6].plain = dp_job.plain != 0;
+        if (dp_job.kind == 5) {
+            if (dp_job.ok) say("Saved %s's model as %s in orre-launcher/saved-models, with all its motions.", dp_job.label, dp_job.saved);
+            else say("Couldn't save the model: %s", TR(dp_job.why));
+            colo_log("launcher: the Pokédex: model of %s %s %s\n", dp_job.label, dp_job.ok ? "saved as" : "not saved:", dp_job.ok ? dp_job.saved : dp_job.why);
+        } else if (dp_job.kind == 1) {
             for (int i = 0; i < 2; i++) { dexpacks_close(&dp_pk[i]); dp_pk[i] = dp_job.pk[i]; memset(&dp_job.pk[i], 0, sizeof dp_job.pk[i]); }
             if (!dp_job.ok && dp_job.path[0][0]) snprintf(dp_why, sizeof dp_why, TRF("The later generations' file can't be read: %s"), TR(dp_job.why));
             dp_state = 2;
@@ -480,6 +560,8 @@ static void dp_update(void)
             dp_job.data = NULL;
         } else if (dp_job.kind == 2 || dp_job.kind == 4) {
             dp_pre_bad[dp_pre_nbad++ % 8] = dp_job.key;
+        } else if (dp_job.kind == 3 && dp_job.key >= DP_MAX) {   /* (a shiny look's: dp_stage_sprite) */
+            if (dp_job.ok && dp_shiny_pic.look == dp_job.key - DP_MAX + 1 && !dp_shiny_pic.tex) dp_shiny_pic.tex = image(dp_job.data, dp_job.w, dp_job.h);
         } else if (dp_job.kind == 3 && dp_job.key < dp_n) {
             DpEnt* e = &dp[dp_job.key];
             if (dp_job.ok && !e->tex) e->tex = image(dp_job.data, dp_job.w, dp_job.h);
@@ -502,6 +584,13 @@ static void dp_update(void)
             memcpy(dp_job.path, dp_path, sizeof dp_path);
             if (dp_start(1)) dp_state = 1;
         }
+    }
+    if (dp_save.on && !dp_job.on && dp_state == 2) {   /* (one job at a time) */
+        dp_save.on = 0;
+        memcpy(dp_job.path[0], dp_save.path, sizeof dp_job.path[0]);
+        dp_job.blob = dp_save.blob; dp_job.national = dp_save.national; dp_job.shiny = dp_save.shiny;
+        memcpy(dp_job.label, dp_save.label, sizeof dp_job.label);
+        if (!dp_start(5)) say("Couldn't save the model: %s", TR("out of memory"));
     }
 }
 /* arriving on the page: the list again when the settings now choose another file */
@@ -569,8 +658,12 @@ static DpLook* dp_current_look(void)
     return &dp_look[l];
 }
 static int dp_look_count(const DpEnt* e) { int n = 0; for (int l = e->look; l >= 0; l = dp_look[l].next) n++; return n; }
-/* what a model is of: the look, and for the disc's own the motion */
-static int dp_key(const DpLook* l) { return (int)(l - dp_look) * 3 + (dp_motion_key == (int)(l - dp_look) ? dp_motion : 0); }
+static int dp_on_disc(const DpLook* l) { return l->pack < 0 && !l->form && strcmp(l->m.kind, "later"); }   /* (its model is the disc's) */
+/* the look has a shiny one: the disc's own all do (dexdisc_shiny), a generations file's when it holds one */
+static int dp_has_shiny(const DpLook* l) { return dp_on_disc(l) || (l->pack >= 0 && l->shiny_model.len); }
+static int dp_shiny_on(const DpLook* l) { return dp_shiny && dp_has_shiny(l); }
+/* what a model is of: the look, whether shiny, and for the disc's own the motion: look * 6 + shiny * 3 + motion */
+static int dp_key(const DpLook* l) { return (int)(l - dp_look) * 6 + dp_shiny_on(l) * 3 + (dp_motion_key == (int)(l - dp_look) ? dp_motion : 0); }
 
 static void dp_select(int row)
 {
@@ -602,6 +695,31 @@ static void dp_motion_step(int d)
     dp_motion = ((dp_motion_key == i ? dp_motion : 0) + d + 3) % 3;
     dp_motion_key = i;
     dp_ask_model();
+}
+static void dp_shiny_toggle(void)
+{
+    const DpLook* l = dp_current_look();
+    const int shown = l && dp_model_key >= 0 && dp_model_key == dp_want;   /* (a shown model: in the other colours too) */
+    dp_shiny = !dp_shiny;
+    if (shown) dp_ask_model();
+}
+/* what a save's message and file call the look (pokedex-page.js): "Name", "Name (Shiny)", "Name (Shiny Mega X)" */
+static void dp_look_name(const DpLook* l, char* out, size_t n)
+{
+    const int shiny = dp_shiny_on(l);
+    snprintf(out, n, "%s", l->m.name);
+    if (shiny || l->label[0])
+        snprintf(out + strlen(out), n - strlen(out), " (%s%s%s)", shiny ? TR("Shiny") : "", shiny && l->label[0] ? " " : "", l->label);
+}
+static void dp_save_model(void)
+{
+    const DpLook* l = dp_current_look();
+    if (!l || dp_save.on || (l->pack < 0 && !dp_on_disc(l))) return;
+    dp_look_name(l, dp_save.label, sizeof dp_save.label);
+    dp_save.shiny = dp_shiny_on(l); dp_save.national = l->m.national;
+    dp_save.blob = dp_save.shiny ? l->shiny_model : l->model;
+    snprintf(dp_save.path, sizeof dp_save.path, "%s", l->pack >= 0 ? dp_path[l->pack] : "");
+    dp_save.on = 1;
 }
 static void dx_filter_set(int f)
 {
@@ -703,6 +821,8 @@ static void dex_activate(int kind, int arg, int dir)
     else if (kind == I_DEX_MOTION) dp_motion_step(arg);
     else if (kind == I_DEX_FORM) dp_form_step(arg);
     else if (kind == I_DEX_ZOOM) dp_zoom_step(arg);
+    else if (kind == I_DEX_SHINY) dp_shiny_toggle();
+    else if (kind == I_DEX_SAVE) dp_save_model();
     else if (kind == I_DEX_SEARCH && arg >= 0) {   /* a tap in the panel: row * 4 + 0 left half, 1 right half, 2 the name */
         const int row = arg / 4, part = arg % 4;
         dq_row = row;
@@ -791,6 +911,14 @@ static void dp_button(int kind, int arg, float x, float y, float w, float h, con
     text(F_BODY, x + w / 2, y + (h - 24) / 2, enabled ? C->tab_active : DP_DIM, 255, CENTER, label);
     if (enabled) hit(kind, arg, x, y, w, h);
 }
+/* a small button with a word, as the filters' (on: a switch that is) */
+static void dp_pill(int kind, float x, float y, float w, float h, const char* label, int on, int enabled)
+{
+    if (enabled) { tab(kind, 0, x, y, w, h, h / 2, F_SMALL, 6, label, on); return; }
+    if (skin) { ui_button_draw(&(UiButton){{x, y, w, h}, label, F_SMALL, 0, 0}); return; }
+    framed(x, y, w, h, h / 2, 1.5f, DP_LINE, C->nav);
+    text(F_SMALL, x + w / 2, y + 6, DP_DIM, 255, CENTER, label);
+}
 static void dp_heading(float x, float y, const char* t)
 {
     spacing = 1.6f; upper = 1;
@@ -820,6 +948,30 @@ static SDL_Texture* dp_sprite(int i)
     }
     return e->tex;
 }
+/* the chosen entry's sprite on the stage while its model isn't there: its shiny one with the switch on */
+static SDL_Texture* dp_stage_sprite(const DpEnt* e, const DpLook* l)
+{
+    SDL_Texture* usual = e->later ? e->tex : dx_sprite(l->m.national);
+    if (!dp_shiny_on(l)) return usual;
+    const int k = (int)(l - dp_look);
+    if (dp_shiny_pic.look != k + 1) {
+        if (e->later && (dp_job.on || dp_state != 2)) return usual;   /* (asked for once the worker is free) */
+        dp_shiny_pic_drop();
+        dp_shiny_pic.look = k + 1;
+        if (!e->later) {
+            int w, h; unsigned char* p;
+            dexdisc_shiny = 1;
+            if (dexdisc_sprite(dx_disc, l->m.national, &w, &h, &p) && w <= 512 && h <= 512) dp_shiny_pic.tex = image(p, w, h);
+            dexdisc_shiny = 0;
+            free(p);
+        } else if (l->shiny_sprite.len && l->spack >= 0) {
+            memcpy(dp_job.path[0], dp_path[l->spack], sizeof dp_job.path[0]);
+            dp_job.blob = l->shiny_sprite; dp_job.key = DP_MAX + k;
+            dp_start(3);
+        }
+    }
+    return dp_shiny_pic.tex ? dp_shiny_pic.tex : usual;
+}
 static void dp_lock(float x, float y, unsigned c, unsigned hole)
 {
     fill_round(x, y + 6, 14, 11, 2, c, 255);
@@ -848,13 +1000,14 @@ static int dp_model_job(const DpEnt* e, const DpLook* l, int key)
     dp_job.aspect = dp_aspect; dp_job.share = dp_size(l->m.height);
     if (l->pack >= 0) {
         memcpy(dp_job.path[0], dp_path[l->pack], sizeof dp_job.path[0]);
-        dp_job.blob = l->model; dp_job.key = key;
+        dp_job.blob = dp_shiny_on(l) ? l->shiny_model : l->model; dp_job.key = key;
         return dp_start(2);
     }
     if (e->later || l->form || !dx_disc) return 0;   /* (no model for it) */
     /* why: the disc's model was read and baked on the UI thread: 17-202 ms of a frame at each Pokémon and 1242 ms at
      * the first (console 2026-12-23, "dex: stage"); on the page's worker as the later generations' are */
     const int motion = key % 3;
+    dp_job.shiny = dp_shiny_on(l);
     dp_job.national = l->m.national; dp_job.motion = motion && dx_has_walk(l->m.national) ? motion : 0; dp_job.key = key;
     return dp_start(4);
 }
@@ -994,7 +1147,7 @@ static void dp_draw_stage(const DpEnt* e, DpLook* l, float x, float y, float w, 
     }
     if (!drawn) {
         const int none = l->pack < 0 && (e->later || l->form);
-        SDL_Texture* s = e->later ? e->tex : dx_sprite(base->national);
+        SDL_Texture* s = dp_stage_sprite(e, l);
         if (s) { SDL_SetTextureAlphaMod(s, none ? 110 : 170); SDL_RenderCopyF(ren, s, NULL, &(SDL_FRect){x + w / 2 - 64, my + mh / 2 - 90, 128, 128}); SDL_SetTextureAlphaMod(s, 255); }
         const char* say_ = none ? "No 3D model" : dp_model_key == key && dp_model_failed ? dp_model_why
             : dp_want == key ? (l->pack < 0 ? "Making the model from your disc..." : "Reading the model from the SD card...") : "A  Show the 3D model";
@@ -1006,6 +1159,18 @@ static void dp_draw_stage(const DpEnt* e, DpLook* l, float x, float y, float w, 
             text_wrap(F_SMALL, x + 40, say_y + 40, w - 80, DP_DIM, 255, l->form && !e->later ? "This form has none in the generations files."
                       : "The generations files on your SD card hold none for it. sd-extras.js --models adds the 3DS models.", 1);
             wrap_center = 0;
+        }
+    }
+
+    /* Shiny and Save model: over the types at the name's right; the classic look has no room there: the stage's upper corners */
+    if (l->pack >= 0 || dp_on_disc(l)) {
+        const float bh = 32, sw = text_width(F_SMALL, "Shiny") + 36, vw = text_width(F_SMALL, "Save model") + 36;
+        const float sy = skin ? y : y + 82, vx = x + w - vw - (skin ? 0 : 12), sx = skin ? vx - sw - 12 : x + 12;
+        dp_pill(I_DEX_SHINY, sx, sy, sw, bh, "Shiny", dp_shiny_on(l), dp_has_shiny(l));   /* (off for a look with no shiny one of its own) */
+        dp_pill(I_DEX_SAVE, vx, sy, vw, bh, "Save model", 0, !dp_save.on && !(dp_job.on && dp_job.kind == 5));
+        if (dp_shiny_on(l) && l->plain) {
+            char same[96]; snprintf(same, sizeof same, TRF("%s looks the same when shiny."), base->name);
+            text(F_TINY, x + w / 2, y + h - 74, DP_DIM, 255, CENTER, fit(F_TINY, same, w - 40));
         }
     }
 

@@ -2,7 +2,8 @@
 // The Pokémon editor's file for the Switch (sd-extras.js makeTeams; launcher/src/host/team/teambuild.c reads it), from the
 // launcher's own code at the game's pin, as the PC's team builder gets it (main.js 'battle-data', src/battle-data.js):
 //   battle/data.txt    read from Colosseum's disc: each generation's Pokémon (names, types, base stats, gender ratio,
-//                      abilities, what each can learn), moves and held items, the balls, and the Fairy type's moves
+//                      abilities, what each can learn), moves and held items, the balls, the Fairy type's moves, and what a
+//                      saved Pokémon can carry (save-items.js: balls and ordinary items too, 'G save')
 // Tab-separated lines. Nothing here goes into the repository: the data is made from the player's disc.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -13,6 +14,8 @@ const generations = require(path.join(SRC, 'generations.js'));
 const pokemonPacks = require(path.join(SRC, 'pokemon-packs.js'));
 const pokedex = require(path.join(SRC, 'pokedex.js'));
 const savePokemonEdit = require(path.join(SRC, 'save-pokemon-edit.js'));   // (its growth rates: what a level needs, when a Pokémon in a save is edited)
+
+const { itemGeneration } = require(path.join(SRC, 'team-sets.js'));
 
 const clean = text => tabless(text, '|').trim();   // ('|' separates a cell's own list)
 const word = text => clean(text).replace(/ /g, '_') || '-';
@@ -80,6 +83,8 @@ function teamDataText(rom) {
     for (const m of later.moves) out.push(moveLine(m));
     for (const i of later.items) out.push(itemLine(i));
   }
+  out.push('G\tsave');
+  for (const i of data.saveItems) out.push(itemLine({ ...i, generation: itemGeneration(i.id) }));
   try { out.push('G\tfairy', ...fairyLines(tables)); } catch (error) { out.push(`# no Fairy type data: ${clean(error.message)}`); }
   return out.join('\n') + '\n';
 }

@@ -19,7 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* teambuild.c's TradeMon, same fields in the same order (it asserts the sizes match) */
+/* teambuild.c's TradeMon but for its last field, the size: same fields in the same order (it asserts that) */
 typedef struct {
     int xd, species; uint32_t rnd, ot;
     uint8_t attest[4]; int met_location, met_level, ball, ot_gender;

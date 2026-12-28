@@ -49,6 +49,9 @@ static void sound(u32 id) { last_sound = (int)id; if (id < 64) sounds[id]++; }
 void soundStartSE(u32 id) { sound(id); }
 void GSsndPlayNow(u16 id) { sound(id); }
 
+int original_buttons;
+int colo_original_buttons(void) { return original_buttons; }
+
 /* ---- online play (none) and the card */
 int colo_online_enabled(void) { return 0; }
 int colo_netcoop_live_state(void) { return 0; }

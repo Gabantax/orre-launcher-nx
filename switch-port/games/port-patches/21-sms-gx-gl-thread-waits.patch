@@ -1,5 +1,4 @@
 diff --git a/ext/sms_gx/src/gx_glthread.cpp b/ext/sms_gx/src/gx_glthread.cpp
-index f21f1cc..3bac915 100644
 --- a/ext/sms_gx/src/gx_glthread.cpp
 +++ b/ext/sms_gx/src/gx_glthread.cpp
 @@ -51,6 +51,16 @@ std::thread* s_thread = nullptr;
@@ -19,7 +18,7 @@ index f21f1cc..3bac915 100644
  
  // Sleeping: the GL thread sleeps as soon as it runs out of commands, and the
  // game's thread wakes it once commands worth kWakeBytes have collected, or at
-@@ -189,6 +199,8 @@ template <class C> void mainWait(const C& cond) {
+@@ -218,6 +228,8 @@ template <class C> void mainWait(const C& cond) {
  #endif
      double tell = 5;  // seconds waited when the wait is logged next
      double pumpAt = t0 + kPumpAfter;
@@ -28,7 +27,7 @@ index f21f1cc..3bac915 100644
      std::unique_lock<std::mutex> l(s_mtx);
      s_mainSleeping.store(true);
      while (!cond()) {
-@@ -197,6 +209,7 @@ template <class C> void mainWait(const C& cond) {
+@@ -226,6 +238,7 @@ template <class C> void mainWait(const C& cond) {
  #ifdef _WIN32
          takeSentMessages();
  #endif
@@ -36,7 +35,7 @@ index f21f1cc..3bac915 100644
          longWait.poll();
          if (!t_inWaitCb && monoSeconds() >= pumpAt) {
              pumpWhileWaiting();
-@@ -213,6 +226,8 @@ template <class C> void mainWait(const C& cond) {
+@@ -242,6 +255,8 @@ template <class C> void mainWait(const C& cond) {
          }
      }
      s_mainSleeping.store(false);
@@ -45,7 +44,7 @@ index f21f1cc..3bac915 100644
  }
  
  void threadMain(void (*bind)(void*), void* arg, std::atomic<int>* ready) {
-@@ -223,6 +238,7 @@ void threadMain(void (*bind)(void*), void* arg, std::atomic<int>* ready) {
+@@ -252,6 +267,7 @@ void threadMain(void (*bind)(void*), void* arg, std::atomic<int>* ready) {
  #else
      s_glNative.store(uintptr_t(pthread_self()));
  #endif
@@ -53,9 +52,9 @@ index f21f1cc..3bac915 100644
      bind(arg);
      signalFlag(*ready);
      uint64_t tail = s_tail.load();
-@@ -275,6 +291,9 @@ double waitedSeconds() { return s_waited; }
- const char* busy(const char* what) { return s_busy.exchange(what); }
- const char* busyNow() { return s_busy.load(); }
+@@ -309,6 +325,9 @@ const char* driverCallNow() {
+     return s_inOpenGLSwap.load(std::memory_order_relaxed) ? "SDL_GL_SwapWindow" : nullptr;
+ }
  bool onGlThread() { return t_onGl || !s_running.load(std::memory_order_relaxed); }
 +// a thread with a context of its own that shares the GL thread's objects (gx_shader.cpp's compiler):
 +// its GL calls go straight to the driver, as the GL thread's do
@@ -66,7 +65,7 @@ index f21f1cc..3bac915 100644
 diff --git a/ext/sms_gx/src/gx_glthread.h b/ext/sms_gx/src/gx_glthread.h
 --- a/ext/sms_gx/src/gx_glthread.h
 +++ b/ext/sms_gx/src/gx_glthread.h
-@@ -32,6 +32,7 @@ const char* busy(const char* what);
+@@ -35,6 +35,7 @@ const char* busy(const char* what);
  // True on the GL thread, and on any thread while there is none: then GL may
  // be called directly.
  bool onGlThread();

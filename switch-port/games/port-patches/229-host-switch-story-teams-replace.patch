@@ -1,0 +1,15 @@
+# why: Horizon's rename() doesn't replace a file, so only the first COLO_STORY_TEAMS file was ever written: the launcher's Story editor ("Your run") kept showing the teams of that run and those settings, or none.
+diff --git a/host/randomizer.c b/host/randomizer.c
+--- a/host/randomizer.c
++++ b/host/randomizer.c
+@@ -184,8 +184,8 @@
+     char final[1100];
+     snprintf(final, sizeof final, "%s", name);
+     final[strlen(final) - 4] = 0;   /* (less ".tmp") */
+-#ifdef _WIN32
+-    if (ok) remove(final);   /* rename doesn't replace a file on Windows */
++#if defined(_WIN32) || defined(__SWITCH__)
++    if (ok) remove(final);   /* rename doesn't replace a file on Windows or on the Switch's SD card */
+ #endif
+     if (!ok || rename(name, final) != 0) remove(name);
+ }

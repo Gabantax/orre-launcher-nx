@@ -29,7 +29,8 @@ function memberText(m) {
 }
 function storyLaterLists(discData, tables) {
   const game = discData.game, own = new Set(discData.species.map(each => each.id));
-  const speciesId = id => game !== 'xd' ? id : id === 464 ? 413 : id === 472 ? 414 : id >= 413 ? id + 2 : id;
+  // (not XD's own Bonsly and Munchlax rows, 413 and 414: the game won't put them in a team, main.js storyLaterLists)
+  const speciesId = id => game !== 'xd' ? id : id >= 413 ? id + 2 : id;
   const moveId = id => tradeConvert.moveFromColosseum(game, id);
   const name = text => pokedex.displayName(String(text || '').trim());
   const all = generations.build(tables, { battleRules: 7, generationPokemon: [4, 6, 7] });
@@ -41,6 +42,7 @@ function storyLaterLists(discData, tables) {
     if (own.has(id) || species.some(entry => entry.id === id)) continue;
     const abilities = [each.row[0x32], each.row[0x33]].map(ability => ability ? discData.abilityNames?.[ability] || abilityNames.get(ability) || `Ability #${ability}` : '');
     species.push({ id, colosseumId: each.id, name: `${name(each.name)}${each.form ? ` (${each.form})` : ''}`, national: each.national || each.base?.national || 0,
+      setKey: (each.generation && storyEdits.setKey?.(each.id, each.national || each.base?.national)) || 0,
       generation: each.generation || 0, abilities, learnset: storyEdits.learnset(each.row, 0xba).map(([level, move]) => [level, moveId(move)]) });
   }
   const ownMoves = new Set(discData.moves.map(move => move.id));
@@ -55,6 +57,9 @@ function storyLaterLists(discData, tables) {
       items.push({ id, colosseumId: item.id, name: item.name, price: prices[item.id] ?? 0, coupons: 0, group });
     }
   }
+  // the nature mints: bag items, of use with the Mints switch under any battle rules (storyedit.c se_avail)
+  for (const { id, name: mint, price } of require(path.join(SRC, 'generations', 'mints.json')).items)
+    items.push({ id: tradeConvert.itemFromColosseum(game, id), colosseumId: 0, name: mint, price, coupons: 0, group: 'mints' });
   // which of them each choice gives the game (main.js storyLaterLists's `available`, its tradeReceiver and readPokemonPacks)
   const choices = [];
   for (const battleRules of [generations.COLOSSEUM_RULES, ...generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES).map(each => each.generation)])
@@ -70,7 +75,7 @@ function storyLaterLists(discData, tables) {
           : id >= 0x2ec ? r.gen7Items || mech.includes('gen7Items')
             : id >= 0x28a ? r.gen6Items || mech.includes('items') : r.laterItems;
       choices.push({ battleRules, gens, species: species.filter(each => now.has(each.colosseumId)).map(each => each.id),
-        moves: moves.filter(each => nowMoves.has(each.colosseumId)).map(each => each.id), items: items.filter(each => holds(each.colosseumId)).map(each => each.id),
+        moves: moves.filter(each => nowMoves.has(each.colosseumId)).map(each => each.id), items: items.filter(each => each.group !== 'mints' && holds(each.colosseumId)).map(each => each.id),
         hidden: mech.includes('hiddenAbilities') });
     }
   return { species, moves, items, choices };
@@ -82,6 +87,22 @@ function cornerLines(data, later) {
   const named = storyEdits.cornerItems(data, later.moves, true);
   const ids = storyEdits.cornerItems({ game: data.game, items: data.items, moves: Array.from({ length: 2000 }, (_, id) => ({ id, name: String(id) })) }, [], true);
   return named.map((item, k) => ['I', item.id, item.price, item.coupons, item.group, item.name, item.group === 'machines' ? Number(ids[k].name.split(' · ')[1]) || 0 : 0, 0]);
+}
+// Competitive movesets (story-edits.js competitiveSets) for the C editor's "Use competitive moves": J rules era attack,...
+// partner,... for each battle rules, K era species move:level,... for each era those rules use. Every later move is in
+// J (the editor leaves out what a play's settings don't have); none from a launcher source without them.
+function setLines(data, later) {
+  if (typeof storyEdits.competitiveSets !== 'function' || !storyEdits.setKey) return [];
+  const L = [], eras = new Set();
+  for (const battleRules of new Set(later.choices.map(each => each.battleRules))) {
+    const sets = storyEdits.competitiveSets(data, later, generations.normalize({ battleRules, generationPokemon: [4, 6, 7] }));
+    L.push(row('J', battleRules, sets.era, sets.attack.join(','), sets.partner.join(',')));
+    if (eras.has(sets.era)) continue;
+    eras.add(sets.era);
+    for (const [id, list] of Object.entries(sets.species))
+      L.push(row('K', sets.era, id, Array.from({ length: list.length / 2 }, (_, i) => `${list[2 * i]}:${list[2 * i + 1]}`).join(',')));
+  }
+  return L;
 }
 function storyDataText(data, later) {
   const L = [`storydata\t1\t${data.game}`, `F\t${data.ivRandom ? 1 : 0}\t${data.abilityRandom ? 1 : 0}\t${data.evMax}`];
@@ -120,6 +141,7 @@ function storyDataText(data, later) {
   }
   for (const c of later.choices)
     L.push(['V', c.battleRules, ...[4, 6, 7].map(g => c.gens.includes(g) ? 1 : 0), c.species.join(','), c.moves.join(','), c.items.join(','), c.hidden ? 1 : 0].join('\t'));
+  L.push(...setLines(data, later));
   return L.join('\n') + '\n';
 }
 // A PC version for the Switch (sd-extras.js --story, into story/import.txt): normalizeVersion against the Switch's data,

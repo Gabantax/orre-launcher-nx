@@ -1,10 +1,9 @@
 diff --git a/tools/link.py b/tools/link.py
-index d7dca2f..3a5a7d7 100644
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -126,6 +126,7 @@ INCLUDES['gamecorner.c'] = glob.glob(P + '/host/gamecorner*.h') + [P + '/host/'
-     ('gamecorner_tms.inc', 'tm_items.inc', 'tmbag.h', 'gametex.h', 'panelkit.h')]
- INCLUDES['gen4.c'] += [P + '/host/tm_items.inc', P + '/host/tmbag.h']
+@@ -130,6 +130,7 @@ INCLUDES['gen4.c'] += [P + '/host/shadowmoves.h', P + '/host/shadowbattle.inc']
+ INCLUDES['pokemonpacks.c'] = [P + '/host/shadowmoves.h', P + '/host/shadowmoves.inc']
+ INCLUDES['mechanics.c'] = [P + '/host/shadowmoves.h']
  INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
 +if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
  INCLUDES['gametex.c'] = [P + '/host/gametex.h']

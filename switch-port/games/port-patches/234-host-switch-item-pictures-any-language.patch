@@ -1,0 +1,56 @@
+# why: an item's picture is found by the name the game shows, and the pictures have English names. With a language pack
+# (German: TRANK for POTION) only the TMs had one, which are looked for by their type. The name is now read from the
+# disc's own text, under the pack's. Test: games/tests/itemnames/run.sh.
+diff --git a/host/itemsprites.c b/host/itemsprites.c
+--- a/host/itemsprites.c
++++ b/host/itemsprites.c
+@@ -74,7 +74,14 @@ static void slug_of(u32 item, char* out, size_t size)
+     size_t n = 0;
+     gptr data = itemDataBiosGetPtr(item);
+     u32 key = data ? itemDataBiosGetName(data) : 0;
++#ifdef __SWITCH__
++    /* the pictures' names are English: in another language "TRANK" found none, only the TMs did (by their type) */
++    extern gptr colo_language_disc_text(u32 key);   /* host/language.c */
++    gptr s = colo_language_disc_text(key);
++    if (!s && key) s = GSmsgGetGSchar(key);
++#else
+     gptr s = key ? GSmsgGetGSchar(key) : 0;
++#endif
+     int hyphen = 0;
+     for (u32 i = 0; s && i < 40 && n + 2 < size; i++) {
+         u32 c = rd16(s + i * 2);
+diff --git a/host/language.c b/host/language.c
+--- a/host/language.c
++++ b/host/language.c
+@@ -493,6 +493,31 @@ static void attach_text(void)
+     }
+ }
+ 
++#ifdef __SWITCH__
++/* A message's text as the game has it without the pack (GSmsgFindMessage, passing over the pack's groups), 0 for none:
++ * host/itemsprites.c names an item's picture by its English name. */
++gptr colo_language_disc_text(u32 key)
++{
++    const u32 id = key >> 20, index = key & 0xFFFFF;
++    const gptr sys = key ? rd32(MSG_SYSTEM) : 0;
++    for (gptr g = sys ? rd32(sys + MSG_GROUPS) : 0; g; g = rd32(g + 8)) {
++        int own = 0;
++        for (int i = 0; i < ngroups && !own; i++) own = groups[i] == g;
++        if (own || rd16(g) != id) continue;
++#if COLO_XD
++        if (key < 60000 && (rd8(g + 6) != GROUP_TAG[0] || rd8(g + 7) != GROUP_TAG[1])) continue;   /* (the game's language's groups only) */
++#endif
++        u32 lo = 0, hi = rd16(g + 4);
++        while (lo < hi) {
++            const u32 mid = (lo + hi) / 2, k = rd32(g + 0x10 + 8 * mid);
++            if (k == index) return g + rd32(g + 0x14 + 8 * mid);
++            if (k < index) lo = mid + 1; else hi = mid;
++        }
++    }
++    return 0;
++}
++#endif
++
+ extern gptr __real_GSmsgOpen(gptr group);
+ gptr __wrap_GSmsgOpen(gptr group)
+ {

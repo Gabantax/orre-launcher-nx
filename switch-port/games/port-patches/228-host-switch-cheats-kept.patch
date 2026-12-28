@@ -1,0 +1,12 @@
+# why: the PC launcher gives the game a file for the Cheats page's choices (COLO_CHEATS_SAVE), so they are kept for the next start. On the Switch no launcher sets it, so it is cheats.txt in the game's own folder.
+diff --git a/host/main.c b/host/main.c
+--- a/host/main.c
++++ b/host/main.c
+@@ -493,6 +493,7 @@ static void switch_settings(void)
+         {"SMS_GX_LOAD_ALL", "1"},
+         {"SMS_GX_KEY_SEED", COLO_SWITCH_DIR "/shader-keys-seed.bin"},
+         {"COLO_BINDINGS", COLO_SWITCH_DIR "/bindings.txt"},
++        {"COLO_CHEATS_SAVE", COLO_SWITCH_DIR "/cheats.txt"},   /* the Cheats page's choices, kept for the next start (host/cheats.c) */
+         /* the renderer's stream ring and display-list arena are sized for a PC (128 + 64 MB of GPU memory):
+          * a frame here draws a few MB */
+         {"SMS_GX_STREAM_MB", "64"} /* (patch 73) */, {"SMS_GX_ARENA_MB", "32"}, {"SMS_MOUSE_CAMERA", "0"},

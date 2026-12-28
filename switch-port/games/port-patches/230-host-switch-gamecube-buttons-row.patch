@@ -1,0 +1,66 @@
+# why: the in-game Settings get the row "GameCube buttons" (Display): the original buttons in the menu pictures (patch 210), in the button prompts of Quick moves and the Pokémon selection and in the port's own screens, instead of the Switch's, at once and kept (host/ingame.h); the Orre Launcher has the same row (launcher/switch.json switch.originalButtons). Switch only.
+diff --git a/ext/sms_gx/src/gx_prompts.cpp b/ext/sms_gx/src/gx_prompts.cpp
+--- a/ext/sms_gx/src/gx_prompts.cpp
++++ b/ext/sms_gx/src/gx_prompts.cpp
+@@ -151,6 +151,9 @@ int glyphIndex(int chr) {
+ // the style shown now: the fixed one, or auto's for the last device used
+ int currentStyle() {
+     init();
++#ifdef __SWITCH__
++    if (gx::switchButtonsOriginal()) return S_GAMECUBE;
++#endif
+     if (!s_auto) return s_fixed;
+     return s_device != S_KEYBOARD && s_pad >= 0 ? s_pad : s_device;
+ }
+@@ -250,6 +253,9 @@ void GXPC_NoteInputDevice(int controller, int sdlType, const char* name) {
+ // 0 GameCube, 1 Xbox, 2 PlayStation, 3 Steam Deck, 4 Nintendo Switch, 5 Keyboard.
+ int GXPC_PromptStyle(void) {
+     init();
++#ifdef __SWITCH__
++    if (gx::switchButtonsOriginal()) return S_GAMECUBE;
++#endif
+     if (!s_auto && s_explicit) return s_fixed;
+     if (s_device == S_KEYBOARD) return S_KEYBOARD;
+     return s_pad >= 0 ? s_pad : s_device;
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -245,6 +245,16 @@ static const PortSetting follow_setting = {
+     "pokemonFollow", 0, 0, "", "", 0, NULL, follow_count, follow_name, follow_get, follow_set
+ };
+ 
++#ifdef __SWITCH__
++/* ---- the GameCube controller's buttons as the games show them, in place of the Switch's (gx_switchbuttons.cpp) ---- */
++extern int colo_original_buttons(void);
++extern void colo_original_buttons_set(int on);
++static int gc_buttons_set(int value) { colo_original_buttons_set(value); return 1; }
++static const PortSetting gc_buttons_setting = {
++    "switch.originalButtons", 0, 0, "", "", 0, NULL, follow_count, follow_name, colo_original_buttons, gc_buttons_set
++};
++#endif
++
+ /* ---- the rows ---- */
+ 
+ static const struct {
+@@ -271,6 +281,11 @@ static const struct {
+      "Waits for the display before showing each frame: no tearing, but it can hold the frame rate down.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "overlay", "Performance overlay", "Shows the frame rate and where each frame's time goes.",
+      COLO_ROW_SWITCH},
++#ifdef __SWITCH__
++    {COLO_SETTINGS_DISPLAY, "switch.originalButtons", "GameCube buttons",
++     "Menus and button hints show the original GameCube buttons instead of the Switch's. L is on ZL, R on ZR, Z on R, START on +.",
++     COLO_ROW_SWITCH},
++#endif
+     {COLO_SETTINGS_GRAPHICS, "resolution", "Resolution",
+      "How sharp the game is drawn. Higher costs speed and video memory. Native is the GameCube's own.", COLO_ROW_LIST},
+     {COLO_SETTINGS_GRAPHICS, "msaa", "Anti-aliasing", "Smooths the edges of models. Costs speed at high resolutions.",
+@@ -324,6 +339,9 @@ static const PortSetting* find(const char* id)
+     if (!strcmp(mute_unfocused_setting.id, id)) return &mute_unfocused_setting;
+     if (!strcmp(frame_rate_setting.id, id)) return &frame_rate_setting;
+     if (!strcmp(follow_setting.id, id)) return &follow_setting;
++#ifdef __SWITCH__
++    if (!strcmp(gc_buttons_setting.id, id)) return &gc_buttons_setting;
++#endif
+     for (int i = 0; i < 3; i++)
+         if (!strcmp(coop_settings[i].id, id)) return &coop_settings[i];
+     return NULL;

@@ -1,0 +1,98 @@
+# why (Switch): in a German, French, Spanish or Italian game the later generations' moves had their names in that language
+# (patch 235), but the added abilities and items stayed English. Their names now come from the player's own
+# names/<code>.txt too (its A and I lines, made from their own 3DS ROM). A name it lacks, the descriptions and the battle
+# messages stay English. An added item's picture is still found by its English name. Without a language pack nothing
+# changes; the PC unchanged (__SWITCH__). Both games.
+diff --git a/host/gen4.c b/host/gen4.c
+--- a/host/gen4.c
++++ b/host/gen4.c
+@@ -6859,7 +6859,7 @@ static gptr msg_group, item_group;   /* the port's text, and its items' names an
+ #include "tm_docs.h"
+ static const struct { u32 key; const char* text; } short_docs[] = { SHORT_ABILITY_DOCS TM_DOCS };
+ static const struct { u32 key; const char* text; } short_docs_gen7[] = { SHORT_ABILITY_DOCS_GEN7 };
+-static const char* text_of(u32 i)
++static const char* english_of(u32 i)
+ {
+     if (g7a_on())
+         for (u32 k = 0; k < sizeof short_docs_gen7 / sizeof short_docs_gen7[0]; k++)
+@@ -6869,6 +6869,57 @@ static const char* text_of(u32 i)
+     return texts[i].text;
+ }
+ 
++#ifdef __SWITCH__
++/* (Switch) The added abilities' and items' names in the language pack's language, from the player's names file
++ * (host/packnames.h). A name it lacks, the descriptions and the battle messages stay English. */
++#include "packnames.h"
++static const char* name_with(u32 key)
++{
++    for (u32 i = 0; i < sizeof texts / sizeof texts[0]; i++) if (texts[i].key == key) return texts[i].text;
++    return NULL;
++}
++static const char* translated(u32 i, const char* code)
++{
++    static PnEntry *abilities, *items;
++    static int nabilities = -1, nitems;
++    if (nabilities < 0) {
++        char path[600];
++        pn_path(getenv("COLO_POKEMON_PACKS"), code, path, sizeof path);
++        abilities = pn_load(path, 'A', &nabilities);
++        items = pn_load(path, 'I', &nitems);
++    }
++    const u32 key = texts[i].key;
++    const int item = (key >= 0x400 && key < 0x500) || key >> 16 == 4;
++    if (!item && !(key >= 0x14E && key <= 0x17C) && !(key >= 0x77D && key <= 0x7EA)) return NULL;
++    PnEntry probe, *hit;
++    memset(&probe, 0, sizeof probe);
++    pn_key(texts[i].text, probe.key, sizeof probe.key);
++    PnEntry* const list = item ? items : abilities;
++    hit = list ? bsearch(&probe, list, (size_t)(item ? nitems : nabilities), sizeof *list, pn_cmp) : NULL;
++    if (!hit) return NULL;
++    char* name = malloc(PN_MAX_UNITS * 3 + 4);
++    if (name) pn_utf8(hit->tr, hit->tr_n, name, PN_MAX_UNITS * 3 + 4);
++    return name;
++}
++/* (asked twice for each text, for the room and to write it: looked up once) */
++static const char* text_of(u32 i)
++{
++    extern const char* colo_language_code(void);   /* host/language.c: "" without a language pack */
++    static const char* shown[sizeof texts / sizeof texts[0]];
++    const char* code = colo_language_code();
++    if (!shown[i] && code && *code) shown[i] = translated(i, code);
++    if (!shown[i]) shown[i] = english_of(i);
++    return shown[i];
++}
++/* the English name of an added item, by its name's message (host/itemsprites.c: the pictures' names are English), or NULL */
++const char* colo_gen4_item_english(u32 message)
++{
++    return message >> 20 == ITEM_GROUP ? name_with(message & 0xFFFFF) : NULL;
++}
++#else
++#define text_of english_of
++#endif
++
+ /* the added items' names and descriptions (gen6_items.h G6_ITEM_NAME, G6_ITEM_DOC: 0x400 and 0x500 past their rows, or
+  * 0x40000 and 0x50000 past a row from G6_LOW_ROWS on), and the Game Corner balls' and added TMs' (host/tmbag.h) */
+ static int item_text(u32 key)
+diff --git a/host/itemsprites.c b/host/itemsprites.c
+--- a/host/itemsprites.c
++++ b/host/itemsprites.c
+@@ -81,10 +81,19 @@ static void slug_of(u32 item, char* out, size_t size)
+     if (!s && key) s = GSmsgGetGSchar(key);
+ #else
+     gptr s = key ? GSmsgGetGSchar(key) : 0;
++#endif
++#ifdef __SWITCH__
++    extern const char* colo_gen4_item_english(u32 message);   /* host/gen4.c */
++    const char* en = colo_gen4_item_english(key);   /* (the port's own items' names are translated too) */
+ #endif
+     int hyphen = 0;
++#ifdef __SWITCH__
++    for (u32 i = 0; (en || s) && i < 40 && n + 2 < size; i++) {
++        u32 c = en ? (u8)en[i] : rd16(s + i * 2);
++#else
+     for (u32 i = 0; s && i < 40 && n + 2 < size; i++) {
+         u32 c = rd16(s + i * 2);
++#endif
+         if (!c) break;
+         if (c == 0xFFFF) { i++; continue; }   /* a control, its byte in the next half */
+         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';

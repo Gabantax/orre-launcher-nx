@@ -80,3 +80,10 @@ int dexmodel_waiting(void);
 void dexmodel_shutdown(void);
 /* Frames a model on its head and shoulders (the Story editor's portraits); draw it with a zoom of 1.08 / 1.3. */
 void dexmodel_portrait(DexModel* m);
+/* A model framed on its head alone (the Game Corner's Miror B., ui/mirorface.h). meshes: the head's, a bit each; cut: of these
+ * two meshes only the triangles above y; skip: indexes of one left out. Before its meshes are sent (dexmodel_defer_meshes);
+ * place, view and proj are for dexmodel_draw_scene. 0 if it couldn't. */
+typedef struct { unsigned meshes; struct { int mesh; float y; } cut[2]; int skip_mesh, skip_from, skip_to; float pitch, roll, face[3]; } DexHead;
+int dexmodel_head(DexModel* m, const DexHead* h, float place[16], float view[16], float proj[16]);
+/* the picture drawn last (dexmodel_draw or _draw_scene, w by h), read back: top row first, its colours times its alpha. Waits for the GPU. */
+void dexmodel_read(int w, int h, unsigned char* rgba);

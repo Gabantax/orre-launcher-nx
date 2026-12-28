@@ -1,5 +1,4 @@
 diff --git a/ext/sms_gx/src/gl_loader.cpp b/ext/sms_gx/src/gl_loader.cpp
-index 0fde88f..710c868 100644
 --- a/ext/sms_gx/src/gl_loader.cpp
 +++ b/ext/sms_gx/src/gl_loader.cpp
 @@ -4,11 +4,13 @@
@@ -100,7 +99,6 @@ index 0fde88f..710c868 100644
 +}
  #endif
 diff --git a/ext/sms_gx/src/gx_fifo.cpp b/ext/sms_gx/src/gx_fifo.cpp
-index bcf352b..e6cb686 100644
 --- a/ext/sms_gx/src/gx_fifo.cpp
 +++ b/ext/sms_gx/src/gx_fifo.cpp
 @@ -947,6 +947,18 @@ static const uint8_t* decodeVertices(uint8_t opcode, const uint8_t* p, uint32_t
@@ -123,10 +121,9 @@ index bcf352b..e6cb686 100644
      primitiveEnd(opcode, kept);
      if (s_dlRec) dlRecordPrimitive(opcode, p, count, vat, S, out, kept);
 diff --git a/ext/sms_gx/src/gx_platform.cpp b/ext/sms_gx/src/gx_platform.cpp
-index d1ff931..cd9f31e 100644
 --- a/ext/sms_gx/src/gx_platform.cpp
 +++ b/ext/sms_gx/src/gx_platform.cpp
-@@ -67,6 +67,31 @@
+@@ -68,6 +68,31 @@
  #endif
  #endif
  
@@ -158,7 +155,7 @@ index d1ff931..cd9f31e 100644
  // USB ids of the GameCube adapters the PAD layer reads itself, which SDL must
  // leave alone (platform/pad/gc_adapter.cpp); none without it.
  extern "C" __attribute__((weak)) const char* port_gc_adapter_sdl_ignore(void) { return nullptr; }
-@@ -668,6 +693,10 @@ void expireVulkanNotice() {
+@@ -702,6 +727,10 @@ void expireVulkanNotice() {
  
  // The window's drawable size in pixels, whichever backend it is for.
  #ifdef SMS_GX_HAVE_SDL2
@@ -169,7 +166,7 @@ index d1ff931..cd9f31e 100644
  void windowDrawableSize(int* w, int* h) {
  #ifdef SMS_GX_HAVE_METAL
      if (s_metal) {
-@@ -682,6 +711,7 @@ void windowDrawableSize(int* w, int* h) {
+@@ -716,6 +745,7 @@ void windowDrawableSize(int* w, int* h) {
      }
  #endif
      SDL_GL_GetDrawableSize(s_window, w, h);
@@ -177,7 +174,7 @@ index d1ff931..cd9f31e 100644
  }
  #endif
  
-@@ -968,8 +998,8 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
+@@ -1240,8 +1270,8 @@ bool openWindow(float scale, bool vulkan, bool metal = false) {
      }
      // the context moves to the GL thread (gx_glthread.h)
      SDL_GL_MakeCurrent(s_window, nullptr);
@@ -188,12 +185,10 @@ index d1ff931..cd9f31e 100644
      return true;
  }
  
-@@ -1717,7 +1747,44 @@ void GXPC_Present(const void* xfb) {
- #ifdef SMS_GX_HAVE_METAL
+@@ -2045,6 +2075,41 @@ void GXPC_Present(const void* xfb) {
              else if (s_metal) glmtl::present();
  #endif
--            else SDL_GL_SwapWindow(s_window);
-+            else {
+             else {
 +                // SMS_GX_TEST_CLEAR=1: the window magenta in its top half, the frame below: shows
 +                // whether presenting works at all (a driver or emulator problem) or the frame is black
 +                static int testClear = -1;
@@ -229,13 +224,10 @@ index d1ff931..cd9f31e 100644
 +                        bindFb(0x8D40, 0);
 +                    }
 +                }
-+                SDL_GL_SwapWindow(s_window);
-+            }
-             tSwapped = nowSeconds();
-         });
-         {  // the wait for the frame's queued work counts as GX's, the rest is presenting
+                 glt::markOpenGLSwap(true);
+                 SDL_GL_SwapWindow(s_window);
+                 glt::markOpenGLSwap(false);
 diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
-index af5e91c..f8cd5bc 100644
 --- a/ext/sms_gx/src/gx_render.cpp
 +++ b/ext/sms_gx/src/gx_render.cpp
 @@ -169,6 +169,8 @@ static GLuint s_efbFbo, s_efbColor, s_efbDepth;
@@ -247,7 +239,7 @@ index af5e91c..f8cd5bc 100644
  static GLuint s_vao;
  static GLuint s_copyProg, s_copyVao;
  static GLint s_copyUMode, s_copyURect, s_copyUAlphaOne, s_copyUSrc;
-@@ -1744,6 +1746,10 @@ static void applyGlState() {
+@@ -1745,6 +1747,10 @@ static void applyGlState() {
          c.frontFace = GL_CCW;
          glFrontFace(GL_CCW);
      }
@@ -258,7 +250,7 @@ index af5e91c..f8cd5bc 100644
      if (cull == 0 || s_bclass != PRIM_TRIS) glcCap(GL_CULL_FACE, c.cull, false);
      else {
          glcCap(GL_CULL_FACE, c.cull, true);
-@@ -1755,7 +1761,7 @@ static void applyGlState() {
+@@ -1756,7 +1762,7 @@ static void applyGlState() {
      }
  
      static const GLenum cmp[8] = {GL_NEVER, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS};
@@ -267,7 +259,7 @@ index af5e91c..f8cd5bc 100644
      GLboolean dmask = GL_FALSE;
      if (z & 1) {
          glcCap(GL_DEPTH_TEST, c.depth, true);
-@@ -1856,7 +1862,10 @@ static void applyGlState() {
+@@ -1857,7 +1863,10 @@ static void applyGlState() {
      // clip repeats it, but rounding can put a vertex exactly on the far plane
      // just past it (the episode select's background quad, clipped away whole),
      // so it is off while they clip; draws with GX clipping off keep it.
@@ -279,7 +271,7 @@ index af5e91c..f8cd5bc 100644
      glcCap(GL_CLIP_DISTANCE0, c.clip0, clipOn);
      glcCap(GL_CLIP_DISTANCE0 + 1, c.clip1, clipOn);
      glcCap(GL_DEPTH_CLAMP, c.depthClamp, clipOn);
-@@ -1986,6 +1995,19 @@ static void uploadUniforms(const ShaderProgram* sp, float texW[8], float texH[8]
+@@ -1987,6 +1996,19 @@ static void uploadUniforms(const ShaderProgram* sp, float texW[8], float texH[8]
          vp[1] *= s_split.sy;
      }
      UNI(uViewport, vp, vp, glUniform4fv(sp->uViewport, 2, vp));
@@ -299,7 +291,7 @@ index af5e91c..f8cd5bc 100644
      float ch[16];
      const int regs[4] = {XFR_AMB0, XFR_AMB0 + 1, XFR_MAT0, XFR_MAT0 + 1};
      for (int i = 0; i < 4; i++) {
-@@ -2814,6 +2836,15 @@ static void drawBatch() {
+@@ -2815,6 +2837,15 @@ static void drawBatch() {
      GxTimer tf(&g_flushSeconds);
      const ShaderProgram* sp = shaderForCurrentState(false, s_bclass == PRIM_LINES);
      glcUseProgram(sp->prog);
@@ -315,7 +307,7 @@ index af5e91c..f8cd5bc 100644
      applyGlState();
  
      // textures: every map referenced by an enabled TEV stage or an indirect stage
-@@ -4479,3 +4510,50 @@ void GXPC_GetStats(GXPCStats* out) {
+@@ -4480,3 +4511,50 @@ void GXPC_GetStats(GXPCStats* out) {
  }
  
  }  // extern "C"
@@ -367,7 +359,6 @@ index af5e91c..f8cd5bc 100644
 +}
 +}  // namespace gx
 diff --git a/ext/sms_gx/src/gx_shader.cpp b/ext/sms_gx/src/gx_shader.cpp
-index b692e17..5a4204b 100644
 --- a/ext/sms_gx/src/gx_shader.cpp
 +++ b/ext/sms_gx/src/gx_shader.cpp
 @@ -221,7 +221,8 @@ static std::string genVS(const ShaderKey& k) {

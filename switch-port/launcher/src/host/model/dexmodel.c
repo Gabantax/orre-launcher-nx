@@ -83,7 +83,7 @@
     X(void, Viewport, (GLint, GLint, GLsizei, GLsizei)) X(void, BlendColor, (GLfloat, GLfloat, GLfloat, GLfloat)) \
     X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) X(void, BufferSubData, (GLenum, GLintptr, GLsizeiptr, const void*)) \
     X(void, StencilFunc, (GLenum, GLint, GLuint)) X(void, StencilOp, (GLenum, GLenum, GLenum)) X(void, ClearStencil, (GLint)) \
-    X(void, PolygonOffset, (GLfloat, GLfloat)) GL_FUNCS_OF_BUILD(X)
+    X(void, PolygonOffset, (GLfloat, GLfloat)) X(void, ReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*)) GL_FUNCS_OF_BUILD(X)
 #if DX_LGFX   /* (3.3 core: a vertex array object to draw from, a named fragment output; glClearDepthf is 4.1) */
 #define GL_FUNCS_OF_BUILD(X) \
     X(void, ClearDepth, (double)) X(void, GenVertexArrays, (GLsizei, GLuint*)) X(void, BindVertexArray, (GLuint)) \
@@ -2012,4 +2012,64 @@ int dexmodel_ground(const DexModel* m, float x, float z, float below, float* y)
         }
     }
     return found;
+}
+
+/* A model's head alone (miror-render.js frameHead): the meshes not in it left out, of the cut ones only the triangles wholly
+ * above the cut in the first pose, and the camera 11 in front of the face, its near plane the square around the head. */
+int dexmodel_head(DexModel* m, const DexHead* h, float place[16], float view[16], float proj[16])
+{
+    if (!m || !m->mats || m->draws <= 0 || m->up) return 0;   /* (before its indexes are sent) */
+    const float cp = cosf(h->pitch), sp = sinf(h->pitch), cr = cosf(h->roll), sr = sinf(h->roll);
+    M4 turn = m4_identity();   /* about X by the pitch, of about Z by the roll (three.js's XYZ) */
+    turn.m[0] = cr; turn.m[1] = cp * sr; turn.m[2] = sp * sr;
+    turn.m[4] = -sr; turn.m[5] = cp * cr; turn.m[6] = sp * cr;
+    turn.m[8] = 0; turn.m[9] = -sp; turn.m[10] = cp;
+    float eye[3], lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+    for (int k = 0; k < 3; k++) eye[k] = turn.m[k] * h->face[0] + turn.m[4 + k] * h->face[1] + turn.m[8 + k] * h->face[2];
+    eye[2] += 11;
+    for (int i = 0; i < m->nmesh; i++) {
+        Mesh* s = &m->mesh[i];
+        if (i >= 32 || !(h->meshes >> i & 1) || !s->pos || !s->draw || !s->idx) { s->nidx = 0; continue; }
+        const float cut = i == h->cut[0].mesh ? h->cut[0].y : i == h->cut[1].mesh ? h->cut[1].y : -INFINITY;
+        int kept = 0;
+        for (int t = 0; t + 2 < s->nidx; t += 3) {
+            unsigned v[3];
+            float p[3][3];
+            int in = !(i == h->skip_mesh && t >= h->skip_from && t < h->skip_to);
+            for (int c = 0; c < 3 && in; c++) {
+                v[c] = s->wide ? ((const unsigned*)s->idx)[t + c] : ((const unsigned short*)s->idx)[t + c];
+                if (v[c] >= (unsigned)s->n || s->draw[v[c]] >= m->draws) { in = 0; break; }
+                posed(m, s, v[c], p[c]);
+                in = p[c][1] >= cut;
+            }
+            if (!in) continue;
+            for (int c = 0; c < 3; c++, kept++) {
+                if (s->wide) ((unsigned*)s->idx)[kept] = v[c]; else ((unsigned short*)s->idx)[kept] = (unsigned short)v[c];
+                float q[3];
+                for (int k = 0; k < 3; k++) q[k] = turn.m[k] * p[c][0] + turn.m[4 + k] * p[c][1] + turn.m[8 + k] * p[c][2] - eye[k];
+                for (int k = 0; k < 2; k++) { const float at = -q[k] / q[2]; if (at < lo[k]) lo[k] = at; if (at > hi[k]) hi[k] = at; }
+            }
+        }
+        s->nidx = kept;
+    }
+    if (!(hi[0] > lo[0]) || !(hi[1] > lo[1])) return 0;
+    const float r = fmaxf(hi[0] - lo[0], hi[1] - lo[1]) * 0.522f;
+    M4 v = m4_identity(), p = {{0}};
+    for (int k = 0; k < 3; k++) v.m[12 + k] = -eye[k];
+    p.m[0] = p.m[5] = 1 / r;   /* (makePerspective of the square of side 2 r, near 1, far 100) */
+    p.m[8] = (hi[0] + lo[0]) / 2 / r; p.m[9] = (hi[1] + lo[1]) / 2 / r;
+    p.m[10] = -101.0f / 99; p.m[11] = -1; p.m[14] = -200.0f / 99;
+    memcpy(place, turn.m, sizeof turn.m);
+    memcpy(view, v.m, sizeof v.m);
+    memcpy(proj, p.m, sizeof p.m);
+    return 1;
+}
+
+void dexmodel_read(int w, int h, unsigned char* rgba)
+{
+    GLint was = 0;
+    if (!DX_LGFX) glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
 }

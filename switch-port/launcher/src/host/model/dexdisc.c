@@ -192,7 +192,8 @@ static const char* item_name(u32 id)
 /* an evolution's item in the menu language: its name the pack's (words.h game_name), "an item" the menu file's */
 static const char* item_shown(u32 id) { const char* n = item_name(id); return strcmp(n, "an item") ? game_name(n) : words(n); }
 #define NO_CLOCK "The game keeps no time of day, so it can't evolve this way here."
-static void describe(u32 kind, u32 c, int xd, char* text, size_t tn, const char** note)
+/* national: the Pokémon that evolves (0: a pack's) */
+static void describe(u32 kind, u32 c, int xd, int national, char* text, size_t tn, const char** note)
 {
     *note = NULL;
     switch (kind) {
@@ -213,7 +214,10 @@ static void describe(u32 kind, u32 c, int xd, char* text, size_t tn, const char*
         snprintf(beside, sizeof beside, words("It appears beside %s when %s evolves, if there is a free place in the party."), game_name(PKNAME("Ninjask")), game_name(PKNAME("Nincada")));
         snprintf(text, tn, words("Level %u, with room in the party"), c); *note = beside; return;
     }
-    case 15: snprintf(text, tn, "High Beauty"); *note = "Beauty can't be raised in this game, so only one traded in with high Beauty evolves."; return;
+    case 15:
+        /* Feebas's own, which the game also has evolve from level 20 (host/evolutions.c) */
+        if (national == 349) { snprintf(text, tn, words("Level %u"), 20u); *note = "This game can't raise Beauty, so it evolves by level instead."; return; }
+        snprintf(text, tn, "High Beauty"); *note = "Beauty can't be raised in this game, so only one traded in with high Beauty evolves."; return;
     }
     if (xd) {
         if (kind == 16) { snprintf(text, tn, words("High friendship, %s in the bag"), item_shown(c)); return; }
@@ -603,7 +607,7 @@ char* dexdisc_text(DexDisc* dx)
         s_fmt(&s, "\t%s\t%s\t%d\t", p->kind, p->label, p->locked); s_field(&s, p->note); s_add(&s, "\n", 1);
         for (int e = 0; e < p->nevo; e++) {
             char text[96]; const char* note;
-            describe((u32)p->evo_kind[e], (u32)p->evo_cond[e], dx->xd, text, sizeof text, &note);
+            describe((u32)p->evo_kind[e], (u32)p->evo_cond[e], dx->xd, p->national, text, sizeof text, &note);
             s_fmt(&s, "E\t%d\t", p->evo_into[e]); s_field(&s, text); s_add(&s, "\t", 1); s_field(&s, note); s_add(&s, "\n", 1);
         }
     }
@@ -628,18 +632,19 @@ void dexdisc_evolution(int kind, int cond, char* text, size_t n, const char** no
     static const char* const PORT[4] = {"Level up holding an item", "High friendship, knowing a move",
         "Level up with a certain type in the party", "Trade for a certain Pokémon"};   /* 20 to 23: the port's (host/evolutions.c) */
     if (kind >= 20 && kind < 24) { *note = NULL; snprintf(text, n, "%s", PORT[kind - 20]); return; }
-    describe((u32)kind, (u32)cond, 0, text, n, note);
+    describe((u32)kind, (u32)cond, 0, 0, text, n, note);
 }
 const char* dexdisc_ability(const DexDisc* dx, int ability) { return dx && ability > 0 && ability < 78 ? dx->ability[ability] : ""; }
 
 /* Colosseum: poke_body.fsys entry by the sprite id in the species row. XD: entries named body<id> (body<id>a is a second look tried when
  * the first doesn't decode). The result is an RGBA image from dexgx_standalone (dexhsd.c). Failures are remembered in sprite_bad. */
+__thread int dexdisc_shiny;
 int dexdisc_sprite(DexDisc* dx, int national, int* w, int* h, unsigned char** rgba)
 {
     const Species* s = species_of(dx, national);
     *rgba = NULL;
     if (!s || !dx->body.file) return 0;
-    u8* bad = dx->sprite_bad ? &dx->sprite_bad[s - dx->sp] : NULL;
+    u8* bad = dx->sprite_bad && !dexdisc_shiny ? &dx->sprite_bad[s - dx->sp] : NULL;
     if (bad && *bad) return 0;
     for (int attempt = 0; attempt < 2; attempt++) {
         const FEntry* e;
@@ -650,6 +655,11 @@ int dexdisc_sprite(DexDisc* dx, int national, int* w, int* h, unsigned char** rg
         } else {
             char name[16];
             snprintf(name, sizeof name, attempt ? "body%03da" : "body%03d", s->id);
+            e = fsys_named(&dx->body, name);
+        }
+        if (e && dexdisc_shiny) {   /* (named after it: body001_c, Unown's body201a_c) */
+            char name[72];
+            snprintf(name, sizeof name, "%s_c", e->name);
             e = fsys_named(&dx->body, name);
         }
         if (!e) continue;
@@ -795,13 +805,40 @@ static int model_stem(DexDisc* dx, const Species* s, char* stem, size_t n)
     return 1;
 }
 
-/* A Pokémon's model file as a Colosseum-layout pkx (XD's made Colosseum's), malloc'd; NULL with why. */
-static u8* species_pkx(DexDisc* dx, int national, size_t* pn_out, char* why, size_t ws)
+/* The archive of the look asked for (dexdisc_shiny): pkx_<stem>.fsys, or its shiny one's; filter: 1 when the shiny look is
+ * the usual model drawn with its filter. 0 with why. */
+static int model_archive(DexDisc* dx, int national, char* name, size_t nn, int* filter, char* why, size_t ws)
 {
     const Species* s = species_of(dx, national);
-    char stem[64], name[80];
-    if (!s || !model_stem(dx, s, stem, sizeof stem)) { snprintf(why, ws, "it has no model on this disc"); return NULL; }
-    snprintf(name, sizeof name, "pkx_%s.fsys", stem);
+    char stem[64];
+    *filter = 0;
+    if (!s || !model_stem(dx, s, stem, sizeof stem)) { snprintf(why, ws, "it has no model on this disc"); return 0; }
+    if (dexdisc_shiny) {
+        snprintf(name, nn, "pkx_rare_%s.fsys", stem);
+        if (disc_file(&dx->disc, name)) return 1;
+        snprintf(name, nn, "pkx_%s_c.fsys", stem);
+        if (disc_file(&dx->disc, name)) return 1;
+        *filter = 1;
+    }
+    snprintf(name, nn, "pkx_%s.fsys", stem);
+    return 1;
+}
+unsigned char* dexdisc_model_archive(DexDisc* dx, int national, char* name, size_t nn, size_t* size, char* why, size_t ws)
+{
+    int filter;
+    if (!model_archive(dx, national, name, nn, &filter, why, ws)) return NULL;
+    const DFile* f = disc_file(&dx->disc, name);
+    u8* data = f && f->size ? malloc(f->size) : NULL;
+    if (!data || !disc_read(&dx->disc, data, f->offset, f->size)) { free(data); snprintf(why, ws, "its model file can't be read"); return NULL; }
+    *size = f->size;
+    return data;
+}
+
+/* A Pokémon's model file as a Colosseum-layout pkx (XD's made Colosseum's), malloc'd; NULL with why. filter: as model_archive's. */
+static u8* species_pkx(DexDisc* dx, int national, size_t* pn_out, int* filter, char* why, size_t ws)
+{
+    char name[80];
+    if (!model_archive(dx, national, name, sizeof name, filter, why, ws)) return NULL;
     Fsys a;
     if (!fsys_open(&dx->disc, &a, name) || !a.n) { fsys_close(&a); snprintf(why, ws, "its model file can't be read"); return NULL; }
     u32 n = 0;
@@ -822,9 +859,12 @@ static u8* species_pkx(DexDisc* dx, int national, size_t* pn_out, char* why, siz
 unsigned char* dexdisc_model(DexDisc* dx, int national, size_t* size, char* why, size_t ws)
 {
     size_t pn = 0;
-    u8* pkx = species_pkx(dx, national, &pn, why, ws);
+    int filter;
+    u8* pkx = species_pkx(dx, national, &pn, &filter, why, ws);
     if (!pkx) return NULL;
+    dexhsd_shiny = filter;
     u8* out = dexhsd_payload(pkx, pn, size, why, ws);
+    dexhsd_shiny = 0;
     free(pkx);
     return out;
 }
@@ -832,14 +872,17 @@ unsigned char* dexdisc_model(DexDisc* dx, int national, size_t* size, char* why,
 unsigned char* dexdisc_model_walk(DexDisc* dx, int national, const DexWalk* walks, int run, size_t* size, char* why, size_t ws)
 {
     size_t pn = 0;
-    u8* pkx = species_pkx(dx, national, &pn, why, ws);
+    int filter;
+    u8* pkx = species_pkx(dx, national, &pn, &filter, why, ws);
     if (!pkx) return NULL;
     int joints = 0, frames = 0;
     u8* out = NULL;
     if (!dexhsd_joint_count(pkx, pn, &joints)) snprintf(why, ws, "its model's joints can't be read");
     else {
         float* values = dexwalk_values(walks, national, run, joints, &frames, why, ws);
+        dexhsd_shiny = filter;
         if (values) out = dexhsd_payload_with_values_nj(pkx, pn, values, frames, joints, size, why, ws);
+        dexhsd_shiny = 0;
         free(values);
     }
     free(pkx);
@@ -946,7 +989,11 @@ static const char* trainer_file(DexDisc* dx, int model, char* why, size_t ws)
 unsigned char* dexdisc_trainer_model(DexDisc* dx, int model, size_t* size, char* why, size_t ws)
 {
     const char* file = trainer_file(dx, model, why, ws);
-    if (!file) return NULL;
+    return file ? dexdisc_idle_model(dx, file, size, why, ws) : NULL;
+}
+
+unsigned char* dexdisc_idle_model(DexDisc* dx, const char* file, size_t* size, char* why, size_t ws)
+{
     size_t pkx_n = 0;
     u8* pkx = dexdisc_model_pkx(dx, file, 0, 0, &pkx_n, why, ws);
     if (!pkx) return NULL;

@@ -140,9 +140,11 @@ static void* pf_work(void* arg)
         colo_log("launcher: play: the save backup (%d files) in %llu ms, behind the fade\n", pf.backups, pf_boot_ms(armGetSystemTick() - t));
         t = armGetSystemTick();
     }
+    else card_recover(SAVES);
     pf.paint = hero_paint_keep(pf.paint_path);
     pf.paint_made = 1;
     colo_log("launcher: play: the hero paint in %llu ms, behind the fade\n", pf_boot_ms(armGetSystemTick() - t));
+    shadow_animations();   /* (launcher.c: once, when its rows are on) */
     __atomic_store_n(&pf.worker_done, 1, __ATOMIC_RELEASE);
     return NULL;
 }

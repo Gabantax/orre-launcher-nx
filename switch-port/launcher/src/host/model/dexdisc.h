@@ -22,11 +22,20 @@ const char* dexdisc_ability(const DexDisc* d, int ability);
 /* How a Colosseum species row's evolution (its method and condition) reads; note: more to say, or NULL. */
 void dexdisc_evolution(int kind, int cond, char* text, size_t n, const char** note);
 
+/* While set, the sprite and the models of a Pokémon read next are its shiny look (pokedex.js shinyLook): its own shiny model
+ * (rare_<name>, or XD's <name>_c), else its usual one through its file's shiny filter (dexhsd_shiny; dexhsd_shiny_plain:
+ * the filter changes nothing). Per thread. */
+extern __thread int dexdisc_shiny;
+
 /* A Pokémon's sprite, RGBA (malloc'd); 0 when it has none. */
 int dexdisc_sprite(DexDisc* d, int national, int* w, int* h, unsigned char** rgba);
 
 /* A Pokémon's 3D model as dexmodel.c draws it (dexhsd.c's payload, malloc'd), or NULL with why. */
 unsigned char* dexdisc_model(DexDisc* d, int national, size_t* size, char* why, size_t ws);
+
+/* The archive that look's model is in, byte for byte as the disc has it (Save model, model-file.js), and its file name into
+ * name; malloc'd, or NULL with why. */
+unsigned char* dexdisc_model_archive(DexDisc* d, int national, char* name, size_t nn, size_t* size, char* why, size_t ws);
 
 /* The same playing a Pokémon's walk or run from walks.bin (dexwalk.h), as the Pokédex's Walking and Running (src/walks.js); NULL with why. */
 struct DexWalk;
@@ -41,6 +50,8 @@ unsigned char* dexdisc_model_pkx(DexDisc* d, const char* file, uint32_t id, int 
 /* A trainer's battle model (a Story editor trainer's model number, 1 up) held at its idle, as dexmodel.c draws it
  * (dexhsd.c's payload, malloc'd), or NULL with why. */
 unsigned char* dexdisc_trainer_model(DexDisc* d, int model, size_t* size, char* why, size_t ws);
+/* the same of a battle model by its archive's name */
+unsigned char* dexdisc_idle_model(DexDisc* d, const char* file, size_t* size, char* why, size_t ws);
 
 /* XD's .pkx as Colosseum's (xd-disc.js colosseumPkx), malloc'd, or NULL */
 unsigned char* dexdisc_colosseum_pkx(const unsigned char* x, size_t n, size_t* out_n);

@@ -10,7 +10,8 @@
 
 static inline int in_range(int v, int lo, int hi) { return v >= lo && v <= hi; }
 
-/* species: XD puts Bonsly and Munchlax early and shifts everything after them by 2 */
+/* species: XD puts Bonsly and Munchlax early and shifts everything after them by 2. Its own row for Munchlax is empty: it is read
+ * from there, and written to the fourth generation's (trade-convert.js) */
 static inline int species_to_colosseum(int xd, int id)
 {
     if (!xd) return id;
@@ -22,7 +23,6 @@ static inline int species_from_colosseum(int xd, int id)
 {
     if (!xd) return id;
     if (id == COLO_BONSLY) return XD_BONSLY;
-    if (id == COLO_MUNCHLAX) return XD_MUNCHLAX;
     return in_range(id, 413, 887) ? id + 2 : id;   /* (the three later-generation ranges 413-519, 520-791, 792-887, back to back) */
 }
 
@@ -40,3 +40,10 @@ static inline int item_to_colosseum(int xd, int id)
     return xd && id >= 0x252 ? id - 0x2e : id;
 }
 static inline int item_from_colosseum(int xd, int id) { return xd && id >= 0x224 ? id + 0x2e : id; }
+
+/* A mint's nature (mint-nature.js; the game's host/mints.c): 'M' then the nature in the Pokémon's spare word ("amari"), which both
+ * games read in place of its personality's. The personality stays, so its size, gender and shininess do too. */
+static inline int mint_at(int xd) { return xd ? 0x0a : 0xd4; }
+static inline int minted_nature(unsigned amari) { return (amari >> 8 & 0xff) == 'M' && (amari & 0xff) < 25 ? (int)(amari & 0xff) : -1; }
+static inline int nature_of(unsigned rnd, unsigned amari) { const int m = minted_nature(amari); return m >= 0 ? m : (int)(rnd % 25); }
+static inline unsigned mint_word(int nature) { return (unsigned)'M' << 8 | (unsigned)nature; }

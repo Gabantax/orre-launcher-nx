@@ -3,7 +3,7 @@
 //   step   the step it belongs to (jobs.js plan: without its game), when the line says so
 //   key    the text for it (texts.js), vars its values
 //   done/total  how far that step is (bytes: they are bytes)
-// The lines are scripts/install-textures.py's, tools/texpak's, scripts/3ds2pkx/make_models.py's, tools/pkxstrip's and
+// The lines are scripts/install-textures.py's, tools/texpak's, scripts/3ds2pkx/make_models.py's and walks.py's, tools/pkxstrip's and
 // sd-extras.js's own. A line not known here still goes into the log.
 
 const RULES = [
@@ -30,7 +30,14 @@ const RULES = [
   [/^== the 3DS models as longer triangle strips/, () => ({ step: 'strip', key: 'stripping' })],
   [/^pkxstrip: (\d+)\/(\d+)$/, m => ({ step: 'strip', key: 'stripping', done: +m[1], total: +m[2] })],
   [/^\s*making (\S+) \((\d+) of (\d+)\)$/, m => ({ step: 'file', key: 'filing', item: m[1], done: +m[2] - 1, total: +m[3] })],
-  [/^\s*\d+ files for rooms/, () => ({ step: 'file', key: 'filing' })]
+  [/^\s*\d+ files for rooms/, () => ({ step: 'file', key: 'filing' })],
+  [/^== the item pictures from /, () => ({ step: 'file', key: 'itemPictures', item: '' })],
+  [/^== the 3DS games' walks from /, () => ({ step: 'file', key: 'readingWalks', item: '' })],
+  [/^Read (\d+) of (\d+) walks$/, m => ({ step: 'file', key: 'readingWalks', done: +m[1], total: +m[2] })],
+  [/^\s*made (\d+) of (\d+) walks$/, m => ({ step: 'file', key: 'makingWalks', done: +m[1], total: +m[2] })],
+  [/^== names in the menu languages/, () => ({ step: 'file', key: 'makingNames', item: '' })],
+
+  [/^Extra (\d+) of (\d+): (.+)$/, m => ({ step: 'discs', key: 'makingExtras', item: m[3], done: +m[1] - 1, total: +m[2] })]
 ];
 
 function read(line) {

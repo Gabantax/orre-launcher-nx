@@ -14,15 +14,21 @@ static int tp_state;               /* 0 not read, 1 ready, -1 no data (tp_why) *
 static char tp_why[320];
 static TbParty tp_vparty;          /* the Pokémon edited, as a party of one */
 static int tp_vlevel;
+static int tp_vsize, tp_vsize_was, tp_vsize_own;     /* its size in hundredths, as the save has it (-1: its personality's), and that one's */
+static int tp_forms[TB_FORMS], tp_nforms, tp_form;   /* the forms it can be changed into (0: none), and the one it is */
+static const char* tp_form_by;
 static void pk_save_edit(void);
+static void pk_change_form(int to);
+static int dir_accel;   /* (launcher.c: the steps of a held direction) */
+static void pk_receiver(TbReceiver* r);
 static int tp_focus_back[2];
 static int tp_pick_kind, tp_pick_slot, tp_pick_sel, tp_pick_first, tp_pick_n;
 static int* tp_pick_list;
 static char tp_pick_query[48];
-enum { TPK_SPECIES, TPK_MOVE, TPK_ITEM };
+enum { TPK_SPECIES, TPK_MOVE, TPK_ITEM, TPK_FORM };
 /* the editor's fields (I_TB_F) */
 enum { TF_DONE, TF_SPECIES, TF_NICK, TF_ITEM, TF_ABILITY, TF_NATURE, TF_GENDER, TF_SHINY, TF_BALL, TF_FRIEND, TF_HPTYPE, TF_HPSPREAD,
-       TF_MOVE, TF_EV = TF_MOVE + 4, TF_IV = TF_EV + 6, TF_LEVEL = TF_IV + 6 };
+       TF_MOVE, TF_EV = TF_MOVE + 4, TF_IV = TF_EV + 6, TF_LEVEL = TF_IV + 6, TF_FORM, TF_SCALE };
 
 /* ---------------------------------------------------------------- the data */
 static int tp_ready(void)
@@ -111,6 +117,27 @@ static void tp_six(float x, float y, float cw, const char* title, int kind, cons
     }
 }
 
+/* its size as the settings rows draw a slider, framed as the fields */
+static void lg_slider_draw(const UiSlider* s);   /* (home_letsgo.h) */
+#define TP_SIZE_EDGE 48   /* (the slider's bar ends this far in, as lg_slider_draw's) */
+static int tp_size(void) { return tp_vsize < 0 ? tp_vsize_own : tp_vsize; }
+static void tp_size_set(int v)
+{
+    v = v < TB_SIZE_MIN ? TB_SIZE_MIN : v > TB_SIZE_MAX ? TB_SIZE_MAX : v;
+    tp_vsize = tp_vsize_was < 0 && v == tp_vsize_own ? -1 : v;   /* (back at its own: nothing to write) */
+}
+static float tp_size_row(float x, float y, float w)
+{
+    const float h = 56, f = (float)(tp_size() - TB_SIZE_MIN) / (TB_SIZE_MAX - TB_SIZE_MIN);
+    char v[64];
+    snprintf(v, sizeof v, TRF("Size: %s, %d.%02dx"), TR(tb_size_name(tp_size())), tp_size() / 100, tp_size() % 100);
+    framed(x, y, w, h, 9, 1.5f, C->group_line, is_focused(I_TB_F, TF_SCALE) ? C->nav : C->group);
+    if (skin) lg_slider_draw(&(UiSlider){{x, y, w, h - 4}, f, v, 255});
+    else { text_box(F_SMALL, x, y + 2, w, h - 24, C->text, 255, v); slider_bar(x + TP_SIZE_EDGE, y + h - 16, w - 2 * TP_SIZE_EDGE, f); }
+    hit(I_TB_F, TF_SCALE, x, y, w, h);
+    return h;
+}
+
 static void tp_draw_editor(void)
 {
     const TbParty* p = &tp_vparty;
@@ -131,7 +158,14 @@ static void tp_draw_editor(void)
         text(F_TINY, lx + 88, ly + 44, C->muted, 255, LEFT, fit(F_TINY, tp_sname(p, s->species), lw - 100));
         char lv[16]; snprintf(lv, sizeof lv, "%d", tp_vlevel);
         tp_value(I_TB_F, TF_LEVEL, lx + 12, ly + 96, lw - 24, 40, "Level", lv, 1);
-        text_wrap(F_TINY, lx, ly + 176, lw, C->muted, 255, "Save writes it into your save, after a backup of it. B leaves without saving.", 1);
+        float fy = ly + 176;
+        if (tp_nforms) {
+            tp_row(I_TB_F, TF_FORM, lx, &fy, lw, 40, 6, "Form", tp_sname(p, tp_form), 0);
+            snprintf(v, sizeof v, TRF("In the 3DS and DS games, the %s does this. Its stats, type and ability change with it, and its own move too."), dl_show_as(DL_ITEM, tp_form_by));
+            fy += text_wrap(F_TINY, lx, fy, lw, C->muted, 255, v, 1) + 12;
+        }
+        if (row_on("pokemonSizes")) fy += tp_size_row(lx, fy, lw) + 12;
+        text_wrap(F_TINY, lx, fy, lw, C->muted, 255, "Save writes it into your save, after a backup of it. B leaves without saving.", 1);
     }
     const float ax = lx + lw + 30, aw = 380, bx = ax + aw + 30, bw = px0 + pw - 24 - bx, h = 38, g = 7;
     const TbSpecies* sp = tp_species_of(p, s->species);
@@ -224,9 +258,11 @@ static void tp_pick_make(void)
     tp_pick_n = 0;
     if (!g) return;
     const TbGen* fairy = &tp.g[TB_GFAIRY];
-    tp_pick_list = malloc(sizeof(int) * (size_t)(g->nsp + g->nmv + g->nit + fairy->nmv + 2));
+    tp_pick_list = malloc(sizeof(int) * (size_t)(g->nsp + g->nmv + g->nit + fairy->nmv + tp.g[TB_GSAVE].nit + 2));
     if (!tp_pick_list) return;
-    if (tp_pick_kind == TPK_SPECIES) {
+    if (tp_pick_kind == TPK_FORM) {   /* (as the item lists them, its base first) */
+        for (int i = 0; i < tp_nforms; i++) if (tp_found(tp_species_of(p, tp_forms[i]) ? tp_species_of(p, tp_forms[i])->name : "?", tp_sname(p, tp_forms[i]), tp_pick_query)) tp_pick_list[tp_pick_n++] = tp_forms[i];
+    } else if (tp_pick_kind == TPK_SPECIES) {
         for (int i = 0; i < g->nsp; i++)
             if (tb_valid_species(g->sp[i].id, p->gen) && tp_found(g->sp[i].name, dl_show_as(DL_NAME, g->sp[i].name), tp_pick_query)) tp_pick_list[tp_pick_n++] = g->sp[i].id;
     } else if (tp_pick_kind == TPK_MOVE) {
@@ -235,8 +271,14 @@ static void tp_pick_make(void)
         for (int i = 0; fairy->present && i < fairy->nmv; i++)   /* the Fairy type's (they play with Gen 6 types) */
             if (g->mv_index[fairy->mv[i].id] < 0 && tp_found(fairy->mv[i].name, dl_show_as(DL_MOVE, fairy->mv[i].name), tp_pick_query)) tp_pick_list[tp_pick_n++] = fairy->mv[i].id;
     } else {
+        /* what a Pokémon of a save can carry with these settings (main.js saveEditCatalog); battle/data.txt from before it had them: the battle items */
+        const TbGen* all = tp.g[TB_GSAVE].present ? &tp.g[TB_GSAVE] : NULL;
+        TbReceiver r;
+        pk_receiver(&r);
         if (!tp_pick_query[0]) tp_pick_list[tp_pick_n++] = 0;
-        for (int i = 0; i < g->nit; i++) if (tp_found(g->it[i].name, dl_show_as(DL_ITEM, g->it[i].name), tp_pick_query)) tp_pick_list[tp_pick_n++] = g->it[i].id;
+        for (int i = 0; all && i < all->nit; i++)
+            if (!tb_hold_problem(&tp, &r, all->it[i].id) && tp_found(all->it[i].name, dl_show_as(DL_ITEM, all->it[i].name), tp_pick_query)) tp_pick_list[tp_pick_n++] = all->it[i].id;
+        for (int i = 0; !all && i < g->nit; i++) if (tp_found(g->it[i].name, dl_show_as(DL_ITEM, g->it[i].name), tp_pick_query)) tp_pick_list[tp_pick_n++] = g->it[i].id;
     }
     if (tp_pick_kind == TPK_MOVE) {
         const TbSet* ps = tp_set();
@@ -245,7 +287,7 @@ static void tp_pick_make(void)
             if (m) tp_pick_learns[m & 4095] = tb_learns(&tp, p->gen, 1, ps->species, m) != NULL;
         }
     }
-    qsort(tp_pick_list, (size_t)tp_pick_n, sizeof(int), tp_pick_name_cmp);
+    if (tp_pick_kind != TPK_FORM) qsort(tp_pick_list, (size_t)tp_pick_n, sizeof(int), tp_pick_name_cmp);
     if (tp_pick_sel >= tp_pick_n) tp_pick_sel = tp_pick_n ? tp_pick_n - 1 : 0;
 }
 
@@ -271,7 +313,7 @@ static void tp_pick_open(int kind, int slot)
     const TbSet* s = tp_set();
     tp_pick_kind = kind; tp_pick_slot = slot; tp_pick_sel = tp_pick_first = 0; tp_pick_query[0] = 0;
     tp_pick_make();
-    const int now = kind == TPK_SPECIES ? s->species : kind == TPK_MOVE ? s->moves[slot] : s->item;
+    const int now = kind == TPK_SPECIES ? s->species : kind == TPK_MOVE ? s->moves[slot] : kind == TPK_FORM ? tp_form : s->item;
     tp_open(2);
     for (int i = 0; i < tp_pick_n; i++) if (tp_pick_list[i] == now) { tp_pick_sel = i; tp_pick_first = i > 3 ? i - 3 : 0; focus[page] = 1 + (i - tp_pick_first); }
 }
@@ -284,7 +326,7 @@ static void tp_pick_row(int i, float ry, float lx, float lw)
     const int id = tp_pick_list[i];
     char d[160];
     d[0] = 0;
-    if (tp_pick_kind == TPK_SPECIES) {
+    if (tp_pick_kind == TPK_SPECIES || tp_pick_kind == TPK_FORM) {
         tp_sprite(p, id, lx + 10, ry + 1, 38);
         text(F_BODY, lx + 58, ry + 7, C->text, 255, LEFT, fit(F_BODY, tp_sname(p, id), lw - 330));
         const TbSpecies* sp = tp_species_of(p, id);
@@ -305,7 +347,7 @@ static void tp_pick_row(int i, float ry, float lx, float lw)
 
 static void tp_draw_picker(void)
 {
-    static const char* const T[3] = {"Choose a Pokémon", "Choose a move", "Choose a held item"};
+    static const char* const T[4] = {"Choose a Pokémon", "Choose a move", "Choose a held item", "Change form"};
     if (focused_kind == I_TB_PICK) tp_pick_sel = focused_arg;
     picker(600, T[tp_pick_kind], I_TB_PSEARCH, tp_pick_query, I_TB_PICK, &tp_pick_first, tp_pick_sel, tp_pick_n, tp_pick_row,
            "A  Choose     -  Search     B  Cancel");
@@ -359,6 +401,7 @@ static void tp_set_done(void)
 static int tp_step_field(int f, int dir)
 {
     TbParty* p = &tp_vparty;
+    if (f == TF_SCALE) { tp_size_set(tp_size() + dir * dir_accel); return 1; }
     if (f == TF_LEVEL) { tp_vlevel = (tp_vlevel - 1 + dir + 100) % 100 + 1; return 1; }
     TbSet* s = tp_set();
     const TbSpecies* sp = tp_species_of(p, s->species);
@@ -409,6 +452,8 @@ static void tp_field(int f)
     switch (f) {
     case TF_DONE: pk_save_edit(); return;
     case TF_LEVEL: if (se_number("Level (1 to 100)", tp_vlevel, 100, &n) && n >= 1) tp_vlevel = n; return;
+    case TF_FORM: tp_pick_open(TPK_FORM, 0); return;
+    case TF_SCALE: if (se_number("Size in percent (30 to 200)", tp_size(), TB_SIZE_MAX, &n)) tp_size_set(n); return;
     case TF_SPECIES: tp_pick_open(TPK_SPECIES, 0); return;
     case TF_ITEM: tp_pick_open(TPK_ITEM, 0); return;
     case TF_NICK: {
@@ -446,6 +491,7 @@ static void tp_picked(int id)
 {
     const TbParty* p = &tp_vparty;
     TbSet* s = tp_set();
+    if (tp_pick_kind == TPK_FORM) { tp_close(); pk_change_form(id); return; }
     if (tp_pick_kind == TPK_SPECIES) {
         const TbSet was = *s;
         tb_default_set(s, id);
@@ -479,6 +525,13 @@ static void tp_activate(int kind, int arg)
         return;
     }
     }
+}
+
+/* a touch on the size's slider (w wide), x from its left */
+static void tp_size_touch(float x, float w)
+{
+    const float at = (x - TP_SIZE_EDGE) / (w - 2 * TP_SIZE_EDGE);
+    tp_size_set(TB_SIZE_MIN + (int)roundf(fminf(1, fmaxf(0, at)) * (TB_SIZE_MAX - TB_SIZE_MIN)));
 }
 
 /* left or right on a field: 1 when it changed something */

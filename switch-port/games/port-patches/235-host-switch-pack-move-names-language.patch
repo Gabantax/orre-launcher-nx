@@ -1,0 +1,103 @@
+# why (Switch): in a German, French, Spanish or Italian game the later generations' Pokemon had their names (patch 187), but
+# the new moves (Generations 4, 6 and 7 and the Fairy type's) stayed English. make_names now takes them from the same
+# names/<code>.txt, its M lines, cut to the 12 letters a move's name has; a name the launcher shortened by hand (HYPRSPC
+# HOLE) finds its line by its letters (games/src/host/packnames.h pn_find_move). No pack, no file or no line: the English,
+# as before. Both games. The PC unchanged (__SWITCH__). Test: launcher/test/packnames-test.sh.
+diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
+--- a/host/pokemonpacks.c
++++ b/host/pokemonpacks.c
+@@ -740,33 +740,28 @@ void colo_pokemon_packs_open(int entry)
+ }
+ 
+ #ifdef __SWITCH__
+-/* (Switch) The pack Pokemon's names in the language pack's language, from names/<code>.txt beside the generations file
++/* (Switch) The pack Pokemon's and moves' names in the language pack's language, from names/<code>.txt beside the generations file
+  * (packnames.h): a name the file has is used in place of the English one, for every place the game shows it. */
+ #include "packnames.h"
+ static void translate_names(void)
+ {
+     extern const char* colo_language_code(void);   /* host/language.c: "" without a language pack */
+     const char* code = colo_language_code();
+-    if (!code || !*code || !npacked) return;
++    if (!code || !*code || (!npacked && !nmoves)) return;
+     char path[600];
+     pn_path(getenv("COLO_POKEMON_PACKS"), code, path, sizeof path);
+-    int count = 0;
+-    PnEntry* list = pn_load(path, &count);
+-    if (!list) { colo_log("pokemon packs: no names at %s, the later generations' names stay English\n", path); return; }
+     static u8* names;   /* (the translations, big-endian as the file's own names; kept: the names point into it) */
+-    if (!names) names = malloc((size_t)npacked * PN_MAX_UNITS * 2);
+-    int done = 0;
+-    for (int i = 0; names && i < npacked; i++) {
+-        const PnEntry* e = pn_find(list, count, packed[i].name, packed[i].name_n);
+-        if (!e) continue;
+-        u8* to = names + (size_t)i * PN_MAX_UNITS * 2;
+-        for (u32 k = 0; k < e->tr_n; k++) { to[k * 2] = (u8)(e->tr[k] >> 8); to[k * 2 + 1] = (u8)e->tr[k]; }
+-        packed[i].name = to;
+-        packed[i].name_n = e->tr_n;
+-        done++;
+-    }
++    if (!names) names = malloc((size_t)(npacked + nmoves) * PN_MAX_UNITS * 2);
++    int count = 0, done = 0, moves_done = 0;
++    PnEntry* list = pn_load(path, 'N', &count);
++    for (int i = 0; names && i < npacked; i++)
++        done += pn_put(pn_find(list, count, packed[i].name, packed[i].name_n), names + (size_t)i * PN_MAX_UNITS * 2, &packed[i].name, &packed[i].name_n);
++    free(list);
++    list = pn_load(path, 'M', &count);
++    for (u32 i = 0; names && i < nmoves; i++)
++        moves_done += pn_put(pn_find_move(list, count, moves[i].name, moves[i].name_n), names + (size_t)(npacked + i) * PN_MAX_UNITS * 2, &moves[i].name, &moves[i].name_n);
+     free(list);
+-    colo_log("pokemon packs: %d of %d names in %s (%s)\n", done, npacked, code, path);
++    colo_log("pokemon packs: %d of %d names and %d of %u moves in %s (%s)\n", done, npacked, moves_done, nmoves, code, path);
+ }
+ #endif
+ 
+diff --git a/host/xd/packs.c b/host/xd/packs.c
+--- a/host/xd/packs.c
++++ b/host/xd/packs.c
+@@ -1070,33 +1070,28 @@ u32 colo_pack_model(u32 index, u32 variant, gptr group, gptr resource)
+ }
+ 
+ #ifdef __SWITCH__
+-/* (Switch) The pack Pokemon's names in the language pack's language, from names/<code>.txt beside the generations file
++/* (Switch) The pack Pokemon's and moves' names in the language pack's language, from names/<code>.txt beside the generations file
+  * (packnames.h): a name the file has is used in place of the English one, for every place the game shows it. */
+ #include "../packnames.h"
+ static void translate_names(void)
+ {
+     extern const char* colo_language_code(void);   /* host/language.c: "" without a language pack */
+     const char* code = colo_language_code();
+-    if (!code || !*code || !npacked) return;
++    if (!code || !*code || (!npacked && !nmoves)) return;
+     char path[600];
+     pn_path(getenv("COLO_POKEMON_PACKS"), code, path, sizeof path);
+-    int count = 0;
+-    PnEntry* list = pn_load(path, &count);
+-    if (!list) { colo_log("pokemon packs: no names at %s, the later generations' names stay English\n", path); return; }
+     static u8* names;   /* (the translations, big-endian as the file's own names; kept: the names point into it) */
+-    if (!names) names = malloc((size_t)npacked * PN_MAX_UNITS * 2);
+-    int done = 0;
+-    for (int i = 0; names && i < npacked; i++) {
+-        const PnEntry* e = pn_find(list, count, packed[i].name, packed[i].name_n);
+-        if (!e) continue;
+-        u8* to = names + (size_t)i * PN_MAX_UNITS * 2;
+-        for (u32 k = 0; k < e->tr_n; k++) { to[k * 2] = (u8)(e->tr[k] >> 8); to[k * 2 + 1] = (u8)e->tr[k]; }
+-        packed[i].name = to;
+-        packed[i].name_n = e->tr_n;
+-        done++;
+-    }
++    if (!names) names = malloc((size_t)(npacked + nmoves) * PN_MAX_UNITS * 2);
++    int count = 0, done = 0, moves_done = 0;
++    PnEntry* list = pn_load(path, 'N', &count);
++    for (int i = 0; names && i < npacked; i++)
++        done += pn_put(pn_find(list, count, packed[i].name, packed[i].name_n), names + (size_t)i * PN_MAX_UNITS * 2, &packed[i].name, &packed[i].name_n);
++    free(list);
++    list = pn_load(path, 'M', &count);
++    for (u32 i = 0; names && i < nmoves; i++)
++        moves_done += pn_put(pn_find_move(list, count, moves[i].name, moves[i].name_n), names + (size_t)(npacked + i) * PN_MAX_UNITS * 2, &moves[i].name, &moves[i].name_n);
+     free(list);
+-    colo_log("pokemon packs: %d of %d names in %s (%s)\n", done, npacked, code, path);
++    colo_log("pokemon packs: %d of %d names and %d of %u moves in %s (%s)\n", done, npacked, moves_done, nmoves, code, path);
+ }
+ #endif
+ 

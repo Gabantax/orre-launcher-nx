@@ -1,0 +1,47 @@
+# why: the bag's item pictures are 700 small PNGs (COLO_ITEM_SPRITES). As one file they copy to the SD card at once, take
+# their own size there, and a picture (or its absence, up to three names an item) costs no search through a big folder.
+diff --git a/host/itemsprites.c b/host/itemsprites.c
+--- a/host/itemsprites.c
++++ b/host/itemsprites.c
+@@ -139,6 +139,41 @@
+     return out;
+ }
+ 
++#ifdef __SWITCH__
++/* One file with every picture (switch-port/sd-extras.js makeItemPictures) in place of a folder of 700 small ones: 'OITM', how many, then
++ * {name[40], where, size} each (little-endian), then the PNGs. The rows are read once, a picture's few hundred bytes when it
++ * is first shown. COLO_ITEM_SPRITES naming a folder works as ever. */
++static u8* pack_load(const char* path, int* w, int* h, int* n)
++{
++    typedef struct { char name[40]; u32 at, size; } Row;
++    static FILE* f;
++    static Row* rows;
++    static u32 count;
++    static int opened;
++    if (!opened) {
++        u32 head[2];
++        opened = 1;
++        f = fopen(folder(), "rb");
++        if (f && fread(head, 1, 8, f) == 8 && head[0] == 0x4D54494Fu && head[1] <= 4096 && (rows = malloc(head[1] * sizeof *rows))
++            && fread(rows, sizeof *rows, head[1], f) == head[1]) count = head[1];
++        else if (f) { colo_log("item sprites: %s isn't a file of item pictures\n", folder()); fclose(f); f = NULL; }
++    }
++    if (!f) return stbi_load(path, w, h, n, 4);
++    const char* name = strrchr(path, '/') + 1;
++    const size_t len = strcspn(name, ".");
++    for (u32 i = 0; len < sizeof rows->name && i < count; i++) {
++        if (strncmp(rows[i].name, name, len) || rows[i].name[len]) continue;
++        u8 *png = rows[i].size < 1u << 20 ? malloc(rows[i].size) : 0, *px = 0;
++        if (png && fseek(f, (long)rows[i].at, SEEK_SET) == 0 && fread(png, 1, rows[i].size, f) == rows[i].size)
++            px = stbi_load_from_memory(png, (int)rows[i].size, w, h, n, 4);
++        free(png);
++        return px;
++    }
++    return 0;
++}
++#define stbi_load(path, w, h, n, channels) pack_load(path, w, h, n)
++#endif
++
+ /* the item's picture, read once: ICON x ICON RGBA, or 0 when it has none */
+ static u8* picture(u32 item)
+ {

@@ -1,14 +1,16 @@
-/* The Saves page's Import tab: the PC launcher's "Choose .gci file" (save/gciimport.c). A Switch has no file dialog, so the
+/* The Saves page's Import / Export tab: the PC launcher's "Choose .gci file" and "Export .gci file" (save/gciimport.c). A Switch has no file dialog, so the
  * player copies the .gci to <orre-launcher>/gci on the SD card (one folder for both games) and picks it from this list. It
- * goes into the save in use (Your saves), which is backed up first. Part of launcher.c. */
+ * goes into the save in use (Your saves), which is backed up first. Export puts the save in use into the same folder, under a
+ * name of its own. Part of launcher.c. */
 #include "gciimport.h"
 
 #define GCI_DIR ORRE_DIR "/gci"
 #define GCI_FILES 32
-#define GCI_ROWS 4
+#define GCI_ROWS 3
 typedef struct { char name[96], why[GCI_WHY], sub[360], trainer[32]; int ok, damaged; } GciFile;
 static GciFile gci_files[GCI_FILES];
 static int gci_n, gci_first, gci_pick;
+static char gci_result[700];   /* what the last export said (the PC's line under its button) */
 
 static int gci_by_name(const void* a, const void* b) { return strcmp(((const GciFile*)a)->name, ((const GciFile*)b)->name); }
 
@@ -81,6 +83,47 @@ static void gci_do_import(void)
     slots_list();
 }
 
+/* a file's time as the console's clock shows it, in seconds since 2000 began (a GameCube's clock has no time zone) */
+static uint32_t gci_clock(time_t t)
+{
+    TimeCalendarTime cal; TimeCalendarAdditionalInfo info;
+    if (R_SUCCEEDED(timeToCalendarTimeWithMyRule((u64)t, &cal, &info))) {
+        struct tm tm = {.tm_year = cal.year - 1900, .tm_mon = cal.month - 1, .tm_mday = cal.day, .tm_hour = cal.hour, .tm_min = cal.minute, .tm_sec = cal.second};
+        t = mktime(&tm);   /* (newlib's zone is UTC) */
+    }
+    return t > 946684800 ? (uint32_t)(t - 946684800) : 0;
+}
+
+static void gci_do_export(void)
+{
+    char card[360], dat[420], why[GCI_WHY];
+    GciExport x;
+    gci_result[0] = 0;
+    snprintf(card, sizeof card, "%s", SAVES);
+    if (!gci_export(card, this_xd(), gci_clock, GCI_DIR, &x, why)) { say("%s", why); return; }
+    colo_log("launcher: exported %s as %s\n", card, x.file);
+    /* what the PC says with it (renderer.js) */
+    char* o = gci_result;
+    size_t n = sizeof gci_result, k;
+#define ADD(...) do { k = (size_t)snprintf(o, n, __VA_ARGS__); if (k >= n) k = n - 1; o += k; n -= k; } while (0)
+    if (x.trainer[0]) ADD(TRF("Exported %s's save to %s."), x.trainer, x.file); else ADD(TRF("Exported the save to %s."), x.file);
+    if (x.damaged) ADD(" %s", TR("Its newest progress could not be read, so the game will load the copy before it."));
+    TbSave s;
+    snprintf(dat, sizeof dat, "%s/%s", card, card_save_file());
+    if (tb_save_read(dat, this_xd(), &s, why, sizeof why) == 1) {
+        const int retail = this_xd() ? 8 : 3;
+        int extra = 0;
+        for (int b = retail; b < s.nbox; b++) for (int i = 0; i < TB_BOX; i++) extra += s.box[b].mon[i].species != 0;
+        if (s.randomized) ADD(" %s", TR("This is a randomizer run: your team comes with it, but Dolphin plays the rest as the normal game."));
+        if (extra) ADD(" ");
+        if (extra == 1) ADD(TRF("Dolphin's game has %d PC boxes, so the Pokémon in boxes %d to 32 is not in this file."), retail, retail + 1);
+        else if (extra) ADD(TRF("Dolphin's game has %d PC boxes, so the %d Pokémon in boxes %d to 32 are not in this file."), retail, extra, retail + 1);
+        tb_save_free(&s);
+    }
+#undef ADD
+    gci_scan();   /* (it is in the list now) */
+}
+
 static void draw_gci(float x, float y, float w, float bottom)
 {
     group_title(x, y, "Import a Dolphin save");
@@ -106,5 +149,11 @@ static void draw_gci(float x, float y, float w, float bottom)
         snprintf(more, sizeof more, TRF("%d-%d of %d"), gci_first + 1, gci_first + GCI_ROWS, gci_n);
         text(F_TINY, x + w - 20, y - 26, C->muted, 255, RIGHT, more);
     }
-    (void)bottom;
+    y += gh + 16;
+    group_title(x, y, "Export to Dolphin");
+    y += 26;
+    group_box(x, y, w, fminf(116, bottom - 12 - y));
+    text_wrap(F_SMALL, x + 20, y + 12, w - 280, C->muted, 255, "Saves your game as a .gci file to carry on in Dolphin. Your save here stays as it is.", 1);
+    text_wrap(F_SMALL, x + 20, y + 40, w - 280, C->label, 255, gci_result, 1);
+    button(I_GCI_EXPORT, 0, x + w - 20 - 220, y + 12, 220, 46, "Export .gci file", 1);
 }

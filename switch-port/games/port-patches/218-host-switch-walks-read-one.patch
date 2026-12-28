@@ -1,0 +1,55 @@
+# why: the file of every Pokemon's walk (COLO_POKEMON_WALKS) is 30 MB with the 3DS models; reading it whole stops the game for
+# about a second on the Switch and keeps the memory. Only its rows are read (17 KB), and the walk of the Pokemon that follows.
+diff --git a/host/follower.c b/host/follower.c
+--- a/host/follower.c
++++ b/host/follower.c
+@@ -238,9 +238,15 @@
+     walks = NULL;
+     walks_n = walks_count = 0;
+     FILE* f = found ? fopen(path, "rb") : NULL;
++#ifdef __SWITCH__   /* only the rows: walks_find reads the one walk it needs */
++    const u32 n = (u32)size, rows = n < 16 + 4095 * 16 ? n : 16 + 4095 * 16;
++    u8* d = f && size > 16 && size < 0x40000000 ? malloc(rows) : NULL;
++    if (d && fread(d, 1, rows, f) == rows && be32(d) == 0x43574C4Bu && be32(d + 4) == 1 && be32(d + 8) <= (rows - 16) / 16) {
++#else
+     u8* d = f && size > 16 && size < 0x40000000 ? malloc((size_t)size) : NULL;
+     const u32 n = (u32)size;
+     if (d && fread(d, 1, n, f) == n && be32(d) == 0x43574C4Bu && be32(d + 4) == 1 && be32(d + 8) <= (n - 16) / 16) {
++#endif
+         walks = d; walks_n = n; walks_count = be32(d + 8);
+         colo_log("follower: walks of %u models\n", walks_count);
+     } else { free(d); if (f) colo_log("follower: %s isn't a walks file\n", path); }
+@@ -248,6 +254,20 @@
+     return 1;
+ }
+ 
++#ifdef __SWITCH__
++/* the walk at `at`, kept until the next one is read (the lead's, which is read again with it) */
++static const u8* walk_read(u32 at, u32 n)
++{
++    static u8* kept;
++    free(kept);
++    kept = malloc(n);
++    FILE* f = kept ? fopen(getenv("COLO_POKEMON_WALKS"), "rb") : NULL;
++    const int ok = f && fseek(f, (long)at, SEEK_SET) == 0 && fread(kept, 1, n, f) == n;
++    if (f) fclose(f);
++    if (!ok) { free(kept); kept = NULL; }
++    return kept;
++}
++#endif
+ static const u8* walks_find(u64 hash, u32 joints, u32* out_n)
+ {
+     u32 lo = 0, hi = walks_count;
+@@ -260,7 +280,12 @@
+         else {
+             const u32 at = be32(r + 8), n = be32(r + 12);
+             if (at > walks_n || n > walks_n - at || n < BLOB_HEAD) return NULL;
++#ifdef __SWITCH__
++            const u8* b = walk_read(at, n);
++            if (!b) return NULL;
++#else
+             const u8* b = walks + at;
++#endif
+             const u32 size = be32(b + 0x38), relocs = be32(b + 0x3C);
+             if (size > n - BLOB_HEAD || relocs > (n - BLOB_HEAD - size) / 4 || be32(b + 0x14) != joints) return NULL;
+             *out_n = n;

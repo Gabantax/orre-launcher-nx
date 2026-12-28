@@ -19,7 +19,7 @@ diff --git a/ext/sms_gx/CMakeLists.txt b/ext/sms_gx/CMakeLists.txt
 diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
 --- a/ext/sms_gx/src/gx_internal.h
 +++ b/ext/sms_gx/src/gx_internal.h
-@@ -404,6 +404,13 @@ void encodeBlock(int format, const uint8_t* rgba, uint8_t* out);
+@@ -405,6 +405,14 @@ void encodeBlock(int format, const uint8_t* rgba, uint8_t* out);
  // (0 A, 1 B, 2 X, 3 Y, 4 Z, 5 L, 6 R, 7 C-stick) in the style shown now, with
  // that style's id in *style; null to keep the game's own picture.
  const uint8_t* promptImage(int glyph, int* style);
@@ -29,6 +29,7 @@ diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
 +bool switchButtonsSize(uint32_t w, uint32_t h);
 +int switchButtonsScale();
 +bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rgba, std::vector<uint8_t>& out);
++bool switchButtonsOriginal();  // the games' own buttons are to be shown (a setting, at any time)
 +#endif
  
  // ---------------------------------------------------------------- shaders (gx_shader.cpp)
@@ -111,7 +112,7 @@ diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
 +#endif
      }
 +#ifdef __SWITCH__
-+    if (e.buttons) {  // before a texture pack's replacement: that one shows the GameCube's buttons
++    if (e.buttons && !switchButtonsOriginal()) {  // before a texture pack's replacement: that one shows the GameCube's buttons
 +        glcBindTexture(map, e.buttons);
 +        // always smooth, whatever the game asks: it draws its menus texel for pixel with the nearest texel, and this
 +        // picture is twice the size on a screen 1.5 to 2.25 times the game's (nearest showed the buttons pixelated)

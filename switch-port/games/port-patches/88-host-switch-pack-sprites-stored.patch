@@ -1,8 +1,8 @@
 diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 --- a/host/pokemonpacks.c
 +++ b/host/pokemonpacks.c
-@@ -438,6 +438,23 @@ static void extend_toc(int entry)
-     free(f);
+@@ -463,6 +463,23 @@ static u8* grow_tail(u8* tail, u32* cap, u32 need)
+     return grown;
  }
  
 +#ifdef __SWITCH__
@@ -25,7 +25,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
  /* An archive with more entries: a bigger table of contents (retail's, then a longer list, the new records and their names),
   * the disc's entries after it, moved along by as much, then the new ones and the trailer again. */
  static void extend_archive(int entry, int sprite)
-@@ -474,7 +491,7 @@ static void extend_archive(int entry, int sprite)
+@@ -500,7 +517,7 @@ static void extend_archive(int entry, int sprite)
          if (!id) continue;
          const u8* data = p->asset[sprite + s];
          u32 raw_n = p->asset_n[sprite + s], stored_n = 0;
@@ -33,8 +33,8 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 +        u8* stored = sprite_store(data, raw_n, &stored_n);
          if (!stored) continue;
          u32 place = align(tail_n, 0x20);
-         tail = realloc(tail, place + stored_n);
-@@ -497,7 +514,7 @@ static void extend_archive(int entry, int sprite)
+         u8* next_tail = grow_tail(tail, &tail_cap, place + stored_n);
+@@ -525,7 +542,7 @@ static void extend_archive(int entry, int sprite)
              u16 sp = 0, fm = 0;
              const u8* data = id ? colo_pack_form_face_data(i, &raw_n, &sp, &fm) : NULL;
              if (!data || !raw_n) continue;
@@ -42,8 +42,8 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 +            u8* stored = sprite_store(data, raw_n, &stored_n);
              if (!stored) continue;
              u32 place = align(tail_n, 0x20);
-             tail = realloc(tail, place + stored_n);
-@@ -522,7 +539,7 @@ static void extend_archive(int entry, int sprite)
+             u8* next_tail = grow_tail(tail, &tail_cap, place + stored_n);
+@@ -552,7 +569,7 @@ static void extend_archive(int entry, int sprite)
              if (!id || (s && id == colo_pack_form_box_get_id(i, 0))) continue;
              const u8* data = colo_pack_form_box_body(i, s, &raw_n, &sp, &fm);
              if (!data || !raw_n) continue;
@@ -51,4 +51,4 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 +            u8* stored = sprite_store(data, raw_n, &stored_n);
              if (!stored) continue;
              u32 place = align(tail_n, 0x20);
-             tail = realloc(tail, place + stored_n);
+             u8* next_tail = grow_tail(tail, &tail_cap, place + stored_n);

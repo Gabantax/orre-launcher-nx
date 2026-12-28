@@ -1,8 +1,9 @@
 /* gci-save.js in C (gciimport.h). Function for function: convertGci, convertOtherGci, gciSizeError, newestPlain, summary,
- * importGci. Change this when that file changes, and run launcher/test/gci-test.sh. */
+ * importGci, gciHeader, readCardSaveFor, writeGci. Change this when that file changes, and run launcher/test/gci-test.sh. */
 #include "gciimport.h"
 #include "bytes.h"
 #include "colo_sha1.h"
+#include "words.h"
 #include "fsutil.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -34,7 +35,7 @@ static const struct { const char* name; const char* game; const char* title; int
     { "PokemonXD", "GXXE01", "Pok\xc3\xa9mon XD: Gale of Darkness", 43 },
 };
 
-#define FAIL(...) do { snprintf(why, GCI_WHY, __VA_ARGS__); return 0; } while (0)
+#define FAIL(text, ...) do { snprintf(why, GCI_WHY, words(text), ##__VA_ARGS__); return 0; } while (0)   /* (in the menu language) */
 
 
 /* 1234567 -> "1,234,567" (toLocaleString('en-US')) */
@@ -98,13 +99,13 @@ static int unscramble(const uint8_t* slot, uint8_t* plain)
 }
 
 /* the slot the game will load (the newest whose hash holds): its trainer and party into `out` */
-static int read_progress(const uint8_t* data, GciSave* out, char why[GCI_WHY])
+static int read_progress(const uint8_t* data, const char* fix, GciSave* out, char why[GCI_WHY])
 {
     int order[SLOTS], n = 0;
     int32_t count[SLOTS];
     for (int i = 0; i < SLOTS; i++) {
         const uint8_t* slot = data + SLOT_START + (size_t)i * SLOT_SIZE;
-        if (!header_valid(slot)) FAIL("This save is damaged: the game would not open it. Export the save again from Dolphin.");
+        if (!header_valid(slot)) FAIL("This save is damaged: the game would not open it. %s", fix);
         count[i] = (int32_t)be32(slot + 4);
         if (count[i] <= 0) continue;
         int at = n++;                       /* newest first, equal counts in card order */
@@ -124,7 +125,7 @@ static int read_progress(const uint8_t* data, GciSave* out, char why[GCI_WHY])
         return 1;
     }
     free(plain);
-    FAIL("This save is damaged: none of its three copies can be read. Export the save again from Dolphin.");
+    FAIL("This save is damaged: none of its three copies can be read. %s", fix);
 }
 
 /* `bytes` holds the file's first min(length, HEADER + SIZE) bytes */
@@ -155,7 +156,7 @@ static int convert(const uint8_t* bytes, size_t length, int xd, GciSave* out, ch
 
     const uint8_t* data = bytes + HEADER;
     out->size = (size_t)want * BLOCK;
-    if (!xd && !read_progress(data, out, why)) return 0;
+    if (!xd && !read_progress(data, words("Export the save again from Dolphin."), out, why)) return 0;
     out->data = malloc(out->size);
     if (!out->data) FAIL("Not enough memory to read the save.");
     memcpy(out->data, data, out->size);
@@ -259,5 +260,69 @@ int gci_import(const GciSave* s, const char* card_dir, int (*backup)(const char*
     for (int i = 0; i < 2; i++) { remove(temp[i]); free(original[i]); }
     if (!ok) FAIL("%s", restored ? "Importing failed, and your save is as it was: is the SD card full?"
                                  : "Import failed and could not restore every file. Your saves from before are in the newest backup.");
+    return 1;
+}
+
+int gci_export(const char* card_dir, int xd, uint32_t (*clock)(time_t modified), const char* to, GciExport* out, char why[GCI_WHY])
+{
+    const char* const FIX = words("Restore a backup from the Saves tab, then try again.");
+    xd = xd != 0;
+    memset(out, 0, sizeof *out);
+    const char* name = GAMES[xd].name;
+    const size_t size = (size_t)GAMES[xd].blocks * BLOCK;
+    char path[600], temp[700];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/%s.dat", card_dir, name);
+    fs_recover(path);
+    if (stat(path, &st)) FAIL("There is no %s save to export yet.", GAMES[xd].title);
+    size_t n = 0, sn = 0;
+    uint8_t* data = (uint8_t*)fs_read_all(path, &n);
+    if (!data) FAIL("Could not read the file.");
+    if (n != size) { free(data); FAIL("This save is damaged: it isn't the size the game writes. %s", FIX); }
+    GciSave s = {0};
+    if (!xd && !read_progress(data, FIX, &s, why)) { free(data); return 0; }
+    snprintf(out->trainer, sizeof out->trainer, "%s", s.trainer);
+    out->damaged = s.damaged;
+
+    uint8_t h[HEADER] = {0};
+    memcpy(h, GAMES[xd].game, 6);
+    h[6] = 0xff;
+    h[7] = 2;                               /* banner format */
+    memcpy(h + 8, name, strlen(name));
+    put32(h + 0x28, clock(st.st_mtime));
+    put32(h + 0x2c, 0x40);                  /* icon address */
+    put16(h + 0x30, 0x5555);                /* icon format */
+    put16(h + 0x32, 0xaaaa);                /* icon speed */
+    h[0x34] = 0x1c;                         /* public, no copy, no move, as the game sets it */
+    put16(h + 0x36, 5);                     /* the first block after a card's system blocks */
+    put16(h + 0x38, (unsigned)GAMES[xd].blocks);
+    put16(h + 0x3a, 0xffff);
+    if (xd) {                               /* (its icon and comment, as the game told the card) */
+        snprintf(path, sizeof path, "%s/%s.stat", card_dir, name);
+        uint8_t* stat_file = (uint8_t*)fs_read_all(path, &sn);
+        if (stat_file && sn >= 0x3c) { h[7] = stat_file[0x2e]; memcpy(h + 0x2c, stat_file + 0x30, 8); memcpy(h + 0x3c, stat_file + 0x38, 4); }
+        free(stat_file);
+    }
+
+    /* Dolphin's name for it, numbered when there is one already: nothing is written over */
+    mkdir(to, 0755);
+    int k = 1;
+    for (; k < 100; k++) {
+        if (k == 1) snprintf(out->file, sizeof out->file, "01-%.4s-%s.gci", GAMES[xd].game, name);
+        else snprintf(out->file, sizeof out->file, "01-%.4s-%s-%d.gci", GAMES[xd].game, name, k);
+        snprintf(path, sizeof path, "%s/%s", to, out->file);
+        if (stat(path, &st)) break;
+    }
+    if (k == 100) { free(data); FAIL("There are already 99 exports in %s: move some away first.", to); }
+    snprintf(temp, sizeof temp, "%s/.%s.export", to, out->file);
+    FILE* f = fopen(temp, "wb");
+    int ok = f && fwrite(h, 1, HEADER, f) == HEADER && fwrite(data, 1, size, f) == size;
+    if (f && fclose(f)) ok = 0;
+    uint8_t* back = ok ? (uint8_t*)fs_read_all(temp, &n) : NULL;   /* (what the SD card holds, before it gets its name) */
+    ok = back && n == HEADER + size && !memcmp(back, h, HEADER) && !memcmp(back + HEADER, data, size);
+    free(back);
+    free(data);
+    if (ok) ok = fs_replace(temp, path);
+    if (!ok) { remove(temp); FAIL("Exporting failed: is the SD card full?"); }
     return 1;
 }

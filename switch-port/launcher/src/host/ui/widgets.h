@@ -98,8 +98,10 @@ static void ui_dialog_draw(const UiDialog* d)
 {
     fill(0, 0, 1280, 720, 0x000000, 225);
     wrap_center = 1;
-    const float h = text_wrap(F_H2, 0, 0, 840, 0, 0, d->text, 0);
-    text_wrap(F_H2, 220, d->yes.y - 40 - h, 840, C->text, 255, d->text, 1);
+    float h = text_wrap(F_H2, 0, 0, 840, 0, 0, d->text, 0);
+    const int font = h > d->yes.y - 60 ? F_LABEL : F_H2;   /* (a long one, the randomizer's: smaller, so it stays on the screen) */
+    if (font != F_H2) h = text_wrap(font, 0, 0, 840, 0, 0, d->text, 0);
+    text_wrap(font, 220, d->yes.y - 40 - h, 840, C->text, 255, d->text, 1);
     wrap_center = 0;
     static const char* const word[2] = {"Yes", "Cancel"};
     for (int i = 0; i < 2; i++) {

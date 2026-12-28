@@ -18,6 +18,7 @@ typedef struct {
                                   * its evolution lines are worded in the menu language, which only that thread sets) */
     char save[460]; int xd;      /* the save, as the Pokémon page reads it (pk_read) */
     long long save_size, save_mtime; int save_state; TbSave save_read; char save_why[200];
+    TbRun run; int run_ok;       /* its randomizer run (randpage.h rz_save_run) */
     char backups[320];           /* the game's backups folder: the manifests go into bk_cache */
     int disc_done, save_done;
 } BlGame;
@@ -51,6 +52,7 @@ static void bl_save(BlGame* g)
     if (g->save[0] && !bl_quit() && !stat(g->save, &st)) {
         g->save_size = (long long)st.st_size; g->save_mtime = (long long)st.st_mtime;
         g->save_state = tb_save_read(g->save, g->xd, &g->save_read, g->save_why, sizeof g->save_why);
+        g->run_ok = tb_run_read(g->save, g->xd, &g->run) ? 1 : -1;
     } else g->save_state = -100;   /* (not read: the page reads it) */
     bl_set(&g->save_done);
 }
@@ -61,7 +63,7 @@ static void bl_gens(void)
     DIR* d = bl_quit() ? NULL : opendir(ORRE_DIR "/generations");
     for (struct dirent* e; d && (e = readdir(d));) {   /* (dexpage.h dp_files' rule) */
         const size_t l = strlen(e->d_name);
-        if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7))) continue;
+        if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7)) || strstr(e->d_name, "-packs")) continue;
         snprintf(f, sizeof f, ORRE_DIR "/generations/%s", e->d_name);
         struct stat st;
         if (stat(f, &st) || st.st_size < most || (st.st_size == most && bl.gens[0] && strcmp(f, bl.gens) > 0)) continue;
@@ -149,6 +151,19 @@ static int bl_take_save(const char* path, int xd, long long size, long long mtim
         *out = g->save_read; *state = g->save_state;
         snprintf(why, wn, "%s", g->save_why);
         g->save_state = -100;   /* (taken) */
+        return 1;
+    }
+    return 0;
+}
+/* rz_save_run: the save's randomizer run as the thread read it, while it is still the same file (0: the caller reads it) */
+static int bl_run(const char* path, int xd, int* exists, TbRun* run)
+{
+    struct stat st;
+    for (int i = 0; i < bl.ng; i++) {
+        const BlGame* g = &bl.g[i];
+        if (!bl_done(&g->save_done) || !g->run_ok || g->xd != xd || strcmp(g->save, path)) continue;
+        if (stat(path, &st) || (long long)st.st_size != g->save_size || (long long)st.st_mtime != g->save_mtime) return 0;
+        *exists = g->run_ok == 1; *run = g->run;
         return 1;
     }
     return 0;

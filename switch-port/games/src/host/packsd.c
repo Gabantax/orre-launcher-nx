@@ -7,7 +7,10 @@
  * model's archive is made when the game opens its file (the packs' open hook, before DVDFastOpen reads its size), from
  * the model read from the SD card then (or by the prefetch thread, at a battle's start: the parties' Pokemon), and
  * kept up to a memory cap; one let go is made again into the same place on the disc when it is opened again.
- * Port patch 198-host-switch-packs-models-on-sd. */
+ * Port patch 198-host-switch-packs-models-on-sd.
+ * COLO_POKEMON_LOOKS=<file>[;<file>...] (the launcher's Pokemon models rows, sd-extras.js): files of the same kind whose
+ * models, pictures and cries are laid over that file's as it is read (merge, below), so one file of them serves every
+ * choice of rules and generations. */
 #if defined(__SWITCH__) || defined(COLO_PACKSD_TEST)
 #include "packsd.h"
 #include <malloc.h>
@@ -32,18 +35,22 @@ static void put32(u8* p, u32 v) { p[0] = (u8)(v >> 24); p[1] = (u8)(v >> 16); p[
 static u64 align4(u64 v) { return (v + 3) & ~3ull; }
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
-/* ---- the file: one handle, reads at an offset under a lock (the game's thread and the prefetch thread) ---- */
+/* ---- the files (0: COLO_POKEMON_PACKS, then COLO_POKEMON_LOOKS'): one handle each, reads at an offset under a lock (the
+ * game's thread and the prefetch thread). sd, sd_n: the one being walked at the start ---- */
+enum { MAX_FILES = 8 };
+static struct { FILE* f; u64 n; } files[MAX_FILES];
 static FILE* sd;
 static u64 sd_n;
 static pthread_mutex_t io_lock = PTHREAD_MUTEX_INITIALIZER;
-static int sd_pread(void* dst, u64 off, u32 n)
+static int file_pread(FILE* f, u64 size, void* dst, u64 off, u32 n)
 {
-    if (!sd || off > sd_n || n > sd_n - off) return 0;
+    if (!f || off > size || n > size - off) return 0;
     pthread_mutex_lock(&io_lock);
-    int ok = fseeko(sd, (off_t)off, SEEK_SET) == 0 && fread(dst, 1, n, sd) == n;
+    int ok = fseeko(f, (off_t)off, SEEK_SET) == 0 && fread(dst, 1, n, f) == n;
     pthread_mutex_unlock(&io_lock);
     return ok;
 }
+static int sd_pread(void* dst, u64 off, u32 n) { return file_pread(sd, sd_n, dst, off, n); }
 /* memory for a read of the file service: whole pages of its own. While the service writes into pages the kernel takes
  * them from the process, and another thread touching a neighbour on one of them faults (CLAUDE.md, patch 163) */
 static u8* page_alloc(u32 n) { return memalign(0x1000, ((size_t)n + 0xFFF) & ~(size_t)0xFFF); }
@@ -214,7 +221,7 @@ static void index_write(const char* ipath, u8* key, const u8* img, u32 n)
 
 void port_boost(int on);   /* (host/horizon.c: the shader screen's clocks) */
 static u8* scan(FILE* f, long long n, u32* out_n);
-u8* colo_packsd_read(const char* path, FILE* f, long long n, u32* out_n)
+static u8* read_one(const char* path, FILE* f, long long n, u32* out_n)
 {
     const double t0 = now_ms();
     sd = f; sd_n = (u64)n;
@@ -233,6 +240,242 @@ u8* colo_packsd_read(const char* path, FILE* f, long long n, u32* out_n)
     port_boost(0);
     if (img && keyed) index_write(ipath, key, img, *out_n);
     return img;
+}
+
+/* ---- the files of COLO_POKEMON_LOOKS over the packs file's image ----
+ * All of them are laid out as src/pokemon-packs.js compile makes them; an entry's key is its species and form. Of a
+ * looks file only what a Pokemon looks and sounds like is taken, the first file's that has it before a later one's and
+ * the packs file's own:
+ *   SPEC  of the species the packs file has: the six blobs, with the row's model id (and no longer Substitute's doll)
+ *         where it has a model; its names, stats, moves stay the packs file's. Without a model, the pictures it has.
+ *   LOOK, FORM, FFAC, FBOX, CRYS, ICON  entries in the packs file's place, or added: only of the game's own species and
+ *         those the packs file has. A female model only from the file the Pokemon's own model is from (as the PC's
+ *         formModels: no 3DS female beside a Battle Revolution male). */
+enum { TAG_FFAC = 0x46464143, TAG_FBOX = 0x46424F58, TAG_CRYS = 0x43525953, TAG_ICON = 0x49434F4E,
+       FEMALE = 0x8000, SP_PKX = 0x2C, DOLL = 1, KINDS = 7, MAX_CHUNKS = 64 };
+static const u32 KIND[KINDS] = { TAG_SPEC, TAG_CRYS, TAG_FORM, TAG_FFAC, TAG_FBOX, TAG_ICON, TAG_LOOK };
+typedef struct { const u8* p; u32 n, key; } Entry;
+typedef struct { Entry* e; u32 n; const u8* tail; u32 tail_n; } List;   /* (tail: what follows a chunk's last entry) */
+typedef struct { u8* d; u32 n; List list[KINDS]; } Image;
+
+static int step(u64 n, u64* at, u64 add) { *at = align4(*at + add); return *at <= n; }
+static int step_blob(const u8* c, u64 n, u64* at) { return *at + 4 <= n && step(n, at, 4 + (u64)be32(c + *at)); }
+static int step_icons(const u8* c, u64 n, u64* at, u32 pixels)
+{
+    for (int i = 0; i < 2; i++) {
+        if (*at + 4 > n) return 0;
+        const u32 colours = be16(c + *at);
+        if (!step(n, at, 4 + colours * 2u) || (colours && !step(n, at, pixels))) return 0;
+    }
+    return 1;
+}
+/* one entry at *at: its key, *at past it */
+static int entry_end(u32 tag, const u8* c, u64 n, u64* at, u32* key)
+{
+    const u64 a = *at;
+    if (a + 4 > n) return 0;
+    *key = (u32)be16(c + a) << 16 | (tag == TAG_SPEC || tag == TAG_LOOK || tag == TAG_ICON ? 0 : be16(c + a + 2));
+    switch (tag) {
+    case TAG_SPEC:
+        if (a + 8 > n || !step(n, at, 8 + SPECIES_SIZE + be16(c + a + 4) * 2u)) return 0;
+        for (int i = 0; i < ASSETS; i++) if (!step_blob(c, n, at)) return 0;
+        return 1;
+    case TAG_CRYS: return a + 12 <= n && step(n, at, 12 + (u64)be32(c + a + 8) * 2);
+    case TAG_FFAC: return a + 8 <= n && step(n, at, 8 + be16(c + a + 4) * 2u) && step_blob(c, n, at);
+    case TAG_ICON: return step(n, at, 4) && step_icons(c, n, at, (u32)c[a + 2] * c[a + 3]);
+    }
+    if (!step(n, at, 4) || !step_blob(c, n, at) || !step_blob(c, n, at)) return 0;   /* LOOK, FORM, FBOX */
+    if (tag != TAG_FBOX) return 1;
+    if (*at + 4 > n) return 0;
+    const u8* size = c + *at;
+    return step(n, at, 4) && (!size[0] || !size[1] || step_icons(c, n, at, (u32)size[0] * size[1]));
+}
+static int lists_read(Image* im)
+{
+    const u32 chunks = im->n >= 16 ? be32(im->d + 8) : MAX_CHUNKS + 1;
+    u64 at = 16;
+    if (chunks > MAX_CHUNKS) return 0;
+    for (u32 c = 0; c < chunks; c++) {
+        if (at + 8 > im->n || be32(im->d + at + 4) > im->n - at - 8) return 0;
+        const u32 tag = be32(im->d + at), size = be32(im->d + at + 4);
+        const u8* d = im->d + at + 8;
+        at = align4(at + 8 + size);
+        for (int k = 0; k < KINDS; k++) if (KIND[k] == tag) {
+            const u32 count = size >= 4 ? be32(d) : 0;
+            List* l = &im->list[k];
+            if (size < 4 || count > size / 4 || l->tail || !(l->e = calloc(count + 1, sizeof *l->e))) return 0;
+            u64 q = 4;
+            for (; l->n < count; l->n++) {
+                Entry* e = &l->e[l->n];
+                e->p = d + q;
+                const u64 from = q;
+                if (!entry_end(tag, d, size, &q, &e->key)) return 0;
+                e->n = (u32)(q - from);
+            }
+            l->tail = d + q; l->tail_n = size - (u32)q;
+        }
+    }
+    return 1;
+}
+static const Entry* entry_of(const Image* im, int kind, u32 key)
+{
+    for (u32 i = 0; i < im->list[kind].n; i++) if (im->list[kind].e[i].key == key) return &im->list[kind].e[i];
+    return NULL;
+}
+static u8* put(Out* o, const u8* p, u64 n) { u8* q = out_room(o, n); if (q && n) memcpy(q, p, n); return q; }
+/* blobs copied, the stubs among them naming their file (its place in files[], the offset's top byte) */
+static int put_blobs(Out* o, const u8* p, int blobs, int file, u32* n)
+{
+    u32 at = 0;
+    for (int i = 0; i < blobs; i++) {
+        const u32 size = be32(p + at), all = (u32)align4(4 + (u64)size);
+        u8* q = put(o, p + at, all);
+        if (!q) return 0;
+        if (colo_packsd_is_stub(q + 4, size)) q[4 + 8] = (u8)file;
+        at += all;
+    }
+    *n = at;
+    return 1;
+}
+static int put_entry(Out* o, int kind, const Entry* e, int file)
+{
+    u32 head = KIND[kind] == TAG_SPEC ? (u32)align4(8 + SPECIES_SIZE + be16(e->p + 4) * 2u) : 4, n = 0;
+    if (KIND[kind] != TAG_SPEC && KIND[kind] != TAG_FORM && KIND[kind] != TAG_LOOK) return put(o, e->p, e->n) != NULL;
+    return put(o, e->p, head) && put_blobs(o, e->p + head, KIND[kind] == TAG_SPEC ? ASSETS : 2, file, &n);
+}
+/* a species of the packs file with a looks file's looks (e: 0's, l: file's) */
+static int put_species(Out* o, const Entry* e, const Entry* l, int file)
+{
+    const u32 head = (u32)align4(8 + SPECIES_SIZE + be16(e->p + 4) * 2u), lhead = (u32)align4(8 + SPECIES_SIZE + be16(l->p + 4) * 2u);
+    const u8 *own = e->p + head, *look = l->p + lhead;
+    const int model = be32(look) != 0;
+    u8* q = put(o, e->p, head);
+    if (!q) return 0;
+    if (model) { q[7] &= (u8)~DOLL; memcpy(q + 8 + SP_PKX, look - lhead + 8 + SP_PKX, 4); }
+    for (int a = 0; a < ASSETS; a++) {
+        const int from_look = model || be32(look);
+        u32 n = 0;
+        if (!put_blobs(o, from_look ? look : own, 1, from_look ? file : 0, &n)) return 0;
+        look += align4(4 + (u64)be32(look)); own += align4(4 + (u64)be32(own));
+    }
+    return 1;
+}
+/* the file a species' model is from: the first looks file with one (its SPEC only for a species the packs file has),
+ * else the packs file (0), or -1: the disc's */
+static int model_from(const Image* im, int n, u32 species)
+{
+    const u32 key = species << 16;
+    const Entry* own = entry_of(&im[0], 0, key);
+    for (int k = 1; k <= n; k++) {
+        const int f = k % n;   /* (the looks files, then the packs file) */
+        const Entry* s = own ? entry_of(&im[f], 0, key) : NULL;
+        if (s && be32(s->p + align4(8 + SPECIES_SIZE + be16(s->p + 4) * 2u))) return f;
+        if (!own && entry_of(&im[f], KINDS - 1, key)) return f;
+    }
+    return -1;
+}
+/* whether a file's entry may be taken at all */
+static int wanted(const Image* im, int n, int kind, const Entry* e, int file)
+{
+    const u32 species = e->key >> 16;
+    if (KIND[kind] == TAG_SPEC) return 1;
+    const int own = species >= 1 && species <= 411 && (species < 252 || species > 276);
+    if (!own && !entry_of(&im[0], 0, species << 16)) return 0;
+    if (KIND[kind] != TAG_LOOK && KIND[kind] != TAG_ICON && (e->key & 0xFFFF) == FEMALE) {
+        const int from = model_from(im, n, species);
+        if (from >= 0 && from != file) return 0;
+    }
+    return 1;
+}
+/* the file whose entry of a key is taken: the first looks file's, else the packs file's; -1: none's */
+static int entry_from(const Image* im, int n, int kind, u32 key)
+{
+    for (int k = 1; k <= n; k++) {
+        const Entry* e = entry_of(&im[k % n], kind, key);
+        if (e && wanted(im, n, kind, e, k % n)) return k % n;
+    }
+    return -1;
+}
+/* a chunk of the packs file's entries in their order, then what the looks files add; 2: written, 1: nothing in it */
+static int put_kind(Out* o, const Image* im, int n, int kind)
+{
+    const u64 head = o->n;
+    u32 count = 0;
+    if (!out_room(o, 12)) return 0;
+    for (int f = 0; f < n; f++) {
+        const List* l = &im[f].list[kind];
+        if (f && KIND[kind] == TAG_SPEC) break;
+        for (u32 i = 0; i < l->n; i++) {
+            const Entry* e = &l->e[i];
+            const int from = entry_from(im, n, kind, e->key);
+            if (from < 0 || (f && (from != f || entry_of(&im[0], kind, e->key)))) continue;
+            const Entry* taken = from == f ? e : entry_of(&im[from], kind, e->key);
+            if (!(KIND[kind] == TAG_SPEC && from ? put_species(o, e, taken, from) : put_entry(o, kind, taken, from))) return 0;
+            count++;
+        }
+    }
+    if (!count) { o->n = head; return 1; }
+    if (!put(o, im[0].list[kind].tail, im[0].list[kind].tail_n)) return 0;
+    put32(o->d + head, KIND[kind]); put32(o->d + head + 4, (u32)(o->n - head - 8)); put32(o->d + head + 8, count);
+    return pad(o) ? 2 : 0;
+}
+static u8* merge(Image* im, int n, u32* out_n)
+{
+    Out o = { 0 };
+    u32 chunks = 0;
+    int ok = 1;
+    for (int f = 0; f < n; f++) if (!lists_read(&im[f])) { colo_log("pokemon packs: looks file %d isn't laid out as expected\n", f); ok = 0; }
+    ok = ok && put(&o, im[0].d, 16);
+    if (ok) { const int r = put_kind(&o, im, n, 0); ok = r != 0; chunks += r == 2; }   /* (the Pokemon first, as compile has them) */
+    u64 at = 16;
+    for (u32 c = 0; ok && c < be32(im[0].d + 8); c++) {   /* the rows, moves and rules, as they are */
+        const u32 tag = be32(im[0].d + at), size = be32(im[0].d + at + 4);
+        int merged = 0;
+        for (int k = 0; k < KINDS; k++) merged |= KIND[k] == tag;
+        if (!merged) { ok = put(&o, im[0].d + at, 8 + (u64)size) && pad(&o); chunks++; }
+        at = align4(at + 8 + size);
+    }
+    for (int k = 1; ok && k < KINDS; k++) { const int r = put_kind(&o, im, n, k); ok = r != 0; chunks += r == 2; }
+    for (int f = 0; f < n; f++) for (int k = 0; k < KINDS; k++) free(im[f].list[k].e);
+    if (!ok || o.n > 0xFFFFFFFFull) { free(o.d); return NULL; }
+    put32(o.d + 8, chunks);
+    u8* d = realloc(o.d, (size_t)o.n);
+    *out_n = (u32)o.n;
+    return d ? d : o.d;
+}
+
+u8* colo_packsd_read(const char* path, FILE* f, long long n, u32* out_n)
+{
+    Image im[MAX_FILES];
+    memset(im, 0, sizeof im);
+    im[0].d = read_one(path, f, n, &im[0].n);
+    if (!im[0].d) return NULL;
+    files[0].f = f; files[0].n = (u64)n;
+    int count = 1;
+    const double t0 = now_ms();
+    for (const char* e = getenv("COLO_POKEMON_LOOKS"); e && *e;) {
+        const size_t len = strcspn(e, ";");
+        char p[512];
+        snprintf(p, sizeof p, "%.*s", (int)len, e);
+        e += len + (e[len] == ';');
+        if (!p[0] || !strcmp(p, path)) continue;
+        if (count == MAX_FILES) { colo_log("pokemon packs: too many looks files: %s left out\n", p); continue; }
+        FILE* l = fopen(p, "rb");
+        long long size = l && fseeko(l, 0, SEEK_END) == 0 ? (long long)ftello(l) : 0;
+        im[count].d = size > 16 ? read_one(p, l, size, &im[count].n) : NULL;
+        if (!im[count].d) { colo_log("pokemon packs: looks file %s can't be read: left out\n", p); if (l) fclose(l); continue; }
+        files[count].f = l; files[count].n = (u64)size;
+        count++;
+    }
+    *out_n = im[0].n;
+    if (count == 1) return im[0].d;
+    u32 merged_n = 0;
+    u8* merged = merge(im, count, &merged_n);
+    if (merged) colo_log("pokemon packs: %d looks files laid over it in %.0f ms: %.1f MiB in memory\n", count - 1, now_ms() - t0, merged_n / 1048576.0);
+    else colo_log("pokemon packs: the looks files can't be laid over it: played without them\n");
+    for (int k = merged ? 0 : 1; k < count; k++) free(im[k].d);
+    if (merged) *out_n = merged_n;
+    return merged ? merged : im[0].d;
 }
 static u8* scan(FILE* f, long long n, u32* out_n)
 {
@@ -287,8 +530,9 @@ static u8* read_blob(const u8* b, u32 n, u32* out_n)
     u8* m = size ? page_alloc(size) : NULL;
     if (!m) return NULL;
     if (colo_packsd_is_stub(b, n)) {
-        u64 off = (u64)be32(b + 8) << 32 | be32(b + 12);
-        if (!sd_pread(m, off, size)) { free(m); return NULL; }
+        const u32 file = b[8];   /* (put_blobs; 0 as the walk made it: the packs file) */
+        u64 off = (u64)(be32(b + 8) & 0xFFFFFF) << 32 | be32(b + 12);
+        if (file >= MAX_FILES || !file_pread(files[file].f, files[file].n, m, off, size)) { free(m); return NULL; }
     } else memcpy(m, b, size);
     *out_n = size;
     return m;

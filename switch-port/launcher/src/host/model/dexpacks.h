@@ -22,7 +22,7 @@ typedef struct {
     DexPackEvo evo[DEXPACK_EVOS];
     char name[24];           /* "Turtwig" ("" for a model-only form) */
     char label[40];          /* the form's own name, when the file has one (FFAC) */
-    DexBlob model, sprite;
+    DexBlob model, sprite, shiny_model, shiny_sprite;   /* (a model-only form has no sprites) */
 } DexPackMon;
 
 /* the evolutions one of the disc's own Pokémon has under these settings (ROWS, MORE) */

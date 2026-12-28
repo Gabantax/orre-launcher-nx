@@ -14,14 +14,14 @@ PP=$D/../../port-patches
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 XD=0; [ "$GAME" = xd ] && XD=1
 FILES="dvd.c packlooks.c packanims.c packsd.c packsd.h packnames.h"
-[ $XD = 1 ] && FILES="$FILES xd/packs.c" || FILES="$FILES pokemonpacks.c"
+[ $XD = 1 ] && FILES="$FILES xd/packs.c" || FILES="$FILES pokemonpacks.c shadowmoves.inc shadowmoves.h"
 mkdir -p "$T/new/host/xd"
 for f in $FILES; do cp "$H/$f" "$T/new/host/$f"; done
 # the code as it was: the patches taken back out of a copy (OLD_HOST: a folder of it instead)
 mkdir -p "$T/old/host/xd"
 for f in $FILES; do s=${OLD_HOST:-$H}/$f; [ -f "$s" ] || s=$H/$f; cp "$s" "$T/old/host/$f"; done
 if [ -z "$OLD_HOST" ]; then
-    for p in $(ls "$PP" | grep -E '^patch 196' | LC_ALL=C sort -r); do patch -s -R -p1 -d "$T/old" -i "$PP/$p" --no-backup-if-mismatch >/dev/null 2>&1 || true; done
+    for p in $(ls "$PP" | grep -E '^19[678]-' | LC_ALL=C sort -r); do patch -s -R -p1 -d "$T/old" -i "$PP/$p" --no-backup-if-mismatch >/dev/null 2>&1 || true; done
 fi
 rm -f "$T/old/host/packsd.c"
 # colo.h: the game's memory a buffer of the test's (as tests/packsync's), and the tree's own declarations

@@ -4,9 +4,11 @@
  * story/data.txt (switch-port/sd-extras.js makes it from the disc on a PC); the versions in story/versions.txt; the one
  * played compiled at each Play into story-edits.txt (story_for_play), as the PC launcher does before a play.
  *
- * The trainers' portraits are trainerfaces.h's (made from the disc's models). Left out from the PC's page: Export and Import of files (a PC's versions come over through
- * sd-extras.js's story/import.txt), "Your run" (the save's randomized teams), competitive movesets, and the abilities as
- * later battle rules name them (the disc's names, and "Hidden ability"). */
+ * The trainers' portraits are trainerfaces.h's (made from the disc's models). Export and Import are the PC launcher's own
+ * files (story/storyshare.c), in ORRE_DIR/story for both games; a PC's whole store comes over through sd-extras.js's
+ * story/import.txt. "Your run" shows the teams the game last wrote for the save's randomized run and Difficulty
+ * (COLO_STORY_TEAMS, launcher.c env_save). Left out from the PC's page: the abilities as later battle rules name them (the
+ * disc's names, and "Hidden ability"). */
 
 #include "trainerfaces.h"   /* the trainers' portraits (tf_draw, tf_free) */
 
@@ -15,9 +17,10 @@ enum { SV_PLACES, SV_SHADOWS, SV_SHOPS, SV_CHESTS, SV_TMS, SV_SPOTS, SV_COUNT };
 /* the member editor's fields (I_SE_FIELD's arg) */
 enum { SF_SPECIES, SF_LEVEL, SF_ITEM, SF_ABILITY, SF_NATURE, SF_GENDER, SF_SHADOW, SF_IVRANDOM, SF_MOVE, SF_SM = SF_MOVE + 4,
        SF_IV = SF_SM + 4, SF_EV = SF_IV + 6, SF_LEARN = SF_EV + 6, SF_UNDO, SF_REMOVE, SF_DONE,
-       SF_SHINY, SF_QUOTES, SF_Q, SF_QCLEAR = SF_Q + 3, SF_QDONE, SF_FV_ITEM, SF_FV_COUNT, SF_FV_MOVE, SF_FV_ADD, SF_FV_RESET };
+       SF_SHINY, SF_QUOTES, SF_Q, SF_QCLEAR = SF_Q + 3, SF_QDONE, SF_FV_ITEM, SF_FV_COUNT, SF_FV_MOVE, SF_FV_ADD, SF_FV_RESET, SF_SETS };
 /* what the picker chooses */
-enum { PK_SPECIES, PK_MOVE, PK_SM, PK_ITEM, PK_SHOP, PK_CHEST, PK_TM, PK_VISITOR };
+enum { PK_SPECIES, PK_MOVE, PK_SM, PK_ITEM, PK_SHOP, PK_CHEST, PK_TM, PK_VISITOR, PK_IMPORT, PK_BULK };   /* (PK_IMPORT: a file of se_files; PK_BULK: several shop items, checked) */
+#define SE_SHARE ORRE_DIR "/story"   /* the exported files' folder, where Import looks too */
 
 static SeData se;
 static int se_state;                 /* 0 not read, 1 ready, -1 couldn't be (se_why), 2 being read (se_job) */
@@ -40,8 +43,15 @@ static int* se_pick_list;
 static char se_pick_query[48];
 static int se_shoprow;               /* the shop item the menu is for */
 static int se_dirty;
+static int se_first_match;           /* a search was typed: the focus goes onto its first match (draw_story), as the PC's Enter opens it */
 static int se_shown;                 /* the page has been drawn since it was opened (draw_story) */
 static u64 se_dirty_at;
+static char (*se_files)[128];        /* Import's: the .json files in SE_SHARE */
+static int se_nfiles;
+static uint8_t se_bulk[65536 / 8];   /* the items checked, by id */
+static int se_show_run;              /* "Your run" is chosen; se_run: read, se_run_shown: it is there and shown */
+static SeRun* se_run;
+static const SeRun* se_run_shown;
 static SeAvail se_av;
 static int se_av_key = -1;
 
@@ -86,6 +96,7 @@ static const char* se_item_needs(const SeItem* it)
     if (!strcmp(it->group, "mega")) return "X and Y (Gen 6) battle rules or later, or the Mega Evolution rule";
     if (!strcmp(it->group, "z")) return "Sun and Moon (Gen 7) battle rules, or the Z-Moves rule";
     if (!strcmp(it->group, "gen7")) return "Sun and Moon (Gen 7) battle rules, or the Gen 7 items rule";
+    if (!strcmp(it->group, "mints")) return "the Nature mints switch (Settings → Gameplay)";
     return "later battle rules";
 }
 /* the field lists' rows (view SV_CHESTS..): the entry's title, and what it gives (the disc's, or the version's: edited says which) */
@@ -179,6 +190,8 @@ static void story_close(void)   /* (another game shown, or the launcher's end) *
     se_av_key = -1;
     free(se_unlinked); se_unlinked = NULL;
     free(se_pick_list); se_pick_list = NULL;
+    free(se_files); se_files = NULL; se_nfiles = 0;
+    se_run_free(se_run); se_run = NULL; se_run_shown = NULL;
     tf_free();
     se_state = 0; se_game[0] = 0; se_cur = -1;
 }
@@ -278,7 +291,8 @@ static const SeAvail* se_avail_now(void)
 {
     int rules, g4, g6, g7;
     se_choice_now(&rules, &g4, &g6, &g7);
-    const int key = rules * 8 + g4 + g6 * 2 + g7 * 4;
+    se.mints = row_on("mints");
+    const int key = rules * 16 + g4 + g6 * 2 + g7 * 4 + se.mints * 8;
     if (key != se_av_key) { se_avail_free(&se_av); if (!se_avail(&se, &se_av, rules, g4, g6, g7)) se_avail(&se, &se_av, 3, 0, 0, 0); se_av_key = key; }
     return &se_av;
 }
@@ -303,6 +317,119 @@ static int story_for_play(void)
     return 1;
 }
 
+/* ---------------------------------------------------------------- Your run (main.js storyTeamsDiffer, storyRunView) */
+static const TbRun* rz_save_run(int* exists);   /* (randpage.h) */
+/* Difficulty as env_save writes it (COLO_DIFFICULTY): 1 when it changes the teams ("from", its fifth field, is only where it begins) */
+static int se_difficulty(char* out, size_t n)
+{
+    static char kept[160];
+    static uint32_t of;
+    static int on;
+    if (of != choices_stamp()) {
+        Merge m[4];
+        int nm = 0;
+        char line[600];
+        for (int i = 0; i < ld->nrows; i++) {
+            const char* own = own_env(i);
+            if (ld->rows[i].launcher_only || (!own && !dep_on(i))) continue;
+            for (const char* l = own ? own : ld->rows[i].opts[effective(i)].env; *l;) {
+                const size_t len = strcspn(l, "\n");
+                if (!strncmp(l, "COLO_DIFFICULTY=", 16)) { snprintf(line, sizeof line, "%.*s", (int)len, l); merge_add(m, &nm, line); }
+                l += len + (l[len] == '\n');
+            }
+        }
+        size_t k = 0;
+        kept[0] = 0;
+        on = 0;
+        for (int f = 0; nm && f < m[0].n && k < sizeof kept; f++) {
+            k += (size_t)snprintf(kept + k, sizeof kept - k, "%s%s", f ? ":" : "", m[0].f[f]);
+            on |= f != 4 && strcmp(m[0].f[f], "0");
+        }
+        of = choices_stamp();
+    }
+    snprintf(out, n, "%s", on ? kept : "");
+    return on;
+}
+/* what the teams the game writes were made with, beside the save's run: Difficulty and the later generations' file (main.js
+ * storyTeamsKey). The game writes it into its file as it is given, so a file of other settings isn't taken for these */
+static void story_teams_key(char out[17])
+{
+    static char kept[17];
+    static uint32_t of;
+    if (of != choices_stamp()) {
+        char t[600], file[300] = "";
+        struct stat st = {0};
+        char diff[160];
+        se_difficulty(diff, sizeof diff);
+        if (generations_file(file, sizeof file) != 1 || stat(file, &st)) { file[0] = 0; st.st_size = 0; st.st_mtime = 0; }
+        snprintf(t, sizeof t, "%s|%s|%lld|%lld", diff, file, (long long)st.st_size, (long long)st.st_mtime);
+        uint64_t h = 14695981039346656037ull;
+        for (const char* p = t; *p; p++) h = (h ^ (unsigned char)*p) * 1099511628211ull;
+        snprintf(kept, sizeof kept, "%016llx", (unsigned long long)h);
+        of = choices_stamp();
+    }
+    snprintf(out, 17, "%s", kept);
+}
+/* whether the game's teams are other than the disc's: 1 the save's run changes them, 2 Difficulty does */
+static int se_teams_differ(void)
+{
+    char d[160];
+    return (rz_save_run(NULL)->options & (2 | 4) ? 1 : 0) | (se_difficulty(d, sizeof d) ? 2 : 0);
+}
+/* each frame: the run's teams read when they are asked for, and again when the save's run or the settings are others */
+static void se_run_now(void)
+{
+    static char of[64];
+    se_run_shown = NULL;
+    if (!se_show_run || !se_teams_differ()) return;
+    TbRun run = *rz_save_run(NULL);
+    if (!run.options) memset(&run, 0, sizeof run);   /* (Difficulty alone: the game's file says no run) */
+    char key[17], seed[9], now[64];
+    story_teams_key(key);
+    snprintf(seed, sizeof seed, "%08X", (unsigned)run.seed);
+    snprintf(now, sizeof now, "%s %d %d %s", seed, run.options, run.gens, key);
+    if (!se_run || strcmp(now, of)) {
+        se_run_free(se_run);
+        se_run = se_run_read(&se, gpath("/cache/story-teams.txt"), seed, run.options, run.gens, key);
+        snprintf(of, sizeof of, "%s", now);
+        if (se_run) colo_log("launcher: the Story editor: your run (%s): %d files\n", now, se_run->files);
+    }
+    if (se_run && se_run->files) se_run_shown = se_run;
+}
+/* what a team shows at k: the run's, read-only, or the version's */
+static const SeMember* se_member_shown(int t, int k)
+{
+    return se_run_shown && se_run_shown->has_team[t] ? se_run_member(se_run_shown, t, k) : se_member_of(&se, se_v(), t, k);
+}
+static const SeMember* se_shadow_shown(int id)
+{
+    if (se_run_shown && se_run_shown->has_shadow[id]) return &se_run_shown->shadows[id];
+    if (se_v() && se_v()->has_shadow[id]) return &se_v()->shadows[id];
+    const SeShadow* sh = se_shadow(&se, id);
+    return sh ? &sh->member : NULL;
+}
+/* what is said above the teams, so they aren't taken for the game's (teamsNote); "" with nothing to say */
+static const char* se_teams_note(void)
+{
+    static char s[700];
+    const int why = se_teams_differ();
+    if (!why) return "";
+    if (se_show_run && !se_run_shown) return "Open your save in the game once, then come back: the game shows your run's teams here when it loads your save. These are the disc's until then.";
+    if (se_show_run) {
+        TimeCalendarTime cal; TimeCalendarAdditionalInfo info;   /* (the console's time zone: newlib's is UTC) */
+        char day[32] = "", missing[96] = "";
+        if (se_run_shown->when > 0 && R_SUCCEEDED(timeToCalendarTimeWithMyRule((u64)se_run_shown->when, &cal, &info)))
+            snprintf(day, sizeof day, "%04d-%02d-%02d %02d:%02d", cal.year, cal.month, cal.day, cal.hour, cal.minute);
+        const int mt = se.xd && !se_run_shown->decks[2], orre = se.xd && !se_run_shown->decks[6];
+        snprintf(missing, sizeof missing, "%s", mt && orre ? TR("Mt. Battle and the Orre Colosseum show the disc's teams. ") : mt ? TR("Mt. Battle shows the disc's teams. ") : orre ? TR("The Orre Colosseum shows the disc's teams. ") : "");
+        snprintf(s, sizeof s, TRF("Your run: each trainer's Pokémon as your game had them on %s, from your run, Difficulty and any version you played with. Marked ones differ from the disc. %sTo change one, switch to the disc's teams."), day, missing);
+        return s;
+    }
+    return why == 3 ? "Your save is a randomized run and Difficulty is on, so trainers in your game don't have the Pokémon shown here: these are the teams as they are on the disc. A Pokémon you change or add here takes that place in your game; all the others stay as your run and Difficulty make them."
+         : why == 1 ? "Your save is a randomized run, so trainers in your game don't have the Pokémon shown here: these are the teams as they are on the disc. A Pokémon you change or add here takes that place in your game; all the others stay as your run made them."
+                    : "Difficulty is on, so trainers in your game don't have the Pokémon shown here: these are the teams as they are on the disc. A Pokémon you change or add here takes that place in your game; all the others stay as Difficulty makes them.";
+}
+
 /* ---------------------------------------------------------------- the lists */
 /* the left column's rows: in Places, the areas and the open one's rooms (-1-area, room), or the search's cards; the
  * Shadow Pokémon's ids; the shops */
@@ -320,7 +447,7 @@ static int se_card_matches(int c)
     const SeCard* card = &se.cards[c];
     if (se_match(card->name, se_query) || se_match(card->cls, se_query) || se_match(se.rooms[card->room].name, se_query) || se_match(se.areas[card->area].name, se_query)) return 1;
     for (int g = card->stage; g < card->stage + card->nstage; g++)
-        for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_of(&se, se_v(), se.stages[g].t[0], k); if (m && se_match_species(m->species, se_query)) return 1; }
+        for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_shown(se.stages[g].t[0], k); if (m && se_match_species(m->species, se_query)) return 1; }
     return 0;
 }
 static int se_shadow_holder(int id, int* k)   /* the first trainer met with it */
@@ -328,6 +455,31 @@ static int se_shadow_holder(int id, int* k)   /* the first trainer met with it *
     for (int g = 0; g < se.nstages; g++) for (int j = 0; j < SE_TEAM; j++) { const SeMember* m = &se.trainers[se.stages[g].t[0]].team[j]; if (m->species && m->shadow == id) { *k = j; return se.stages[g].t[0]; } }
     for (int t = 0; t < se.ntrainers; t++) for (int j = 0; j < SE_TEAM; j++) { const SeMember* m = &se.trainers[t].team[j]; if (m->species && m->shadow == id) { *k = j; return t; } }
     return -1;
+}
+/* the first card with trainer t in one of its battles, or -1 */
+static int se_card_of(int t)
+{
+    for (int c = 0; c < se.ncards; c++)
+        for (int g = se.cards[c].stage; g < se.cards[c].stage + se.cards[c].nstage; g++) if (se.stages[g].t[0] == t || se.stages[g].t[1] == t) return c;
+    return -1;
+}
+/* a Shadow Pokémon that isn't the story's, in the Shadows list: -1 - (t * SE_TEAM + k), its trainer and place there */
+static int se_added_at(int r, int* k) { *k = (-1 - r) % SE_TEAM; return (-1 - r) / SE_TEAM; }
+/* the ones the version adds, or with Your run those the run has and the disc hasn't (More Shadow Pokémon's, and added ones it
+ * played), after the story's (shadowListHtml); only with a battle on the list */
+static void se_nav_added(int max)
+{
+    for (int t = 0; t < se.ntrainers; t++) {
+        if (se_run_shown ? !se_run_shown->has_team[t] : !(se_v() && se_v()->has_team[t])) continue;
+        for (int k = 0; k < SE_TEAM && se_nav_n < max; k++) {
+            const SeMember* m = se_member_shown(t, k);
+            if (!m || !(se_run_shown ? m->shadow && !se_shadow(&se, m->shadow) : m->add_shadow)) continue;
+            int twice = 0;   /* (a run's one is met again in its trainer's other battles: its first is enough) */
+            for (int i = 0, j; se_run_shown && i < se_nav_n; i++) if (se_nav_row[i] < 0) { const int u = se_added_at(se_nav_row[i], &j); const SeMember* q = se_member_shown(u, j); twice |= q && q->shadow == m->shadow; }
+            const int c = twice ? -1 : se_card_of(t);
+            if (c >= 0 && (!se_query[0] || se_match_species(m->species, se_query) || se_match(se.cards[c].name, se_query))) se_nav_row[se_nav_n++] = -1 - (t * SE_TEAM + k);
+        }
+    }
 }
 static void se_nav_make(void)
 {
@@ -342,9 +494,10 @@ static void se_nav_make(void)
         }
     } else if (se_view == SV_SHADOWS) {
         for (int i = 0; i < se.nshadows && se_nav_n < max; i++) {
-            const SeMember* m = se_v() && se_v()->has_shadow[se.shadows[i].id] ? &se_v()->shadows[se.shadows[i].id] : &se.shadows[i].member;
+            const SeMember* m = se_shadow_shown(se.shadows[i].id);
             if (se_match_species(m->species, se_query)) se_nav_row[se_nav_n++] = se.shadows[i].id;
         }
+        se_nav_added(max);
     } else if (se_view >= SV_CHESTS) {
         const int n = se_view == SV_CHESTS ? se.nchests : se_view == SV_TMS ? se.ntms : se.nspots;
         for (int i = 0; i < n && se_nav_n < max; i++)
@@ -356,6 +509,7 @@ static void se_nav_make(void)
 }
 static int se_room_edited(int r)
 {
+    if (se_run_shown) return 0;   /* (Your run's teams aren't the version's) */
     for (int c = se.rooms[r].card; c < se.rooms[r].card + se.rooms[r].ncard; c++)
         for (int g = se.cards[c].stage; g < se.cards[c].stage + se.cards[c].nstage; g++)
             for (int j = 0; j < 2; j++) if (se.stages[g].t[j] >= 0 && se_trainer_edited(&se, se_v(), se.stages[g].t[j])) return 1;
@@ -363,6 +517,7 @@ static int se_room_edited(int r)
 }
 static int se_card_edited(int c)
 {
+    if (se_run_shown) return 0;
     for (int g = se.cards[c].stage; g < se.cards[c].stage + se.cards[c].nstage; g++)
         for (int j = 0; j < 2; j++) if (se.stages[g].t[j] >= 0 && se_trainer_edited(&se, se_v(), se.stages[g].t[j])) return 1;
     return 0;
@@ -385,7 +540,7 @@ static int se_card_trainer(int c)
     const SeCard* card = &se.cards[c];
     if (se_stage_sel >= card->nstage) se_stage_sel = 0;
     const SeStage* g = &se.stages[card->stage + se_stage_sel];
-    return se_after && g->t[1] >= 0 ? g->t[1] : g->t[0];
+    return se_after && !se_run_shown && g->t[1] >= 0 ? g->t[1] : g->t[0];
 }
 
 /* ---------------------------------------------------------------- drawing */
@@ -407,15 +562,17 @@ static void se_badge(float x, float y, const char* label, unsigned bg, unsigned 
 
 static void se_tile(int t, int k, float x, float y, float w, float h)
 {
-    const SeMember* m = se_member_of(&se, se_v(), t, k);
+    const SeMember* m = se_member_shown(t, k);
     const SeMember* o = se_original_of(&se, t, k);
     SeMember e; memset(&e, 0, sizeof e);
-    const int edited = !se_same(o && o->species ? o : &e, m ? m : &e);
-    const int shadow = (m && m->shadow && se.trainers[t].team[k].species) || (m && m->add_shadow);
-    framed(x, y, w, h, 10, 1.5f, shadow ? SE_SHADOW_C : edited ? ld->pal->play : C->group_line, is_focused(I_SE_TILE, k) ? C->nav : C->group);
-    hit(I_SE_TILE, k, x, y, w, h);
+    /* (Your run's: marked by another Pokémon or level than the disc's, and never opened to change) */
+    const int run = se_run_shown != NULL, was_other = o && o->species && m && o->species != m->species, was_level = o && o->species && m && o->level != m->level;
+    const int edited = run ? !(o && o->species) || was_other || was_level : !se_same(o && o->species ? o : &e, m ? m : &e);
+    const int shadow = (m && m->shadow && (run || se.trainers[t].team[k].species)) || (m && m->add_shadow);
+    framed(x, y, w, h, 10, 1.5f, shadow ? SE_SHADOW_C : edited ? ld->pal->play : C->group_line, !run && is_focused(I_SE_TILE, k) ? C->nav : C->group);
+    if (!run) hit(I_SE_TILE, k, x, y, w, h);
     se_sprite(m->species, x + 10, y + 10, 48);
-    const int off = !se_species_on(m->species);
+    const int off = !run && !se_species_on(m->species);
     char line[160];
     snprintf(line, sizeof line, "%s", se_species_name(m->species));
     text(F_BODY, x + 66, y + 8, off ? C->muted : C->text, 255, LEFT, fit(F_BODY, line, w - 150));
@@ -425,7 +582,9 @@ static void se_tile(int t, int k, float x, float y, float w, float h)
     line[0] = 0;
     for (int i = 0; i < 4; i++) if (m->moves[i]) l += snprintf(line + l, sizeof line - l, "%s%s", l ? " · " : "", se_move_name(m->moves[i]));
     text(F_TINY, x + 66, y + 34, C->label, 255, LEFT, fit(F_TINY, l ? line : "No moves", w - 78));
-    if (edited && o && o->species) snprintf(line, sizeof line, TRF("was %s Lv %d"), se_species_name(o->species), o->level);
+    if (run && was_level && !was_other) snprintf(line, sizeof line, TRF("was Lv %d"), o->level);
+    else if (edited && o && o->species) snprintf(line, sizeof line, TRF("was %s Lv %d"), se_species_name(o->species), o->level);
+    else if (run && edited) snprintf(line, sizeof line, TRF("added to the team"));
     else snprintf(line, sizeof line, "%s", edited ? TR("added") : m->item ? se_item_name(m->item) : "");
     if (off) snprintf(line, sizeof line, TRF("its generation is off: the disc's plays"));
     text(F_TINY, x + 66, y + 54, edited || off ? ld->pal->play : C->muted, 255, LEFT, fit(F_TINY, line, w - 150));
@@ -438,7 +597,7 @@ static void se_version_bar(float x, float y)
 {
     SeVersion* v = se_v();
     const float vw = 340;
-    char name[80];
+    char name[SE_NAME + 40];
     snprintf(name, sizeof name, "%s%s", v ? v->name : TR("The disc as it is"), v && !strcmp(v->id, se_store.active) ? TR("  ▸ played") : "");
     stepper(I_SE_VERSION, 0, x, y, vw, 44, F_BODY, 16, C->label, fit(F_BODY, name, vw - 70), 1, 0);
     float bx = x + vw + 12;
@@ -449,6 +608,17 @@ static void se_version_bar(float x, float y)
         bx += bw + 8;
     }
     if (v) check(I_SE_PLAY, 0, bx + 12, y + 9, "Play with this version", !strcmp(v->id, se_store.active));
+}
+/* Export and Import at the right end (rx) of the status line; gives their left edge */
+static float se_share_bar(float rx, float y)
+{
+    static const char* const B[2] = {"Import", "Export"};
+    for (int i = 1; i >= 0; i--) {
+        const float bw = text_width(F_BODY, B[i]) + 36;
+        button(I_SE_VBUTTON, 4 + i, rx - bw, y, bw, 32, B[i], i == 0 || se_v() != NULL);
+        rx -= bw + 8;
+    }
+    return rx;
 }
 
 /* the version has edits this game build doesn't play (from the PC: the Switch's editor doesn't offer them without se.extras) */
@@ -519,15 +689,16 @@ static void se_draw_nav(float x, float y, float w, float h)
             text(F_TINY, x + w - 18, ry + 14, C->muted, 255, RIGHT, s);
             if (se_room_edited(r)) se_dot(x + w - 50, ry + 18);
         } else if (se_view == SV_SHADOWS) {
-            const SeMember* m = se_v() && se_v()->has_shadow[r] ? &se_v()->shadows[r] : &se_shadow(&se, r)->member;
+            int k = 0;
+            const int t = r < 0 ? se_added_at(r, &k) : se_shadow_holder(r, &k);
+            const SeMember* m = r < 0 ? se_member_shown(t, k) : se_shadow_shown(r);
             se_sprite(m->species, x + 10, ry + 2, 40);
             snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
             text(F_BODY, x + 58, ry + 2, C->text, 255, LEFT, fit(F_BODY, s, w - 90));
-            int k = 0;
-            const int t = se_shadow_holder(r, &k);
-            snprintf(s, sizeof s, "#%d · %s", r, t >= 0 ? se.trainers[t].name : TR("Not in a battle"));
+            if (r < 0) snprintf(s, sizeof s, TRF("Added · %s"), se.cards[se_card_of(t)].name);
+            else snprintf(s, sizeof s, "#%d · %s", r, t >= 0 ? se.trainers[t].name : TR("Not in a battle"));
             text(F_TINY, x + 58, ry + 24, C->muted, 255, LEFT, fit(F_TINY, s, w - 90));
-            if (se_shadow_edited(&se, se_v(), r)) se_dot(x + w - 26, ry + 18);
+            if (!se_run_shown && (r < 0 || se_shadow_edited(&se, se_v(), r))) se_dot(x + w - 26, ry + 18);
         } else if (se_view >= SV_CHESTS) {
             text(F_BODY, x + 18, ry + 2, C->text, 255, LEFT, fit(F_BODY, se_field_title(se_view, r), w - 50));
             text(F_TINY, x + 18, ry + 24, C->muted, 255, LEFT, fit(F_TINY, se_field_label(se_view, r, 0), w - 50));
@@ -580,6 +751,8 @@ static void se_draw_card(float x, float y, float w, float h)
     const SeCard* card = &se.cards[c];
     const int t = se_card_trainer(c);
     const SeStage* g = &se.stages[card->stage + se_stage_sel];
+    const float y0 = y;
+    const int run = se_run_shown != NULL;   /* (Your run: read-only) */
     char s[400];
     const int face = se_face(t);   /* the trainer's portrait (trainerfaces.h) */
     const float hx = face ? 76 : 0;
@@ -587,8 +760,8 @@ static void se_draw_card(float x, float y, float w, float h)
     text(F_LABEL, x + hx, y, C->text, 255, LEFT, fit(F_LABEL, card->name, w - 270 - hx));
     snprintf(s, sizeof s, "%s%s%s", card->cls, g->with[0] ? TR(" · with ") : "", g->with);
     text(F_SMALL, x + hx, y + 28, C->muted, 255, LEFT, fit(F_SMALL, s, w - 270 - hx));
-    button(I_SE_FIELD, SF_QUOTES, x + w - 262, y, 144, 40, se_quoted(se_v(), t) ? "Quotes ●" : "Quotes", se.extras);   /* the trainer's battle lines (a dialog; greyed: this game build plays none) */
-    if (se_trainer_edited(&se, se_v(), t)) button(I_SE_RESET, 0, x + w - 110, y, 110, 40, "Reset", 1);
+    if (!run) button(I_SE_FIELD, SF_QUOTES, x + w - 262, y, 144, 40, se_quoted(se_v(), t) ? "Quotes ●" : "Quotes", se.extras);   /* the trainer's battle lines (a dialog; greyed: this game build plays none) */
+    if (!run && se_trainer_edited(&se, se_v(), t)) button(I_SE_RESET, 0, x + w - 110, y, 110, 40, "Reset", 1);
     y += 58;
     if (card->nstage > 1) {
         text(F_TINY, x, y + 9, C->muted, 255, LEFT, "Battle");
@@ -597,7 +770,7 @@ static void se_draw_card(float x, float y, float w, float h)
         const int ns = card->nstage < 6 ? card->nstage : 6;
         for (int i = 0; i < ns; i++) {
             int lo = 101, hi = 0;
-            for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_of(&se, se_v(), se.stages[card->stage + i].t[0], k); if (m) { lo = m->level < lo ? m->level : lo; hi = m->level > hi ? m->level : hi; } }
+            for (int k = 0; k < SE_TEAM; k++) { const SeMember* m = se_member_shown(se.stages[card->stage + i].t[0], k); if (m) { lo = m->level < lo ? m->level : lo; hi = m->level > hi ? m->level : hi; } }
             if (hi) snprintf(lab[i], sizeof lab[i], TRF("%d%s  Lv %d%s"), i + 1, i == 0 ? TR("st") : i == 1 ? TR("nd") : i == 2 ? TR("rd") : TR("th"), lo, lo == hi ? "" : "+");
             else snprintf(lab[i], sizeof lab[i], "%d", i + 1);
             lp[i] = lab[i];
@@ -606,7 +779,7 @@ static void se_draw_card(float x, float y, float w, float h)
         y = tabs_s(I_SE_STAGE, lp, ns, se_stage_sel, x + 60, y, 0, 0, 9, 7, TAB_STYLE(.h = 32, .font = F_TINY, .gap = 4, .pad = 16, .wrap = x + w, .wrap_x = x));
         y += 42;
     }
-    if (g->t[1] >= 0) {
+    if (g->t[1] >= 0 && !run) {
         int sk = -1;
         for (int k = 0; k < SE_TEAM; k++) if (se.trainers[g->t[0]].team[k].species && se.trainers[g->t[0]].team[k].shadow) { sk = k; break; }
         const SeMember* sm = sk >= 0 ? se_member_of(&se, se_v(), g->t[0], sk) : NULL;
@@ -623,18 +796,17 @@ static void se_draw_card(float x, float y, float w, float h)
         } else text(F_TINY, x, y + 8, C->label, 255, LEFT, differ ? "The disc gives these two teams different Pokémon, so each is changed on its own." : "Each team is changed on its own.");
         y += 40;
     }
-    if (se.trainers[t].shared[0]) {
+    if (se.trainers[t].shared[0] && !run) {
         snprintf(s, sizeof s, TRF("%s also battle%s with this same team on the disc, so a change here shows in their battles too."), se.trainers[t].shared, strchr(se.trainers[t].shared, ',') || strstr(se.trainers[t].shared, " and ") ? "" : "s");
         y += text_wrap(F_TINY, x, y, w, C->muted, 255, s, 1) + 8;
     }
     /* the six places, two a row */
-    const float tw = (w - 12) / 2, tile_h = 82;
-    (void)h;
+    const float tw = (w - 12) / 2, tile_h = fmaxf(72, fminf(82, (y0 + h - y - 20) / 3));   /* (a little lower under the run's note) */
     int first_empty = -1;
     for (int k = 0; k < SE_TEAM; k++) {
         const float tx = x + (k % 2) * (tw + 12), ty = y + (k / 2) * (tile_h + 10);
-        if (se_member_of(&se, se_v(), t, k)) se_tile(t, k, tx, ty, tw, tile_h);
-        else if (first_empty < 0) {
+        if (se_member_shown(t, k)) se_tile(t, k, tx, ty, tw, tile_h);
+        else if (first_empty < 0 && !run) {
             first_empty = k;
             framed(tx, ty, tw, tile_h, 10, 1.5f, C->group_line, is_focused(I_SE_ADD, k) ? C->nav : C->sheet);
             text(F_BODY, tx + tw / 2, ty + tile_h / 2 - 12, C->tab_active, 255, CENTER, "+ Add a Pokémon");
@@ -646,11 +818,29 @@ static void se_draw_card(float x, float y, float w, float h)
 static void se_draw_shadow(float x, float y, float w)
 {
     const SeShadow* sh = se_shadow(&se, se_shadow_sel);
-    if (!sh) { text(F_BODY, x, y + 10, C->muted, 255, LEFT, "Choose a Shadow Pokémon to change it."); return; }
-    int k = 0;
-    const int t = se_shadow_holder(sh->id, &k);
-    const SeMember* m = se_v() && se_v()->has_shadow[sh->id] ? &se_v()->shadows[sh->id] : &sh->member;
     char s[600];
+    int k = 0;
+    if (se_shadow_sel < 0) {   /* one the version adds, or the run has (addedShadowHtml): its trainer's place, edited here as in the battle */
+        const int t = se_added_at(se_shadow_sel, &k), c = t < se.ntrainers ? se_card_of(t) : -1;
+        const SeMember* m = c >= 0 ? se_member_shown(t, k) : NULL;
+        if (m && (se_run_shown ? m->shadow && !se_shadow(&se, m->shadow) : m->add_shadow)) {
+            snprintf(s, sizeof s, TRF("Added Shadow Pokémon · Slot %d"), k + 1);
+            group_title(x, y, s);
+            snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
+            text(F_H2, x, y + 20, C->text, 255, LEFT, s);
+            snprintf(s, sizeof s, "%s%s (%s)", TR("Battled by: "), se.cards[c].name, se.areas[se.cards[c].area].name);
+            y += 66 + text_wrap(F_SMALL, x, y + 66, w, C->label, 255, s, 1) + 14;
+            se_tile(t, k, x, y, fminf(w, 520), 82);
+            return;
+        }
+    }
+    if (!sh) { 
+        const float h = text_wrap(F_BODY, x, y + 10, w, C->muted, 255, se_run_shown ? "Choose a Shadow Pokémon to see it as your run has it." : "Choose a Shadow Pokémon to change it.", 1);
+        if (se_run_shown) text_wrap(F_SMALL, x, y + 18 + h, w, C->muted, 255, "The ones More Shadow Pokémon adds to your run are listed after the story's: each opens its trainer's battle.", 1);
+        return;
+    }
+    const int t = se_shadow_holder(sh->id, &k);
+    const SeMember* m = se_shadow_shown(sh->id);
     snprintf(s, sizeof s, TRF("Shadow Pokémon #%d"), sh->id);
     group_title(x, y, s);
     snprintf(s, sizeof s, TRF("%s  Lv %d"), se_species_name(m->species), m->level);
@@ -694,7 +884,7 @@ static void se_draw_shop(float x, float y, float w, float h)
         const SeItem* it = se_item(&se, items[i]);
         const int off = !se_avail_now()->items[items[i]];
         text(F_BODY, x + 18, ry + 9, off ? C->muted : C->text, 255, LEFT, fit(F_BODY, se_item_name(items[i]), w - 260));
-        if (off) text(F_TINY, x + 18 + fminf(w - 260, text_width(F_BODY, se_item_name(items[i]))) + 12, ry + 12, C->muted, 255, LEFT, it && it->group[0] ? "not sold with these battle rules" : "");
+        if (off) text(F_TINY, x + 18 + fminf(w - 260, text_width(F_BODY, se_item_name(items[i]))) + 12, ry + 12, C->muted, 255, LEFT, it && it->group[0] ? (!strcmp(it->group, "mints") ? "not sold with Nature mints off" : "not sold with these battle rules") : "");
         int price, cp;
         se_item_price(&se, se_v(), items[i], &price, &cp);
         const int value = coupons ? cp : price;
@@ -708,7 +898,8 @@ static void se_draw_shop(float x, float y, float w, float h)
     if (!n) text(F_BODY, x + 20, y + 20, C->muted, 255, LEFT, "It sells nothing.");
     const float by = bottom + 14;
     button(I_SE_SHOPADD, 0, x, by, 200, 44, "+ Add an item", 1);
-    if (se_shop_edited(&se, se_v(), se_shop_sel)) button(I_SE_SHOPRESET, 0, x + 212, by, 160, 44, "Reset shop", 1);
+    button(I_SE_SHOPADD, 1, x + 212, by, 240, 44, "Add multiple items…", n < SE_MAX_SHOP_ITEMS);
+    if (se_shop_edited(&se, se_v(), se_shop_sel)) button(I_SE_SHOPRESET, 0, x + 464, by, 160, 44, "Reset shop", 1);
     text(F_TINY, x, by + 56, C->muted, 255, LEFT, "On an item: ← → change its price by 10, A to type it, move it or take it out.");
 }
 
@@ -836,7 +1027,8 @@ static void se_draw_editor(void)
         else check(I_SE_FIELD, SF_SHADOW, lx, y + 4, v, added);
         y += rh + gap;
     }
-    if (se.iv_random) { check(I_SE_FIELD, SF_IVRANDOM, lx, y + 4, "Random IVs", !m->has_ivs); y += rh + gap; }
+    /* (beside the Shadow Pokémon's: a row of its own lay over the IVs) */
+    if (se.iv_random) { check(I_SE_FIELD, SF_IVRANDOM, se_can_add_shadow() ? lx + lw - 24 - text_width(F_BODY, "Random IVs") - 16 : lx, se_can_add_shadow() ? y - rh - gap + 4 : y + 4, "Random IVs", !m->has_ivs); y += rh + gap; }
 
     /* the right column: its moves */
     const float qx = px0 + pw / 2 + 20, qw = pw / 2 - 50;
@@ -848,8 +1040,10 @@ static void se_draw_editor(void)
         se_value(SF_MOVE + i, qx, qy, qw, rh, NULL, v, 0);
         qy += rh + gap;
     }
-    button(I_SE_FIELD, SF_LEARN, qx, qy, 240, 40, "Use level-up moves", 1);
-    if (!shadow && !added && se.extras) check(I_SE_FIELD, SF_SHINY, qx + 262, qy + 6, "Shiny", m->shiny);   /* (a build without shiny opponents: not offered) */
+    const int sets = se_has_set(&se, se_avail_now(), m->species);   /* (none from a data.txt before them: the button isn't there) */
+    button(I_SE_FIELD, SF_LEARN, qx, qy, sets ? 184 : 240, 40, "Use level-up moves", 1);
+    if (sets) button(I_SE_FIELD, SF_SETS, qx + 192, qy, 226, 40, "Use competitive moves", 1);
+    if (!shadow && !added && se.extras) check(I_SE_FIELD, SF_SHINY, qx + (sets ? 432 : 262), qy + 6, "Shiny", m->shiny);   /* (a build without shiny opponents: not offered) */
     qy += 52;
     if (se.xd && (shadow || added) && m->has_sm) {
         text(F_SMALL, qx, qy, C->title, 255, LEFT, "SHADOW MOVES");
@@ -890,10 +1084,10 @@ static int se_pick_cmp_item(const void* a, const void* b) { return strcasecmp(se
 static int se_item_rank(int id)
 {
     const SeItem* it = se_item(&se, id);
-    static const char* const G[7] = {"gen4", "gen6", "machines", "balls", "mega", "z", "gen7"};   /* (the PC's ITEM_GROUPS order) */
+    static const char* const G[8] = {"gen4", "gen6", "machines", "balls", "mega", "z", "gen7", "mints"};   /* (the PC's ITEM_GROUPS order) */
     if (!it || !it->group[0]) return 0;
-    for (int i = 0; i < 7; i++) if (!strcmp(it->group, G[i])) return i + 1;
-    return 8;
+    for (int i = 0; i < 8; i++) if (!strcmp(it->group, G[i])) return i + 1;
+    return 9;
 }
 static int se_pick_cmp_grouped(const void* a, const void* b)
 {
@@ -903,7 +1097,8 @@ static int se_pick_cmp_grouped(const void* a, const void* b)
         if ((p ? p->gen : 0) != (q ? q->gen : 0)) return (p ? p->gen : 0) - (q ? q->gen : 0);
         return se_pick_cmp_species(a, b);
     }
-    if (se_pick_kind == PK_ITEM || se_pick_kind == PK_SHOP || se_pick_kind == PK_CHEST) {
+    if (se_pick_kind == PK_IMPORT) return strcasecmp(se_files[x], se_files[y]);
+    if (se_pick_kind == PK_ITEM || se_pick_kind == PK_SHOP || se_pick_kind == PK_CHEST || se_pick_kind == PK_BULK) {
         if (!x || !y) return !y - !x;
         if (se_item_rank(x) != se_item_rank(y)) return se_item_rank(x) - se_item_rank(y);
         return se_pick_cmp_item(a, b);
@@ -914,7 +1109,7 @@ static int se_pick_cmp_grouped(const void* a, const void* b)
 static void se_pick_make(void)
 {
     free(se_pick_list);
-    se_pick_list = malloc(sizeof(int) * (size_t)(se.nspecies + se.nmoves + se.nitems + 2));
+    se_pick_list = malloc(sizeof(int) * (size_t)(se.nspecies + se.nmoves + se.nitems + se_nfiles + 2));
     se_pick_n = 0;
     if (!se_pick_list) return;
     const SeAvail* a = se_avail_now();
@@ -936,12 +1131,18 @@ static void se_pick_make(void)
             if (se_pick_kind != PK_SM && i >= se.ndisc_moves && !a->moves[mv->id]) continue;
             if (se_match(mv->name, se_pick_query)) se_pick_list[se_pick_n++] = mv->id;
         }
+    } else if (se_pick_kind == PK_IMPORT) {
+        for (int i = 0; i < se_nfiles; i++) if (se_match(se_files[i], se_pick_query)) se_pick_list[se_pick_n++] = i;
     } else {
+        const uint16_t* sold = NULL;
+        const int nsold = se_pick_kind == PK_BULK ? se_shop_items(&se, se_v(), se_shop_sel, &sold) : 0;
         if (se_pick_kind == PK_ITEM && !se_pick_query[0]) se_pick_list[se_pick_n++] = 0;
         for (int i = 0; i < se.nitems; i++) {
             if (se_pick_kind == PK_ITEM && se.items[i].bag) continue;                  /* (the Game Corner's are never held) */
             if (se_pick_kind == PK_CHEST && !se_chest_chestable(&se.items[i])) continue;   /* (a chest holds ordinary items) */
-            if (se_match(se.items[i].name, se_pick_query)) se_pick_list[se_pick_n++] = se.items[i].id;
+            int have = 0;   /* (several at once: only what the shop hasn't) */
+            for (int k = 0; k < nsold; k++) have |= sold[k] == se.items[i].id;
+            if (!have && se_match(se.items[i].name, se_pick_query)) se_pick_list[se_pick_n++] = se.items[i].id;
         }
     }
     qsort(se_pick_list, (size_t)se_pick_n, sizeof(int), se_pick_cmp_grouped);
@@ -985,28 +1186,68 @@ static void se_pick_row(int i, float ry, float lx, float lw)
 {
     const SeAvail* a = se_avail_now();
     const int id = se_pick_list[i];
-    const int species_like = se_pick_kind == PK_SPECIES || se_pick_kind == PK_VISITOR, item_like = se_pick_kind == PK_ITEM || se_pick_kind == PK_SHOP || se_pick_kind == PK_CHEST;
+    const int species_like = se_pick_kind == PK_SPECIES || se_pick_kind == PK_VISITOR, item_like = se_pick_kind == PK_ITEM || se_pick_kind == PK_SHOP || se_pick_kind == PK_CHEST || se_pick_kind == PK_BULK;
+    if (se_pick_kind == PK_IMPORT) { text(F_BODY, lx + 18, ry + 7, C->text, 255, LEFT, fit(F_BODY, se_files[id], lw - 36)); return; }
     const char* name = species_like ? se_species_name(id) : se_pick_kind == PK_MOVE || se_pick_kind == PK_SM || se_pick_kind == PK_TM ? se_move_name(id) : se_item_name(id);
     char s[160] = "";
     if (species_like) se_sprite(id, lx + 10, ry + 1, 38);
-    text(F_BODY, lx + (species_like ? 58 : 18), ry + 7, C->text, 255, LEFT, fit(F_BODY, name, lw - 280));
+    const int bulk = se_pick_kind == PK_BULK, checked = bulk && se_bulk[id >> 3] >> (id & 7) & 1;
+    if (bulk) text(F_BODY, lx + 18, ry + 7, checked ? ld->pal->play : C->muted, 255, LEFT, checked ? "✓" : "·");
+    text(F_BODY, lx + (species_like ? 58 : bulk ? 46 : 18), ry + 7, C->text, 255, LEFT, fit(F_BODY, name, lw - 280));
     if (species_like) { const SeSpecies* sp = se_species(&se, id); if (sp && sp->gen) snprintf(s, sizeof s, "%s", sp->gen == 4 ? TR("Generation 4") : sp->gen == 6 ? TR("Generations 5 and 6") : TR("Generation 7")); }
     else if (item_like) {
         const SeItem* it = se_item(&se, id);
         int l = 0;
-        if (it && it->group[0]) l = snprintf(s, sizeof s, "%s%s", !strcmp(it->group, "mega") ? TR("Mega Stone") : !strcmp(it->group, "z") ? TR("Z-Crystal") : !strcmp(it->group, "machines") ? TR("Game Corner TM") : !strcmp(it->group, "balls") ? TR("Game Corner Poké Ball") : !strcmp(it->group, "gen4") ? TR("Generation 4") : !strcmp(it->group, "gen6") ? TR("Generations 5 and 6") : TR("Generation 7"), a->items[id] ? "" : TR(", off"));
-        if (se_pick_kind == PK_SHOP && it) snprintf(s + l, sizeof s - l, "%s₽%d", l ? " · " : "", it->price);
+        if (it && it->group[0]) l = snprintf(s, sizeof s, "%s%s", !strcmp(it->group, "mega") ? TR("Mega Stone") : !strcmp(it->group, "z") ? TR("Z-Crystal") : !strcmp(it->group, "machines") ? TR("Game Corner TM") : !strcmp(it->group, "balls") ? TR("Game Corner Poké Ball") : !strcmp(it->group, "gen4") ? TR("Generation 4") : !strcmp(it->group, "gen6") ? TR("Generations 5 and 6") : !strcmp(it->group, "mints") ? TR("Nature mint") : TR("Generation 7"), a->items[id] ? "" : TR(", off"));
+        if ((se_pick_kind == PK_SHOP || bulk) && it) snprintf(s + l, sizeof s - l, "%s₽%d", l ? " · " : "", it->price);
     } else if (id && !a->moves[id]) snprintf(s, sizeof s, TRF("off"));
     text(F_TINY, lx + lw - 18, ry + 11, C->muted, 255, RIGHT, s);
 }
 
+/* a shop item's kind for the buttons that check many at once (shopBulkCategory; the Mega Stones by their group, as a name that
+ * ends in "ite" is Eviolite too), numbered as SE_BULK's */
+static const char* const SE_BULK[7] = {"All shown", "Mega Stones", "Z-Crystals", "TMs", "Poké Balls", "Evo items", "Clear"};
+static int se_bulk_kind(const SeItem* it)
+{
+    static const char* const EVO[] = {"Stone", "Shard", "Metal Coat", "King's Rock", "Dragon Scale", "Up-Grade", "Dubious Disc", "Protector", "Electirizer", "Magmarizer",
+        "Reaper Cloth", "Razor Claw", "Razor Fang", "Prism Scale", "Deep Sea", "Sachet", "Whipped Dream"};
+    const size_t n = strlen(it->name);
+#define ENDS(w) (n >= strlen(w) && !strcasecmp(it->name + n - strlen(w), w))
+    if (!strcmp(it->group, "machines") || (!strncasecmp(it->name, "TM", 2) && it->name[2] >= '0' && it->name[2] <= '9')) return 3;
+    if (ENDS("ium Z")) return 2;
+    if (!strcmp(it->group, "mega")) return 1;
+    if (ENDS("Ball")) return 4;
+    for (size_t i = 0; i < sizeof EVO / sizeof *EVO; i++) if (ENDS(EVO[i])) return 5;
+#undef ENDS
+    return 0;
+}
+static int se_bulk_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < se.nitems; i++) n += se_bulk[se.items[i].id >> 3] >> (se.items[i].id & 7) & 1;
+    return n;
+}
+/* under the list: the buttons that check a kind of item, how many are checked, and Add selected */
+static void se_draw_bulk(float x, float y, float w)
+{
+    if (!skin) framed(x - 28, y - 14, w + 56, 106, 18, 1, C->group_line, C->sheet);
+    tabs_s(I_SE_BULK, SE_BULK, 7, -1, x, y, 0, 0, 9, 7, TAB_STYLE(.h = 32, .font = F_TINY, .gap = 6, .pad = 24));
+    char s[48];
+    const int n = se_bulk_count();
+    snprintf(s, sizeof s, TRF("%d selected"), n);
+    text(F_BODY, x + w - 200 - 18, y + 48, C->muted, 255, RIGHT, s);
+    button(I_SE_BULK, 7, x + w - 200, y + 40, 200, 40, "Add selected", n > 0);
+}
+
 static void se_draw_picker(void)
 {
-    static const char* const T[8] = {"Choose a Pokémon", "Choose a move", "Choose a Shadow move", "Choose a held item", "Add an item to the shop", "Choose what the chest holds", "Choose the move the TM teaches", "Add a visitor"};
-    se_pick_rows = picker(596, T[se_pick_kind], I_SE_PSEARCH, se_pick_query, I_SE_PICK, &se_pick_first, se_pick_sel, se_pick_n, se_pick_row,
+    static const char* const T[10] = {"Choose a Pokémon", "Choose a move", "Choose a Shadow move", "Choose a held item", "Add an item to the shop", "Choose what the chest holds", "Choose the move the TM teaches", "Add a visitor", "Import story edits", "Add multiple items"};
+    const int bulk = se_pick_kind == PK_BULK;
+    se_pick_rows = picker(bulk ? 480 : 596, T[se_pick_kind], I_SE_PSEARCH, se_pick_query, I_SE_PICK, &se_pick_first, se_pick_sel, se_pick_n, se_pick_row,
                           se_pick_kind == PK_SPECIES || se_pick_kind == PK_VISITOR
                           ? "A later generation's Pokémon is offered once it's on under Settings → Later generations.   B  Cancel"
-                          : "A  Choose     -  Search     B  Cancel");
+                          : bulk ? "A  Check     ←→  Buttons     -  Search     B  Cancel" : "A  Choose     -  Search     B  Cancel");
+    if (bulk) se_draw_bulk(268, 584, 744);
 }
 
 static void se_draw_shopmenu(void)
@@ -1062,10 +1303,18 @@ static void draw_story(void)
     se_shown = 1;
     frame_step("story: pokédex");
     if (se_dirty && armTicksToNs(armGetSystemTick() - se_dirty_at) > 1500000000ull && !se_modal) se_flush();
+    se_run_now();
     se_version_bar(x + 200, top);
-    se_status(x, top + 56, sw - 60);
+    se_status(x, top + 56, se_share_bar(sx + sw - 28, top + 50) - x - 12);
+    float note_h = 0;   /* the save's run or Difficulty changes the teams: said here, with the switch to the run's */
+    const char* note = se_teams_note();
+    if (note[0]) {
+        static const char* const SHOW[2] = {"The disc's teams", "Your run"};
+        tabs_s(I_SE_SHOW, SHOW, 2, se_show_run, x, top + 88, 162, 0, 9, 8, TAB_STYLE(.h = 34, .font = F_TINY, .gap = 6));
+        note_h = fmaxf(34, text_wrap(F_TINY, x + 330 + 20, top + 86, sw - 56 - 350, C->muted, 255, note, 1)) + 10;
+    }
     /* the left column: the views, the search, the list */
-    const float lw = 330, ly = top + 88;
+    const float lw = 330, ly = top + 88 + note_h;
     static const char* const V[SV_COUNT] = {"Places", "Shadows", "Shops", "Chests", "TMs", "Poké Spots"};
     const float vw = (lw - 12) / 3;
     const char* vl[3];
@@ -1090,6 +1339,13 @@ static void draw_story(void)
         if (se_modal == 2) { nitems = 0; se_draw_picker(); }
         if (se_modal == 3) se_draw_shopmenu();
         if (se_modal == 4) se_draw_quotes();
+    }
+    if (se_first_match) {   /* (no match: the focus stays on the search) */
+        se_first_match = 0;
+        for (int j = 0, k = 0; j < nitems; j++) if (focusable(&items[j])) {
+            if (items[j].kind == (se_modal == 2 ? I_SE_PICK : I_SE_NAV) && items[j].arg == 0) { focus[page] = k; break; }
+            k++;
+        }
     }
 }
 
@@ -1125,11 +1381,13 @@ static void se_search(void)
         snprintf(se_pick_query, sizeof se_pick_query, "%s", s);
         se_pick_sel = se_pick_first = 0;
         se_pick_make();
+        se_first_match = s[0] && se_pick_n;
         return;
     }
     keyboard("Search", NULL, se_view == SV_PLACES ? "A trainer, a place or a Pokémon" : "A name, or part of one", se_query, 30, s, sizeof s);
     snprintf(se_query, sizeof se_query, "%s", s);
     se_nav_sel = se_nav_first = 0;
+    se_first_match = s[0] != 0;
 }
 /* a member changed through the editor: on the version's team (or its Shadow Pokémon), the paired team too */
 static SeMember* se_change_begin(int* partner)
@@ -1261,6 +1519,16 @@ static void se_field(int field)
         se_level_up_moves(&se, m->species, m->level, m->moves);
         se_change_end(partner);
         return;
+    case SF_SETS: {
+        int16_t four[4];
+        const SeMember* now = se_edit_member();
+        if (!now) return;
+        if (!se_competitive_moves(&se, se_v(), se_avail_now(), se_edit_t, now, four)) { say("%s has no competitive moves it can know at this level.", se_species_name(now->species)); return; }
+        if (!(m = se_change_begin(&partner))) return;
+        memcpy(m->moves, four, sizeof four);
+        se_change_end(partner);
+        return;
+    }
     case SF_UNDO: {
         SeVersion* v = se_editable();
         if (!v) return;
@@ -1310,8 +1578,102 @@ static void se_field(int field)
         se_change_end(partner);
     }
 }
+/* ---- Export and Import: the PC launcher's own files (main.js story-editor-export, -import), in SE_SHARE */
+static void se_export(void)
+{
+    const SeVersion* v = se_v();
+    if (!v) return;
+    char name[160], file[200], path[360];
+    se_export_name(v->name, se.game, name, sizeof name);
+    mkdir(SE_SHARE, 0755);
+    /* (never over a file that is there: a number goes before the game's ending) */
+    const char* end = strchr(name, '.');
+    snprintf(file, sizeof file, "%s", name);
+    for (int n = 2; snprintf(path, sizeof path, SE_SHARE "/%s", file), file_there(path); n++) snprintf(file, sizeof file, "%.*s-%d%s", (int)(end - name), name, n, end);
+    char* text = se_export_text(&se, v, (long long)time(NULL) * 1000);
+    const int ok = text && fs_write_atomic(path, text, strlen(text));
+    free(text);
+    if (!ok) { say("Couldn't export: is the SD card full?"); return; }
+    colo_log("launcher: the Story editor: exported \"%s\" to %s\n", v->name, path);
+    say("Exported \"%s\" as %s, in orre-launcher/story on the SD card.", v->name, file);
+}
+static void se_pick_open(int kind, int slot);
+static void se_import_open(void)
+{
+    if (se_store.n >= SE_MAX_VERSIONS) { say("You can keep up to 50 versions. Delete one to import another."); return; }
+    free(se_files); se_files = NULL; se_nfiles = 0;
+    DIR* d = opendir(SE_SHARE);
+    for (struct dirent* e; d && se_nfiles < 200 && (e = readdir(d));) {
+        const size_t l = strlen(e->d_name);
+        if (l < 6 || l >= sizeof *se_files || e->d_name[0] == '.' || strcasecmp(e->d_name + l - 5, ".json")) continue;
+        void* more = realloc(se_files, sizeof *se_files * (size_t)(se_nfiles + 1));
+        if (!more) break;
+        se_files = more;
+        memcpy(se_files[se_nfiles++], e->d_name, l + 1);
+    }
+    if (d) closedir(d);
+    if (!se_nfiles) { say("No story edits to import: put the exported .json files in orre-launcher/story on the SD card."); return; }
+    se_edit_t = -1;
+    se_pick_open(PK_IMPORT, 0);
+}
+static void se_import(const char* file)
+{
+    char path[360], why[240] = "";
+    struct stat st;
+    snprintf(path, sizeof path, SE_SHARE "/%s", file);
+    if (se_store.n >= SE_MAX_VERSIONS) { say("You can keep up to 50 versions. Delete one to import another."); return; }
+    if (!stat(path, &st) && st.st_size > 8 << 20) { say("Couldn't import: %s is too big to be a set of story edits.", file); return; }
+    size_t n = 0;
+    char* text = fs_read_all(path, &n);
+    SeVersion* v = text ? se_import_text(&se, &se_store, text, n, why, sizeof why) : NULL;
+    free(text);
+    if (!v) { say("Couldn't import: %s", why[0] ? why : TR("The file can't be read.")); return; }
+    se_store.v[se_store.n] = v;   /* (always a version of its own: nothing here is written over) */
+    se_cur = se_store.n++;
+    se_dirty = 1;
+    se_close_modal();
+    colo_log("launcher: the Story editor: imported \"%s\" from %s\n", v->name, path);
+    say("Imported \"%s\". Turn on Play with this version to play with it.", v->name);
+}
+
+/* the buttons under the shop's many items: a kind checked (0-5, 6 none), or 7 the checked ones added (onShopAction add-bulk) */
+static void se_bulk_do(int what)
+{
+    if (what < 7) {
+        if (what == 6) memset(se_bulk, 0, sizeof se_bulk);
+        else if (!what) for (int i = 0; i < se_pick_n; i++) se_bulk[se_pick_list[i] >> 3] |= (uint8_t)(1 << (se_pick_list[i] & 7));
+        char q[48];
+        snprintf(q, sizeof q, "%s", se_pick_query);
+        if (what > 0 && what < 6) {   /* (every one of the kind the shop hasn't, shown or not: as the PC) */
+            se_pick_query[0] = 0; se_pick_make();
+            for (int i = 0; i < se_pick_n; i++) if (se_bulk_kind(se_item(&se, se_pick_list[i])) == what) se_bulk[se_pick_list[i] >> 3] |= (uint8_t)(1 << (se_pick_list[i] & 7));
+            snprintf(se_pick_query, sizeof se_pick_query, "%s", q); se_pick_make();
+        }
+        return;
+    }
+    SeVersion* v = se_editable();
+    if (!v) return;
+    se_pick_query[0] = 0; se_pick_make();   /* (in the list's order) */
+    const uint16_t* items;
+    uint16_t list[SE_MAX_SHOP_ITEMS];
+    int n = se_shop_items(&se, v, se_shop_sel, &items), added = 0, picked = 0;
+    memcpy(list, items, (size_t)n * sizeof *list);
+    for (int i = 0; i < se_pick_n; i++) {
+        const int id = se_pick_list[i];
+        if (!(se_bulk[id >> 3] >> (id & 7) & 1)) continue;
+        picked++;
+        if (n < SE_MAX_SHOP_ITEMS) { list[n++] = (uint16_t)id; added++; }
+    }
+    if (!picked) return;
+    se_shop_set(v, se_shop_sel, list, n);
+    se_changed();
+    se_close_modal();
+    if (picked > added) say("Added %d items (shop limit is 100).", added);
+}
 static void se_picked(int id)
 {
+    if (se_pick_kind == PK_IMPORT) { se_import(se_files[id]); return; }
+    if (se_pick_kind == PK_BULK) { se_bulk[id >> 3] ^= (uint8_t)(1 << (id & 7)); return; }   /* (checked, or not; the list stays) */
     if (se_pick_kind == PK_CHEST || se_pick_kind == PK_TM || se_pick_kind == PK_VISITOR) {   /* the field's */
         SeVersion* v = se_editable();
         if (!v) return;
@@ -1396,7 +1758,7 @@ static void se_activate(int kind, int arg, int dir)
         if (arg == 0 || arg == 1) {
             if (se_store.n >= SE_MAX_VERSIONS) { say("50 versions is the most: delete one first."); break; }
             if (arg == 1 && !v) break;
-            if (arg == 1) { char b[SE_NAME + 8]; snprintf(b, sizeof b, TRF("%.35s copy"), v->name); se_unique_name(&se_store, b, name, sizeof name); }
+            if (arg == 1) { char b[SE_NAME + 16], cut[SE_NAME]; se_name_cut(v->name, 35, cut, sizeof cut); snprintf(b, sizeof b, TRF("%s copy"), cut); se_unique_name(&se_store, b, name, sizeof name); }
             else se_unique_name(&se_store, "My edits", name, sizeof name);
             SeVersion* nv = arg == 1 ? se_version_copy(&se, v, name) : se_version_new(&se, name);
             if (!nv) break;
@@ -1405,8 +1767,10 @@ static void se_activate(int kind, int arg, int dir)
             se_changed();
             say("\"%s\" made.", name);
         } else if (arg == 2 && v) {
-            if (keyboard("Version name", NULL, "Its name", v->name, SE_NAME - 1, typed, sizeof typed)) { snprintf(v->name, sizeof v->name, "%s", typed); se_changed(); }
+            if (keyboard("Version name", NULL, "Its name", v->name, SE_NAME_UNITS, typed, sizeof typed)) { se_name_cut(typed, SE_NAME_UNITS, v->name, sizeof v->name); se_changed(); }
         } else if (arg == 3 && v) { asking = "Delete this version of the story? It can't be brought back."; asking_kind = I_SE_VBUTTON; }
+        else if (arg == 4) se_import_open();
+        else if (arg == 5) se_export();
         break;
     }
     case I_SE_PLAY:
@@ -1419,8 +1783,11 @@ static void se_activate(int kind, int arg, int dir)
     case I_SE_NAV: {
         se_nav_make();
         if (arg >= se_nav_n) break;
-        const int r = se_nav_row[arg];
-        if (se_view == SV_PLACES && se_query[0]) {   /* a search's card: its room, and it */
+        int r = se_nav_row[arg];
+        if ((se_view == SV_PLACES && se_query[0]) || (se_view == SV_SHADOWS && r < 0 && se_run_shown)) {   /* a search's card, or a run's added Shadow Pokémon's trainer: its room, and it */
+            int k;
+            const int from = se_view == SV_SHADOWS, t = from ? se_added_at(r, &k) : -1;
+            if (from) { r = se_card_of(t); se_view = SV_PLACES; }
             se_room = se.cards[r].room; se_open_area = se.cards[r].area; se_card_sel = r - se.rooms[se_room].card; se_card_first = 0;
             se_query[0] = 0; se_nav_sel = se_nav_first = 0;
             se_nav_make();
@@ -1456,7 +1823,7 @@ static void se_activate(int kind, int arg, int dir)
     }
     case I_SE_TILE: case I_SE_ADD: {
         int t, k = arg;
-        if (se_view == SV_SHADOWS) { t = se_shadow_holder(se_shadow_sel, &k); if (t < 0) break; }
+        if (se_view == SV_SHADOWS) { t = se_shadow_sel < 0 ? se_added_at(se_shadow_sel, &k) : se_shadow_holder(se_shadow_sel, &k); if (t < 0) break; }
         else { const int c = se_card_now(); if (c < 0) break; t = se_card_trainer(c); }
         se_edit_t = t; se_edit_k = k;
         if (kind == I_SE_ADD) {
@@ -1495,7 +1862,13 @@ static void se_activate(int kind, int arg, int dir)
         } else se_shop_move(row, arg == 1 ? row - 1 : arg == 2 ? row + 1 : -1);
         break;
     }
-    case I_SE_SHOPADD: se_pick_open(PK_SHOP, 0); break;
+    case I_SE_SHOPADD:
+        se_edit_t = -1;
+        if (arg) memset(se_bulk, 0, sizeof se_bulk);
+        se_pick_open(arg ? PK_BULK : PK_SHOP, 0);
+        break;
+    case I_SE_BULK: se_bulk_do(arg); break;
+    case I_SE_SHOW: se_show_run = arg; se_nav_first = 0; break;
     case I_SE_SHOPRESET:
         if (!(v = se_editable())) break;
         for (int k = 0; k < se.shops[se_shop_sel].n; k++) { int p, c; se_item_price(&se, NULL, se.shops[se_shop_sel].items[k], &p, &c); se_set_price(&se, v, se.shops[se_shop_sel].items[k], p, c); }
@@ -1543,6 +1916,11 @@ static int se_direction(int dir)
         return 1;
     }
     if (focused_kind == I_SE_FIELD) return se_adjust(focused_arg, dir);
+    if (se_modal == 2 && se_pick_kind == PK_BULK && focused_kind == I_SE_PICK) {   /* a long list's way down to its buttons */
+        const int to = dir > 0 && se_bulk_count() ? 7 : 0;
+        for (int j = 0, k = 0; j < nitems; j++) if (focusable(&items[j])) { if (items[j].kind == I_SE_BULK && items[j].arg == to) focus[page] = k; k++; }
+        return 1;
+    }
     if (focused_kind == I_SE_SHOPROW) { if (se_view == SV_SHOPS) se_price_step(focused_arg, dir); return 1; }
     return 0;
 }

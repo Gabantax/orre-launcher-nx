@@ -14,6 +14,7 @@
  * statics). launcher.c runs jb_load, jb_render and jb_unload only on its one Jukebox worker thread (jb_worker), one call at a
  * time; the UI and the audio callback never call in here. They get a JbSong whose pcm they own and free. The disc offsets
  * below (sound tables, song table) are those of the retail North American discs (GC6E01, GXXE01); another disc lists no songs. */
+#include <ctype.h>
 #include "jukebox.h"
 #include "disc.h"
 
@@ -128,6 +129,7 @@ static const Name XD_NAMES[] = {
     {"mirrorbo", "Miror B.'s Theme"}, {"b_mirrorbo", "Miror B. Battle"}, {"snatch_ajito", "Snagem Hideout"}, {"orecolosseum", "Orre Colosseum"},
     {"b_colosseum1", "Colosseum - 1st Round"}, {"b_colosseum2", "Colosseum - 2nd Round"}, {"b_colosseum3", "Colosseum - Semi-Finals"},
     {"b_colosseum4", "Colosseum - Finals"}, {"nikeldark", "Citadark Isle"}, {"dark_factory", "Cipher Key Lair"}, {"darkside4", "Cipher Lab"},
+    {"country", "Realgam Tower"}, {"windycity", "Agate Village"},
     {"saint", "Relic Forest"}, {"shinpi", "Fateen's Fortune Telling"}, {"tretre", "Pre Gym"}, {"kaminko", "Dr. Kaminko's Manor"},
     {"kaminko2", "Dr. Kaminko's Yard"}, {"ev_mechagradon", "Robo Groudon"}, {"ev_6brothers", "The Hexagon Brothers"},
     {"ev_ketsui", "We'll Finish the Purify Chamber Ourselves!"}, {"ev_ketsui2", "Our Pride as Scientists"},
@@ -176,6 +178,15 @@ static int add_track(int sound, const char* name, float seconds, int* cap)
     t->sound = sound; t->seconds = seconds;
     snprintf(t->name, sizeof t->name, "%s", name);
     return 1;
+}
+
+/* the track just added: its file's stem in small letters (jukebox-songs.js, xd-disc.js: a track's `file`) */
+static void track_file(const char* stem)
+{
+    char* out = tracks[ntracks - 1].file;
+    size_t n = 0;
+    for (; stem[n] && n + 1 < sizeof tracks->file; n++) out[n] = (char)tolower((unsigned char)stem[n]);
+    out[n] = 0;
 }
 
 /* --- Colosseum: the sound table, the song table and bgm_archive.fsys (jukebox-songs.js) */
@@ -297,6 +308,7 @@ static int colo_list(char* why, size_t ws)
         if (tail && !tail[5]) *tail = 0;
         titled(COLO_NAMES, stem, NULL, name, sizeof name);
         if (!add_track(sound, name, lengths ? lengths[k] : 0, &cap)) break;
+        track_file(stem);
     }
     free(seen);
     free(lengths);
@@ -331,16 +343,39 @@ typedef struct { u32 id; const DFile* file; } Arch;
 static Arch* archs; static int narchs;
 static const DFile* x_archive(u32 id) { for (int i = 0; i < narchs; i++) if (archs[i].id == id) return archs[i].file; return NULL; }
 
+/* the number gsfsys.toc gives an archive, which is the one the game opens it by (xd-disc.js tocNumbers): Agate Village's and
+ * Realgam Tower's songs have another in their own head. 0: not listed. "GLLA", at +8 how many 16-byte rows, at +0x10 where
+ * they start; a row: the number, then where its name (without .fsys) is. */
+static u32 toc_number(Buf toc, const char* file)
+{
+    const size_t len = strlen(file) - 5;
+    if (toc.n < 0x14 || memcmp(toc.p, "GLLA", 4)) return 0;
+    const u32 count = be32b(toc, 8), rows = be32b(toc, 0x10);
+    for (u32 i = 0; i < count && (size_t)rows + (size_t)i * 16 + 8 <= toc.n; i++) {
+        const u32 at = be32b(toc, (size_t)rows + (size_t)i * 16 + 4);
+        if (at < toc.n && toc.n - at > len && !memcmp(toc.p + at, file, len) && !toc.p[at + len]) return be32b(toc, (size_t)rows + (size_t)i * 16);
+    }
+    return 0;
+}
+
 static int x_list(char* why, size_t ws)
 {
-    free(archs); archs = calloc((size_t)D.n + 1, sizeof *archs); narchs = 0;
+    free(archs); archs = calloc((size_t)D.n * 2 + 1, sizeof *archs); narchs = 0;
+    const DFile* tf = disc_file(&D, "gsfsys.toc");
+    Buf toc = { tf && tf->size < (1u << 20) ? malloc(tf->size + 1) : NULL, 0 };
+    if (toc.p && disc_read(&D, (u8*)toc.p, tf->offset, tf->size)) toc.n = tf->size;
     for (int i = 0; i < D.n && archs; i++) {
         const DFile* f = &D.files[i];
         const size_t len = strlen(f->name);
         if (strncmp(f->name, "stm_", 4) || len < 5 || strcmp(f->name + len - 5, ".fsys") || f->size < 0x60) continue;
         u8 h[16];
-        if (disc_read(&D, h, f->offset, 16) && !memcmp(h, "FSYS", 4)) archs[narchs++] = (Arch){ be32b((Buf){ h, 16 }, 8), f };
+        if (disc_read(&D, h, f->offset, 16) && !memcmp(h, "FSYS", 4)) {
+            archs[narchs++] = (Arch){ be32b((Buf){ h, 16 }, 8), f };
+            const u32 number = toc_number(toc, f->name);
+            if (number && !x_archive(number)) archs[narchs++] = (Arch){ number, f };
+        }
     }
+    free((u8*)toc.p);
     const u32 count = be32b(rel, X_MUSIC_COUNT_AT);
     if (!count || count > 1024) { snprintf(why, ws, "the game disc has no song list"); return 0; }
     int cap = 0;
@@ -383,6 +418,7 @@ static int x_list(char* why, size_t ws)
         char name[80];
         titled(XD_NAMES, stem, "Jingle ", name, sizeof name);
         if (!add_track(sound, name, seconds, &cap)) break;
+        track_file(stem);
     }
     free(seen);
     return 1;
@@ -1604,3 +1640,110 @@ int jb_render(int sound, double most, JbSong* out, char* why, size_t ws)
     }
     return is_xd ? x_render(sound, out, why, ws) : colo_render(sound, most, out, why, ws);   /* (XD's are decoded at once) */
 }
+
+/* ---- the list's search and order (jukebox-page.js) ---- */
+#ifndef jb_load   /* (titlejuke.c's second copy only makes a song) */
+
+void jb_plain(const char* text, char* out, size_t size)
+{
+    size_t n = 0;
+    for (const unsigned char* s = (const unsigned char*)text; *s && n + 2 < size; s++) {
+        if (s[0] == 0xcc || (s[0] == 0xcd && s[1] < 0xb0)) { if (s[1]) s++; continue; }   /* (a mark of its own, U+0300 on) */
+        if (s[0] == 0xc3 && s[1] >= 0x80) {   /* the Latin-1 letters; those without a plain one stay, made small */
+            static const char FOLD[] = "aaaaaa\0ceeeeiiii\0nooooo\0\0uuuuy\0\0";   /* (À-ß; à-ÿ are 0x20 on) */
+            const int c = *++s - 0x80, small = c & 31;
+            if (FOLD[small]) out[n++] = FOLD[small];
+            else if (c == 63) out[n++] = 'y';   /* ÿ */
+            else { out[n++] = (char)0xc3; out[n++] = (char)(0x80 + (c == 31 || c == 23 ? c : c | 32)); }
+            continue;
+        }
+        out[n++] = (char)tolower(*s);
+    }
+    out[n] = 0;
+}
+
+/* a letter's place in a list: spaces, then signs, digits, letters (as localeCompare has them) */
+static int name_rank(unsigned char c)
+{
+    static const char SIGNS[] = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    if (c >= 0x80) return 512 + c;
+    if (isalpha(c)) return 256 + c;
+    const char* at = c ? strchr(SIGNS, c) : NULL;
+    return at ? 1 + (int)(at - SIGNS) : isdigit(c) ? 128 : 0;
+}
+
+int jb_name_cmp(const char* a, const char* b)
+{
+    char x[256], y[256];
+    jb_plain(a, x, sizeof x); jb_plain(b, y, sizeof y);
+    const char *p = x, *q = y;
+    while (*p && *q) {
+        if (isdigit((unsigned char)*p) && isdigit((unsigned char)*q)) {
+            while (*p == '0' && isdigit((unsigned char)p[1])) p++;
+            while (*q == '0' && isdigit((unsigned char)q[1])) q++;
+            const size_t m = strspn(p, "0123456789"), n = strspn(q, "0123456789");
+            if (m != n) return m < n ? -1 : 1;   /* (more digits: larger) */
+            const int d = strncmp(p, q, m);
+            if (d) return d;
+            p += m; q += n;
+            continue;
+        }
+        const int d = name_rank((unsigned char)*p) - name_rank((unsigned char)*q);
+        if (d) return d;
+        p++; q++;
+    }
+    return (*p != 0) - (*q != 0);
+}
+
+/* a battle's music by its name; not a place, a menu or a theme named for one (jukebox-cover.js kind) */
+static int battle_name(const char* name)
+{
+    char s[96];
+    jb_plain(name, s, sizeof s);
+    const size_t n = strlen(s);
+    if (strstr(s, "silence") || strstr(s, "(unused)")) return 0;
+    if (!strstr(s, "battle") && !strstr(s, "vs. mode") && !strstr(s, "admin") && !strstr(s, "peon") && !strstr(s, "final fight")) return 0;
+    if (!strncmp(s, "mt. battle", 10) && !isalnum((unsigned char)s[10]) && s[10] != '_') return 0;
+    return !strstr(s, "battle mode menu") && strcmp(s, "battle bingo") && strcmp(s, "battle bingo - board") && !(n >= 8 && !strcmp(s + n - 8, "'s theme"));
+}
+
+void jb_type(const JbTrack* t, char* out, size_t size)
+{
+    if (t->is_sfx) snprintf(out, size, "%.*s", (int)strcspn(t->name, " "), t->name);   /* (fx_list: "<group> effect <n>") */
+    else snprintf(out, size, "%s", t->is_short ? "Jingle" : battle_name(t->name) ? "Battle" : "Tune");
+}
+
+typedef struct { int track, place; const char* name; float seconds; char type[16]; } SortRow;
+static int by_shown(const void* a, const void* b)
+{
+    const SortRow *x = a, *y = b;
+    const int d = jb_name_cmp(x->name, y->name);
+    return d ? d : x->place - y->place;   /* (ties keep the game's order) */
+}
+static int by_type(const void* a, const void* b)
+{
+    const SortRow *x = a, *y = b;
+    const int d = strcmp(x->type, y->type);
+    return d ? d : x->place - y->place;
+}
+static int by_length(const void* a, const void* b)
+{
+    const SortRow *x = a, *y = b;
+    return x->seconds != y->seconds ? (x->seconds < y->seconds ? -1 : 1) : x->place - y->place;
+}
+
+void jb_sort_view(const JbTrack* list, int* order, const char** names, int n, int sort)
+{
+    if (sort <= JB_SORT_GAME || sort >= JB_SORTS || n < 2) return;
+    SortRow* rows = malloc(sizeof *rows * (size_t)n);
+    if (!rows) return;   /* (the game's order) */
+    for (int i = 0; i < n; i++) {
+        rows[i] = (SortRow){order[i], i, names[i], list[order[i]].seconds, ""};
+        if (sort == JB_SORT_TYPE) jb_type(&list[order[i]], rows[i].type, sizeof rows[i].type);
+    }
+    qsort(rows, (size_t)n, sizeof *rows, sort == JB_SORT_TYPE ? by_type : sort == JB_SORT_LENGTH || sort == JB_SORT_LENGTH_DESC ? by_length : by_shown);
+    const int back = sort == JB_SORT_NAME_DESC || sort == JB_SORT_LENGTH_DESC;   /* (the same list from its end, as the PC's) */
+    for (int i = 0; i < n; i++) { const SortRow* r = &rows[back ? n - 1 - i : i]; order[i] = r->track; names[i] = r->name; }
+    free(rows);
+}
+#endif

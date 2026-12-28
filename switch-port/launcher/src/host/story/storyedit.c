@@ -7,7 +7,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #define COLO_ROW 0x50
 #define XD_ROW 0x20
@@ -116,7 +118,7 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
     size_t len = 0;
     char* all = fs_read_all(path, &len);
     if (!all) { snprintf(why, why_n, words("There's no Story editor data on the SD card (%s): make it with switch-port/sd-extras.js on a PC from your disc."), path); return 0; }
-    int cs = 0, cl = 0, cm = 0, ci = 0, ct = 0, ch = 0, cw = 0, ca = 0, cr = 0, cc = 0, cg = 0, cv = 0, cx = 0, ck = 0, cp = 0;
+    int cs = 0, cl = 0, cm = 0, ci = 0, ct = 0, ch = 0, cw = 0, ca = 0, cr = 0, cc = 0, cg = 0, cv = 0, cx = 0, ck = 0, cp = 0, cs2 = 0, cs3 = 0, cs4 = 0;
     size_t blob_at = 0;
     d->blob = malloc(len / 2 + 1);
     if (!d->blob) goto nomem;
@@ -160,7 +162,7 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
             SeItem* it = &d->items[d->nitems++];
             it->id = atoi(f[1]); it->price = atoi(f[2]); it->coupons = atoi(f[3]); copy(it->group, sizeof it->group, f[4]); copy(it->name, sizeof it->name, f[5]);
             it->move = n >= 7 ? atoi(f[6]) : 0; it->kind = n >= 8 ? atoi(f[7]) : 0;   /* (older data.txt has neither) */
-            it->bag = !strcmp(it->group, "machines") || !strcmp(it->group, "balls");
+            it->bag = !strcmp(it->group, "machines") || !strcmp(it->group, "balls") || !strcmp(it->group, "mints");
             if (!it->group[0]) d->ndisc_items = d->nitems;
         } else if (!strcmp(t, "CHEST") && n >= 5) {
             GROW(d->chests, d->nchests, cx);
@@ -249,6 +251,27 @@ int se_load(SeData* d, const char* path, char* why, size_t why_n)
             c->rules = atoi(f[1]); c->gens[0] = atoi(f[2]); c->gens[1] = atoi(f[3]); c->gens[2] = atoi(f[4]);
             c->species = int_list(f[5], &c->nspecies); c->moves = int_list(f[6], &c->nmoves); c->items = int_list(f[7], &c->nitems);
             c->hidden = atoi(f[8]);
+        } else if (!strcmp(t, "K") && n >= 4) {   /* K era species move:level,...: a competitive moveset */
+            GROW(d->setlists, d->nsetlists, cs2);
+            SeSet* set = &d->setlists[d->nsetlists++];
+            *set = (SeSet){atoi(f[1]), atoi(f[2]), d->nsets, 0};
+            for (char* p = f[3]; *p;) {
+                GROW(d->sets, d->nsets, cs3);
+                char* c = strchr(p, ':');
+                d->sets[d->nsets][0] = (int16_t)atoi(p);
+                d->sets[d->nsets][1] = (int16_t)(c ? atoi(c + 1) : 0);
+                d->nsets++; set->n++;
+                p = strchr(p, ',');
+                if (!p) break;
+                p++;
+            }
+        } else if (!strcmp(t, "J") && n >= 5) {   /* J rules era attack,... partner,... */
+            GROW(d->setrules, d->nsetrules, cs4);
+            SeSetRules* r = &d->setrules[d->nsetrules++];
+            memset(r, 0, sizeof *r);
+            r->rules = atoi(f[1]); r->era = atoi(f[2]);
+            r->attack = int_list(f[3], &r->nattack); r->partner = int_list(f[4], &r->npartner);
+            if (!r->attack || !r->partner) goto nomem;
         }
     }
     free(all);
@@ -277,6 +300,8 @@ void se_free(SeData* d)
     free(d->species); free(d->learn); free(d->moves); free(d->items); free(d->trainers); free(d->shadows); free(d->raw); free(d->blob);
     free(d->areas); free(d->rooms); free(d->cards); free(d->stages); free(d->chests); free(d->tms); free(d->spots);
     for (int i = 0; i < d->nchoices; i++) { free(d->choices[i].species); free(d->choices[i].moves); free(d->choices[i].items); }
+    for (int i = 0; i < d->nsetrules; i++) { free(d->setrules[i].attack); free(d->setrules[i].partner); }
+    free(d->setlists); free(d->sets); free(d->setrules);
     free(d->choices); free(d->species_index); free(d->move_index); free(d->item_index); free(d->pair);
     memset(d, 0, sizeof *d);
 }
@@ -286,6 +311,7 @@ int se_avail(const SeData* d, SeAvail* a, int rules, int g4, int g6, int g7)
     memset(a, 0, sizeof *a);
     a->species = calloc(65536, 1); a->moves = calloc(65536, 1); a->items = calloc(65536, 1);
     if (!a->species || !a->moves || !a->items) { se_avail_free(a); return 0; }
+    a->rules = rules;
     for (int i = 0; i < d->ndisc_species; i++) a->species[d->species[i].id] = 1;
     for (int i = 0; i < d->ndisc_moves; i++) a->moves[d->moves[i].id] = 1;
     for (int i = 0; i < d->ndisc_items; i++) a->items[d->items[i].id] = 1;
@@ -302,6 +328,7 @@ int se_avail(const SeData* d, SeAvail* a, int rules, int g4, int g6, int g7)
         for (int k = d->ndisc_items; k < d->nitems; k++) {
             const SeItem* it = &d->items[k];
             if (!it->bag || it->id <= 0 || it->id >= 65536) continue;
+            if (!strcmp(it->group, "mints")) { a->items[it->id] = (uint8_t)(d->extras && d->mints); continue; }
             a->items[it->id] = (uint8_t)(d->extras && (!strcmp(it->group, "balls") || (it->move > 0 && it->move < 65536 && se_move(d, it->move) && a->moves[it->move])));
         }
         return 1;
@@ -375,10 +402,34 @@ SeVersion* se_store_active(const SeStore* s)
     for (int i = 0; i < s->n; i++) if (!strcmp(s->v[i]->id, s->active)) return s->v[i];
     return NULL;
 }
+/* the bytes of the UTF-8 letter at s (1 for a stray byte) and its UTF-16 units */
+static int letter(const char* s, int* units)
+{
+    const unsigned char c = (unsigned char)*s;
+    int l = c < 0xc0 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    for (int i = 1; i < l; i++) if ((s[i] & 0xc0) != 0x80) { l = 1; break; }
+    *units = l == 4 ? 2 : 1;
+    return l;
+}
+void se_name_cut(const char* in, int units, char* out, size_t n)
+{
+    size_t at = 0;
+    for (int u; in[at]; units -= u) {
+        const int l = letter(in + at, &u);
+        if (u > units || at + (size_t)l >= n) break;
+        memcpy(out + at, in + at, (size_t)l);
+        at += (size_t)l;
+    }
+    out[at] = 0;
+}
 void se_unique_name(const SeStore* s, const char* base, char* out, size_t n)
 {
     for (int k = 1;; k++) {
-        if (k == 1) copy(out, n, base); else snprintf(out, n, "%.34s (%d)", base, k);
+        if (k == 1) copy(out, n, base); else {   /* (the PC's: the first 36 letters and the number) */
+            char cut[SE_NAME];
+            se_name_cut(base, SE_NAME_UNITS - 4, cut, sizeof cut);
+            snprintf(out, n, "%s (%d)", cut, k);
+        }
         int taken = 0;
         for (int i = 0; i < s->n; i++) taken |= !strcmp(s->v[i]->name, out);
         if (!taken) return;
@@ -417,7 +468,7 @@ static SeVersion* merge_place(const SeData* d, SeStore* s, const char* id, long 
         } else if (s->n >= SE_MAX_VERSIONS) return NULL;
         char nm[SE_NAME], base[SE_NAME];
         if (old && depth) copy(nm, sizeof nm, old->name);   /* (a copy keeps its name) */
-        else if (depth) { snprintf(base, sizeof base, "%.*s (PC)", SE_NAME - 6, name); se_unique_name(s, base, nm, sizeof nm); }
+        else if (depth) { se_name_cut(name, SE_NAME_UNITS - 5, base, sizeof base - 5); strcat(base, " (PC)"); se_unique_name(s, base, nm, sizeof nm); }
         else copy(nm, sizeof nm, name);
         SeVersion* v = se_version_new(d, nm);
         if (!v) return NULL;
@@ -435,6 +486,7 @@ static SeVersion* merge_place(const SeData* d, SeStore* s, const char* id, long 
  * active: the file's, when s has none */
 static int store_read(const SeData* d, SeStore* s, const char* path, int merge)
 {
+    fs_recover(path);
     char* all = fs_read_all(path, NULL);
     if (!all) return 0;
     int added = 0;
@@ -1132,3 +1184,257 @@ void se_spot_remove(const SeData* d, SeVersion* v, int i, int k)
     v->spot_n[id]--;
 }
 void se_spot_reset(const SeData* d, SeVersion* v, int i) { v->spot_n[d->spots[i].id] = 0; }
+
+/* ---------------------------------------------------------------- a version as it is shared (normalizeVersion) */
+void se_normalize_member(const SeData* d, SeMember* m, int shadow)
+{
+    normalize(d, m);
+    if (!m->species) return;
+    if (shadow) { m->shadow = (int16_t)shadow; m->add_shadow = 0; }
+    else m->shadow = 0;
+    if (shadow || m->add_shadow) m->shiny = 0;
+    if (!d->xd || !(shadow || m->add_shadow)) { m->has_sm = 0; memset(m->sm, 0, sizeof m->sm); return; }
+    if (!m->has_sm) { m->has_sm = 1; memset(m->sm, 0, sizeof m->sm); }
+    if (shadow) return;
+    /* (one the edit makes a Shadow Pokémon has Shadow moves only, and at least one) */
+    int any = 0, lowest = 0;
+    for (int k = 0; k < 4; k++) {
+        const SeMove* mv = se_move(d, m->sm[k]);
+        if (!mv || !mv->shadow) m->sm[k] = 0;
+        any |= m->sm[k];
+    }
+    for (int i = 0; !any && i < d->nmoves; i++) if (d->moves[i].shadow && (!lowest || d->moves[i].id < lowest)) lowest = d->moves[i].id;
+    if (!any) m->sm[0] = (int16_t)lowest;
+}
+void se_normalize_version(const SeData* d, SeVersion* v)
+{
+    int added = 0;
+    for (int t = 0; t < d->ntrainers; t++) {
+        if (!v->has_team[t]) continue;
+        int any = 0;
+        for (int k = 0; k < SE_TEAM; k++) {
+            const SeMember* o = &d->trainers[t].team[k];
+            SeMember* m = &v->teams[t][k];
+            if (is_shadow(o)) { *m = empty_member(); m->shadow = o->shadow; any = 1; continue; }
+            if (!m->species) { *m = empty_member(); continue; }
+            se_normalize_member(d, m, 0);
+            if (m->species && m->add_shadow && (!d->trainers[t].story || ++added > se_added_limit(d))) { m->add_shadow = 0; m->has_sm = 0; memset(m->sm, 0, sizeof m->sm); }
+            any |= m->species != 0;
+        }
+        if (!any) v->has_team[t] = 0;
+    }
+    for (int id = 1; id < SE_MAX_SHADOW_ID; id++) {
+        if (!v->has_shadow[id]) continue;
+        const SeShadow* s = se_shadow(d, id);
+        if (s) se_normalize_member(d, &v->shadows[id], id);
+        if (!s || !v->shadows[id].species) { v->has_shadow[id] = 0; continue; }
+        if (s->fixed) v->shadows[id].species = s->member.species;
+    }
+    for (int id = 0; id < SE_MAX_SHOPS; id++) {
+        if (!v->has_shop[id]) continue;
+        if (id >= d->nshops || d->shops[id].locked) { v->has_shop[id] = 0; continue; }
+        int n = 0;
+        for (int k = 0; k < v->shop_n[id]; k++) {
+            const uint16_t item = v->shop_items[id][k];
+            int dup = !se_item(d, item);
+            for (int j = 0; j < n; j++) dup |= v->shop_items[id][j] == item;
+            if (!dup) v->shop_items[id][n++] = item;
+        }
+        v->shop_n[id] = n;
+    }
+}
+
+/* ---------------------------------------------------------------- competitive movesets (competitive-moves.js pick) */
+static const SeSet* set_of(const SeData* d, const SeAvail* a, int species, const SeSetRules** rules)
+{
+    *rules = NULL;
+    for (int i = 0; i < d->nsetrules; i++) if (d->setrules[i].rules == a->rules) *rules = &d->setrules[i];
+    for (int i = 0; *rules && i < d->nsetlists; i++) if (d->setlists[i].era == (*rules)->era && d->setlists[i].species == species) return &d->setlists[i];
+    return NULL;
+}
+static int in_list(const int* list, int n, int id) { for (int i = 0; i < n; i++) if (list[i] == id) return 1; return 0; }
+int se_has_set(const SeData* d, const SeAvail* a, int species) { const SeSetRules* r; return set_of(d, a, species, &r) != NULL; }
+int se_competitive_moves(const SeData* d, const SeVersion* v, const SeAvail* a, int t, const SeMember* m, int16_t out[4])
+{
+    const SeSetRules* r;
+    const SeSet* set = set_of(d, a, m->species, &r);
+    if (!set) return 0;
+    int careful = 0;   /* (Colosseum: a team with a Shadow Pokémon goes without moves that hit its own partner) */
+    for (int k = 0; !d->xd && k < SE_TEAM; k++) {
+        const SeMember* x = se_member_of(d, v, t, k);
+        careful |= is_shadow(&d->trainers[t].team[k]) || (x && x->add_shadow);
+    }
+#define UNSAFE(id) (careful && in_list(r->partner, r->npartner, (id)))
+#define ATTACK(id) in_list(r->attack, r->nattack, (id))
+#define CHOSEN(id) (got[0] == (id) || got[1] == (id) || got[2] == (id) || got[3] == (id))
+    int16_t own[4], got[4] = {0};
+    int n = 0, damaging = 0, spare = 0;
+    se_level_up_moves(d, m->species, m->level, own);
+    for (int i = 0; i < set->n; i++) {
+        const int id = d->sets[set->at + i][0];
+        if (d->sets[set->at + i][1] > m->level || !se_move(d, id) || !a->moves[id] || UNSAFE(id)) continue;
+        if (n < 4) { got[n++] = (int16_t)id; damaging |= ATTACK(id); }
+        else if (!spare && ATTACK(id)) spare = id;
+    }
+    if (!n) return 0;
+    for (int j = 3; j >= 0 && !spare; j--) if (own[j] && !CHOSEN(own[j]) && ATTACK(own[j]) && !UNSAFE(own[j])) spare = own[j];
+    for (int j = 3; j >= 0 && n < 4; j--) if (own[j] && !CHOSEN(own[j]) && !UNSAFE(own[j])) { got[n++] = own[j]; damaging |= ATTACK(own[j]); }
+    if (!damaging && spare) got[n < 3 ? n : 3] = (int16_t)spare;
+    memcpy(out, got, sizeof got);
+    return 1;
+#undef UNSAFE
+#undef ATTACK
+#undef CHOSEN
+}
+
+/* ---------------------------------------------------------------- "Your run" (parseRunTeams, runTeams) */
+/* a row of the game's table as a member (colosseumRowMember, xdRowMember); species 0: none */
+static SeMember row_member(const SeData* d, const uint8_t* b, int row)
+{
+    SeMember m = empty_member();
+    if (!b) return m;
+    m.has_ivs = 1;
+    m.row = (int16_t)row;
+    if (!d->xd) {
+        if (!(m.species = (int16_t)be16(b + 0x0a))) return empty_member();
+        m.level = b[0x04]; m.item = (int16_t)be16(b + 0x12); m.shadow = b[0x03];
+        m.ability = b[0x00] == RANDOM ? -1 : b[0x00]; m.gender = b[0x01] == RANDOM ? -1 : b[0x01]; m.nature = b[0x02] == RANDOM ? -1 : b[0x02];
+        m.has_ivs = 0;
+        for (int i = 0; i < 6; i++) m.has_ivs |= b[0x1c + i] != RANDOM;
+        for (int i = 0; i < 6; i++) { m.ivs[i] = !m.has_ivs ? 0 : b[0x1c + i] > 31 ? 31 : b[0x1c + i]; m.evs[i] = (int16_t)be16(b + 0x22 + i * 2); }
+        for (int i = 0; i < 4; i++) m.moves[i] = (int16_t)be16(b + 0x36 + i * 8);
+        return m;
+    }
+    if (!(m.species = (int16_t)be16(b))) return empty_member();
+    const int random = b[0x1f] >> 7;
+    m.level = b[0x02]; m.item = (int16_t)be16(b + 0x04);
+    m.ability = (b[0x1f] & 0x40) ? 2 : b[0x1e] & 1;
+    m.nature = random ? -1 : b[0x1e] >> 3 > 24 ? 24 : b[0x1e] >> 3; m.gender = random ? -1 : (b[0x1e] >> 1) & 3;
+    m.has_ivs = !random;
+    for (int i = 0; i < 6; i++) { m.ivs[i] = random ? 0 : b[0x08 + i] > 31 ? 31 : b[0x08 + i]; m.evs[i] = b[0x0e + i]; }
+    for (int i = 0; i < 4; i++) m.moves[i] = (int16_t)be16(b + 0x14 + i * 2);
+    return m;
+}
+typedef struct { int id; uint8_t b[COLO_ROW]; } RunRow;
+static int run_row_cmp(const void* a, const void* b) { return ((const RunRow*)a)->id - ((const RunRow*)b)->id; }
+static const uint8_t* run_row(const RunRow* rows, int n, int id)
+{
+    for (int lo = 0, hi = n - 1; lo <= hi;) { const int mid = (lo + hi) / 2; if (rows[mid].id == id) return rows[mid].b; if (rows[mid].id < id) lo = mid + 1; else hi = mid - 1; }
+    return NULL;
+}
+/* one of the game's files put into r: 1 when it is of this game, run and key */
+static int run_file(const SeData* d, SeRun* r, const char* path, int deck, const char* seed, int options, int gens, const char* key)
+{
+    char* all = fs_read_all(path, NULL);
+    if (!all) return 0;
+    const int size = d->xd ? XD_ROW : COLO_ROW;
+    RunRow* rows = NULL, *dark = NULL;
+    int nrows = 0, crows = 0, ndark = 0, cdark = 0, ok = 0, right_key = 0, head = 0, any = 0;
+    struct { int flags, slots[SE_TEAM]; }* slots = NULL;
+    uint8_t* has_slots = NULL;
+    int nslots = 0;
+    char game[16];
+    if (d->xd) {
+        for (int t = 0; t < d->ntrainers; t++) if (d->trainers[t].deck == deck && d->trainers[t].index >= nslots) nslots = d->trainers[t].index + 1;
+        slots = calloc((size_t)nslots + 1, sizeof *slots); has_slots = calloc((size_t)nslots + 1, 1);
+        if (!slots || !has_slots) goto nomem;
+    }
+    for (char* at = all; *at;) {
+        char* line = at;
+        size_t l = strcspn(at, "\n");
+        at += l + (at[l] == '\n');
+        line[l] = 0;
+        if (l && line[l - 1] == '\r') line[--l] = 0;
+        if (!head) {
+            int kind = 0;
+            head = 1;
+            const int got = sscanf(line, "storyteams 1 %15s deck %d", game, &kind);
+            if (got < 1 || strcmp(game, d->xd ? "xd" : "colosseum") || (d->xd && kind != deck)) break;
+            continue;
+        }
+        char s[16];
+        int id, o, g, at_hex = 0;
+        if (sscanf(line, "run %15s %d %d", s, &o, &g) == 3) ok = !strcasecmp(s, seed) && o == options && g == gens;
+        else if (!strncmp(line, "key ", 4)) right_key = !strcmp(line + 4, key);
+        else if (sscanf(line, "row %d %n", &id, &at_hex) == 1 && at_hex && strlen(line + at_hex) == (size_t)size * 2) {
+            GROW(rows, nrows, crows);
+            rows[nrows].id = id;
+            hex_decode(line + at_hex, rows[nrows++].b, size);
+        } else if (sscanf(line, "ddpk %d %n", &id, &at_hex) == 1 && at_hex && strlen(line + at_hex) == 0x18 * 2) {
+            GROW(dark, ndark, cdark);
+            dark[ndark].id = id;
+            hex_decode(line + at_hex, dark[ndark++].b, 0x18);
+        } else if (d->xd && !strncmp(line, "dtnr ", 5)) {
+            int f, q[SE_TEAM];
+            if (sscanf(line, "dtnr %d %d %d %d %d %d %d %d", &id, &f, &q[0], &q[1], &q[2], &q[3], &q[4], &q[5]) != 8 || id < 0 || id >= nslots) continue;
+            slots[id].flags = f; memcpy(slots[id].slots, q, sizeof q); has_slots[id] = 1;
+        }
+    }
+    if (!ok || !right_key) goto done;
+    any = 1;
+    qsort(rows, (size_t)nrows, sizeof *rows, run_row_cmp);
+#define ROW(kind, row) row_member(d, run_row(rows, nrows, (row)) ? run_row(rows, nrows, (row)) : raw_get(d, d->xd ? (kind) * 65536 + (row) : (row)), (row))
+    if (!d->xd) {
+        for (int t = 0; t < d->ntrainers; t++) { r->has_team[t] = 1; for (int k = 0; k < SE_TEAM; k++) r->teams[t][k] = ROW(0, d->trainers[t].first + k); }
+        for (int i = 0; i < d->nshadows; i++) {
+            const SeShadow* s = &d->shadows[i];
+            r->shadows[s->id] = ROW(0, s->member.row ? s->member.row : s->nrows ? s->rows[0] : 0);
+            r->has_shadow[s->id] = r->shadows[s->id].species != 0;
+        }
+        /* an extra Shadow Pokémon (More Shadow Pokémon's, the editor's added ones) is a trainer's row the run gave an id */
+        for (int t = 0; t < d->ntrainers; t++) for (int k = 0; k < SE_TEAM; k++) {
+            const SeMember* m = &r->teams[t][k];
+            if (is_shadow(m) && m->shadow < SE_MAX_SHADOW_ID && !r->has_shadow[m->shadow]) { r->shadows[m->shadow] = *m; r->has_shadow[m->shadow] = 1; }
+        }
+        r->decks[0] = 1;
+    } else {
+        for (int i = 0; deck == 1 && i < ndark; i++) {
+            const uint8_t* b = dark[i].b;
+            const int id = dark[i].id;
+            if (id <= 0 || id >= SE_MAX_SHADOW_ID) continue;
+            SeMember m = ROW(1, be16(b + 0x06));
+            if (!m.species) continue;
+            m.shadow = (int16_t)id; m.has_sm = 1;
+            if (b[0x02]) m.level = b[0x02];
+            for (int k = 0; k < 4; k++) m.sm[k] = (int16_t)be16(b + 0x0c + k * 2);
+            r->shadows[id] = m; r->has_shadow[id] = 1;
+        }
+        for (int t = 0; t < d->ntrainers; t++) {
+            const SeTrainer* tr = &d->trainers[t];
+            if (tr->deck != deck || !has_slots[tr->index]) continue;
+            r->has_team[t] = 1;
+            for (int k = 0; k < SE_TEAM; k++) {
+                const int ref = slots[tr->index].slots[k];
+                if (!ref) r->teams[t][k] = empty_member();
+                else if (slots[tr->index].flags & (1 << k)) r->teams[t][k] = ref > 0 && ref < SE_MAX_SHADOW_ID && r->has_shadow[ref] ? r->shadows[ref] : empty_member();
+                else r->teams[t][k] = ROW(deck, ref);
+            }
+        }
+        r->decks[deck] = 1;
+    }
+#undef ROW
+done:
+nomem:
+    free(all); free(rows); free(dark); free(slots); free(has_slots);
+    return any;
+}
+SeRun* se_run_read(const SeData* d, const char* file, const char* seed, int options, int gens, const char* key)
+{
+    static const int DECKS[3] = {1, 2, 6};
+    SeRun* r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->teams = calloc((size_t)team_count(d), sizeof *r->teams);
+    r->has_team = calloc((size_t)team_count(d), 1);
+    if (!r->teams || !r->has_team) { se_run_free(r); return NULL; }
+    for (int i = 0; i < (d->xd ? 3 : 1); i++) {
+        char path[400];
+        struct stat st;
+        if (d->xd) snprintf(path, sizeof path, "%s-deck%d", file, DECKS[i]); else copy(path, sizeof path, file);
+        if (stat(path, &st) || !run_file(d, r, path, d->xd ? DECKS[i] : 0, seed, options, gens, key)) continue;
+        r->files++;
+        if ((long long)st.st_mtime > r->when) r->when = (long long)st.st_mtime;
+    }
+    return r;
+}
+void se_run_free(SeRun* r) { if (r) { free(r->teams); free(r->has_team); free(r); } }
+const SeMember* se_run_member(const SeRun* r, int t, int k) { return r->has_team[t] && r->teams[t][k].species ? &r->teams[t][k] : NULL; }

@@ -25,7 +25,9 @@
 #define TRF(s) i18n_trf(s)   /* a printf format: translated only when its conversions match */
 #include "launcher_text.h"   /* T_<id>: the launcher's index.html texts (gen.js) */
 #include "fsutil.h"
+#include "shadowanim.h"
 #include "jukebox.h"
+#include "soundtrack.h"
 #include "dexdisc.h"
 #include "dexhsd.h"
 #include "heroretarget.h"
@@ -588,6 +590,14 @@ static const char* row_value(const char* id)   /* a row's value in effect, or ""
     for (int i = 0; i < ld->nrows; i++) if (!strcmp(ld->rows[i].id, id)) return ld->rows[i].opts[effective(i)].value;
     return "";
 }
+/* a number that is another one once a row or the seed changed: what is worked out from them is kept until then */
+static uint32_t choices_stamp(void)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)(gm - gctx);
+    for (int i = 0; i < ld->nrows; i++) h = (h ^ (uint32_t)choice[i]) * 16777619u;
+    for (const char* p = rand_seed; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    return h ? h : 1;
+}
 static int file_there(const char* path) { struct stat st; return stat(path, &st) == 0; }
 
 /* The later generations' file for the battle rules, the later generations' Pokémon and the Gen 6 types chosen, and
@@ -627,6 +637,60 @@ static int generations_file(char* out, size_t n)
     }
     return -1;
 }
+/* The packs file for Play: that one, or the same choice with the player's own Pokemon packs where the card has it (sd-extras.js:
+ * rules4-packs-relearner.bin; packs.bin for no choice), as the PC loads them whenever there are any. As generations_file. */
+static int packs_file(char* out, size_t n)
+{
+    const int r = generations_file(out, n);
+    if (!ld->generations || r < 0) return r;
+    const char* at = r ? strrchr(out, '/') + 1 : "";
+    int len = (int)strcspn(at, ".");
+    char name[64], f[300];
+    if (len >= 9 && !strncmp(at + len - 9, "relearner", 9)) len -= len > 9 ? 10 : 9;
+    snprintf(name, sizeof name, "%.*s%spacks", len, at, len ? "-" : "");
+    for (int relearner = row_on("moveRelearner"); relearner >= 0; relearner--) {
+        snprintf(f, sizeof f, ORRE_DIR "/generations/%s%s.bin", name, relearner ? "-relearner" : "");
+        if (file_there(f)) { snprintf(out, n, "%s", f); return 1; }
+    }
+    return r;
+}
+/* The files whose models, pictures and cries the game takes over the packs file's (COLO_POKEMON_LOOKS, games/src/host/packsd.c:
+ * the first that has a Pokemon counts), by the Pokemon models rows (src/model-sources.js resolve): the game's own Pokemon's,
+ * Generation 4's Battle Revolution ones, the player's packs' and, with later Pokemon or Mega Evolutions chosen, the one
+ * generations file with the 3DS models. `packs`: the packs file (packs_file), "" none. 0: none; -1: chosen, but not on the SD card. */
+#define MODELS_FILE ORRE_DIR "/generations/rules7-pokemon4-pokemon6-pokemon7.bin"   /* (sd-extras.js --models) */
+#define MODELS_MIN (64ll << 20)   /* (made without --models it is under 1 MB) */
+static int looks_files(const char* packs, char* out, size_t n)
+{
+    out[0] = 0;
+    if (!ld->generations) return 0;
+    const char *own = row_value("ownModels"), *gen4 = row_value("gen4Models");
+    struct stat st;
+    const int g4 = row_on("generation4Pokemon"), later = g4 || row_on("generation6Pokemon") || row_on("generation7Pokemon");
+    const int models = stat(MODELS_FILE, &st) == 0 && (long long)st.st_size >= MODELS_MIN;
+    char f[300];
+    size_t at = 0;
+#define LOOKS_ADD(path) at += (size_t)snprintf(out + at, at < n ? n - at : 0, "%s%s", at ? ";" : "", path)
+    if (!strcmp(own, "pbr") || !strcmp(own, "3ds")) {
+        snprintf(f, sizeof f, ORRE_DIR "/generations/own-%s.bin", own);
+        if (!file_there(f)) return -1;
+        LOOKS_ADD(f);
+    }
+    if (g4 && strcmp(gen4, "3ds")) {
+        snprintf(f, sizeof f, ORRE_DIR "/generations/gen4-pbr.bin");
+        if (file_there(f)) LOOKS_ADD(f);
+        else if (!strcmp(gen4, "pbr")) return -1;
+    }
+    if (g4 && !strcmp(gen4, "3ds") && !models) return -1;
+    if (strstr(packs, "packs")) {
+        snprintf(f, sizeof f, ORRE_DIR "/generations/packs-looks-pbr.bin");   /* (one based on a Generation 4 Pokemon looks as those do) */
+        if (!strcmp(gen4, "3ds") || !file_there(f)) snprintf(f, sizeof f, ORRE_DIR "/generations/packs-looks.bin");
+        if (file_there(f)) LOOKS_ADD(f);
+    }
+    if (models && strcmp(packs, MODELS_FILE) && (later || atoi(row_value("battleRules")) >= 6)) LOOKS_ADD(MODELS_FILE);
+#undef LOOKS_ADD
+    return at > 0;
+}
 /* The language pack chosen, in its folder on the SD card (sd-extras.js puts the launcher's there). 0: English;
  * -1: chosen, but not there. */
 static int language_folder(char* out, size_t n)
@@ -644,7 +708,7 @@ static int language_folder(char* out, size_t n)
 /* COLO_RANDOMIZER=SEED:OPTIONS:GENERATIONS, as the launcher's randomizer.js environmentValue makes it: none when no part
  * of the game is chosen to change (a new save is then the normal game), and the game's own three generations when none
  * is chosen */
-static int randomizer_env(char* out, size_t n)
+static int rand_run(unsigned* options_, unsigned* gens_)
 {
     unsigned options = 0, gens = 0;
     for (int i = 0; i < ld->nrand; i++)
@@ -659,6 +723,13 @@ static int randomizer_env(char* out, size_t n)
     if (!(options & (unsigned)ld->rand_parts)) return 0;
     if (!gens) gens = (unsigned)ld->rand_game_gens;
     if (!rand_seed[0]) rand_new_seed();
+    *options_ = options; *gens_ = gens;
+    return 1;
+}
+static int randomizer_env(char* out, size_t n)
+{
+    unsigned options, gens;
+    if (!rand_run(&options, &gens)) return 0;
     snprintf(out, n, "COLO_RANDOMIZER=%s:%u:%u", rand_seed, options, gens);
     return 1;
 }
@@ -677,6 +748,23 @@ static int pronouns_folder(char* out, size_t n)
     return file_there(f) ? 1 : -1;
 }
 
+static int disc_in(const char* dir, char* out, size_t n);
+/* XD's Shadow moves in Colosseum with their own animations (the rows xdShadowMoves and xdShadowAnimations): the pack in the game's cache
+ * folder, made there once from the XD disc in its folder (model/shadowanim.c). 0: not wanted, or it can't be made (logged): the
+ * game then plays its own Shadow animations. Behind Play's fade (ui/playfade.h's worker); env_save then finds it there. */
+static int shadow_animations(void)
+{
+    if (strcmp(gm->id, "colosseum") || strcmp(row_value("xdShadowMoves"), "true") || strcmp(row_value("xdShadowAnimations"), "true")) return 0;
+    const char* out = gpath("/cache/xd-shadow-animations.bin");
+    if (shadowanim_there(out)) return 1;
+    char iso[512], why[200] = "no XD disc in the pokemon-xd folder";
+    const u64 t0 = armGetSystemTick();
+    mkdir(gpath("/cache"), 0755);
+    const int ok = disc_in(ORRE_DIR "/pokemon-xd", iso, sizeof iso) && shadowanim_make(iso, out, why, sizeof why);
+    colo_log("launcher: XD's Shadow animations %s in %llu ms%s%s\n", ok ? "made" : "not made", (unsigned long long)(armTicksToNs(armGetSystemTick() - t0) / 1000000), ok ? "" : ": ", ok ? "" : why);
+    return ok;
+}
+
 /* ---------------------------------------------------------------- launcher.env: the game's variables */
 /* what the game reads: as the launcher starts it */
 static int hero_paint_make(const char* path);
@@ -691,6 +779,8 @@ static void imp_selected_load(void);
 static void imp_select(const char* folder);
 static void imp_close(void);
 static void imp_draw(void);
+/* the Story editor's run of the save (storypage.h): the file the game writes, and what it was written under */
+static void story_teams_key(char out[17]);
 static void imp_activate(int kind, int arg, int dir);
 static int imp_play_pending(void);
 static void env_save(void)
@@ -737,17 +827,40 @@ static void env_save(void)
     }
     {   /* the later generations' file (the battle rules', later generations' Pokémon and Gen 6 types rows) */
         char g[300];
-        if (generations_file(g, sizeof g) == 1 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
+        char looks[1200];
+        if (packs_file(g, sizeof g) != 1) g[0] = 0;
+        if (looks_files(g, looks, sizeof looks) == 1 && n < sizeof t) {
+            /* (no generation chosen: the first of them is the packs file itself, as main.js prepareOwnModels makes one) */
+            const char* rest = g[0] ? looks : looks + strcspn(looks, ";");
+            if (*rest == ';') rest++;
+            if (!g[0]) snprintf(g, sizeof g, "%.*s", (int)strcspn(looks, ";"), looks);
+            if (*rest) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_LOOKS=%s\n", rest);
+        }
+        if (g[0] && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_PACKS=%s\n", g);
         /* the 3DS games' Mega Evolution effect, put beside them with the 3DS models (sd-extras.js --models); main.js
          * passes it on every play */
         snprintf(g, sizeof g, ORRE_DIR "/generations/mega-evolution.bin");
         if (file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MEGA_EFFECT=%s\n", g);
+        /* the following Pokémon's walks and the bag's item pictures, both games' too (sd-extras.js): without them it plays its idle, and
+         * the bag has none ("0": none looked for, as main.js) */
+        snprintf(g, sizeof g, ORRE_DIR "/generations/pokemon-walks.bin");
+        if (file_there(g) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_POKEMON_WALKS=%s\n", g);
+        snprintf(g, sizeof g, ORRE_DIR "/generations/item-pictures.bin");
+        if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_ITEM_SPRITES=%s\n", file_there(g) ? g : "0");
     }
     {   /* the Story editor's version played (the Story editor page), compiled for these settings as main.js
          * prepareStoryEdits does. */
         char s[300];
         snprintf(s, sizeof s, "%s/story-edits.txt", DIR_);
         if (story_for_play() && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_STORY_EDITS=%s\n", s);
+    }
+    {   /* what the game writes back: the randomized run's spoiler list (ui/randpage.h), and the trainers' teams as it battles
+         * them (the Story editor's Your run) */
+        char key[17];
+        story_teams_key(key);
+        mkdir(gpath("/cache"), 0755);
+        if (n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_RANDOMIZER_LOG=%s\nCOLO_STORY_TEAMS=%s\nCOLO_STORY_TEAMS_KEY=%s\n",
+                                        gpath("/randomizer-spoiler.txt"), gpath("/cache/story-teams.txt"), key);
     }
     {   /* XD's heroes' field models (choosing the hero, Play the story as), as the launcher on a PC makes them from the
          * disc (src/hero-field-worker.js): switch-port/sd-extras.js --xd puts them in hero-field/. Without them XD plays
@@ -758,12 +871,25 @@ static void env_save(void)
         snprintf(made, sizeof made, "%s/made.json", h);
         if (!strcmp(gm->id, "xd") && file_there(made) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_HERO_FIELD=%s\n", h);
     }
+    {   /* Colosseum's: the Game Boy Advance heroes' battle models with Wes's Snag Machine motions (the same worker, sd-extras.js) */
+        char h[300], made[320];
+        snprintf(h, sizeof h, "%s/hero-snag", DIR_);
+        snprintf(made, sizeof made, "%s/made.json", h);
+        if (!strcmp(gm->id, "colosseum") && file_there(made) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_HERO_SNAG=%s\n", h);
+    }
+    if (shadow_animations() && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_XD_SHADOW_ANIMATIONS=%s\n", gpath("/cache/xd-shadow-animations.bin"));
+    if (file_there(gpath("/cache/miror-icon.rgba")) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_MIROR_ICON=%s\n", gpath("/cache/miror-icon.rgba"));   /* (ui/mirorface.h) */
     {   /* the world map's ride with the hero played on it (main.js makeVehicles, src/hero-vehicle-worker.js):
          * switch-port/sd-extras.js puts them in hero-vehicles/. Without them the hero rides as Wes or Michael. */
         char h[300], made[320];
         snprintf(h, sizeof h, "%s/hero-vehicles", DIR_);
         snprintf(made, sizeof made, "%s/made.json", h);
         if (file_there(made) && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_HERO_VEHICLES=%s\n", h);
+    }
+    {   /* the player's own music in place of some of its songs (the Jukebox page; soundtrack.h) */
+        StFile* f;
+        if (st_list(gpath("/music"), &f) > 0 && n < sizeof t) n += snprintf(t + n, sizeof t - n, "COLO_SOUNDTRACK=%s\n", gpath("/music"));
+        free(f);
     }
     {   /* the Customize colours: the story's textures repainted here, which the game puts in the disc's place
          * (games/port-patches/83-host-switch-hero-paint.patch) */
@@ -784,11 +910,12 @@ static int row_on(const char* id)   /* a switch row's state */
 /* a row's option in effect: the Switch's value while the row is held (the override row off), else the player's */
 static int held(int i) { return ld->rows[i].lock >= 0 && !(*ld->override_id && row_on(ld->override_id)); }
 static int effective(int i) { return held(i) ? ld->rows[i].lock : choice[i]; }
+static const char* rz_row_value(void);   /* (ui/randpage.h: Your save) */
 /* the value a row shows: its option's, the seed for Seed (- before there is one), nothing for a button (New seed) */
 static const char* row_shown(int i)
 {
     const LRow* r = &ld->rows[i];
-    if (r->kind == LK_TEXT) return rand_seed[0] ? rand_seed : "-";
+    if (r->kind == LK_TEXT) return !strcmp(r->id, "randomizer-apply") ? rz_row_value() : rand_seed[0] ? rand_seed : "-";
     if (r->kind == LK_BUTTON) return "";
     return r->opts[effective(i)].label;
 }
@@ -1262,6 +1389,14 @@ static void check_disc(void)
 /* ---------------------------------------------------------------- save backups (the launcher's saves.js) */
 typedef struct { char id[64]; char reason[40]; char created[32]; int count; } Backup;
 static Backup backups[64];
+/* b into a list of the 64 newest (their ids are their times): the folder can hold more, in any order */
+static void bk_add(Backup* list, int* n, const Backup* b)
+{
+    if (*n < 64) { list[(*n)++] = *b; return; }
+    int old = 0;
+    for (int i = 1; i < 64; i++) if (strcmp(list[i].id, list[old].id) < 0) old = i;
+    if (strcmp(b->id, list[old].id) > 0) list[old] = *b;
+}
 static int nbackups, backup_pick;
 static int save_files, save_bytes;
 
@@ -1399,11 +1534,11 @@ static void bl_lists(int gi, const char* backups_dir, const char* save, int xd, 
     L->n = L->files = L->bytes = 0;
     char p[512];
     DIR* d = opendir(backups_dir);
-    for (struct dirent* e; d && (e = readdir(d)) && L->n < 64 && !__atomic_load_n(quit, __ATOMIC_ACQUIRE);) {
+    for (struct dirent* e; d && (e = readdir(d)) && !__atomic_load_n(quit, __ATOMIC_ACQUIRE);) {
         if (e->d_name[0] == '.') continue;
         snprintf(p, sizeof p, "%s/%s/manifest.json", backups_dir, e->d_name);
         Backup got;
-        if (bk_known(p, &got)) { if (got.count >= 0) L->b[L->n++] = got; }
+        if (bk_known(p, &got)) { if (got.count >= 0) bk_add(L->b, &L->n, &got); }
     }
     if (d) closedir(d);
     for (int i = 1; i < L->n; i++)   /* newest first */
@@ -1469,14 +1604,14 @@ static void list_backups(void)
         struct dirent* e;
         char p[512];
         static char j[64 << 10];
-        while ((e = readdir(d)) && nbackups < 64) {
+        while ((e = readdir(d))) {
             if (e->d_name[0] == '.') continue;
             snprintf(p, sizeof p, "%s/%s/manifest.json", BACKUPS, e->d_name);
             Backup got;
-            if (bk_known(p, &got)) { if (got.count >= 0) backups[nbackups++] = got; continue; }
+            if (bk_known(p, &got)) { if (got.count >= 0) bk_add(backups, &nbackups, &got); continue; }
             if (!bk_parse(p, e->d_name, &got, j, sizeof j)) continue;   /* (none yet, or one being written: read again next time) */
             bk_keep(p, &got);
-            if (got.count >= 0) backups[nbackups++] = got;
+            if (got.count >= 0) bk_add(backups, &nbackups, &got);
         }
         closedir(d);
     }
@@ -1602,12 +1737,34 @@ static int backup_dir(const char* src, const char* reason)
 }
 
 /* every save of the game (makeSaveBackup: the game's New Game starts over on any of them): the files copied, 0 when there are none, -1 on an error */
+/* a card folder's files whose replacing was cut short (power, HOME): the game and a backup know nothing of .old */
+static void card_recover(const char* dir)
+{
+    char again;
+    do {
+        again = 0;
+        DIR* d = opendir(dir);
+        for (struct dirent* e; d && !again && (e = readdir(d));) {
+            char name[128], p[600];
+            const size_t l = strlen(e->d_name);
+            if (l < 5 || l - 4 >= sizeof name || strcmp(e->d_name + l - 4, ".old")) continue;
+            snprintf(name, sizeof name, "%.*s", (int)(l - 4), e->d_name);
+            snprintf(p, sizeof p, "%s/%s", dir, name);
+            if (!is_card_file(name) || access(p, F_OK) == 0) continue;
+            fs_recover(p);
+            again = access(p, F_OK) == 0;   /* (the folder changed: from its start) */
+            colo_log("launcher: %s %s\n", p, again ? "put back: its writing was cut short" : "can't be put back");
+        }
+        if (d) closedir(d);
+    } while (again);
+}
 static int backup_saves(const char* reason)
 {
     int total = 0;
     for (int slot = 1; slot <= 99; slot++) {
         struct stat st;
         if (stat(slot_path(slot), &st) || !S_ISDIR(st.st_mode)) continue;
+        card_recover(slot_path(slot));
         const int n = backup_dir(slot_path(slot), reason);
         if (n < 0) return -1;
         total += n;
@@ -1679,7 +1836,7 @@ static void backup_time(const Backup* b, char* out, size_t n)
 static void say(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 typedef struct { int n, active, has_save; long long saved; char trainer[48], detail[160]; } SaveSlot;
 static SaveSlot sslots[100];
-static int nsslots, sslot_first, saves_view, slot_asked;   /* saves_view: 0 Your saves, 1 Backups, 2 Import */
+static int nsslots, sslot_first, saves_view, slot_asked;   /* saves_view: 0 Your saves, 1 Backups, 2 Import / Export */
 #define SLOT_ROWS 4
 static const char* card_save_file(void) { return !strcmp(gm->id, "xd") ? "PokemonXD.dat" : "pokemon_colosseum.dat"; }
 
@@ -2238,17 +2395,20 @@ static const char* page_name(int p) { return p >= 0 && p < NPAGES ? PAGES[p].nam
 enum { I_NAV, I_SUBTAB, I_ROW, I_PLAY, I_BACKUP, I_PICK, I_RESTORE, I_AUTOBK, I_YES, I_NO, I_GAME, I_TRACK, I_JBPLAY, I_JBSTOP, I_JBLOOP, I_JBTAB, I_JBFAV, I_DEX, I_DEXTAB, I_JBPREV, I_JBNEXT, I_JBVIZ, I_HERO_COLOR_HERO, I_HERO_COLOR_REGION, I_HERO_COLOR_EDIT, I_HERO_COLOR_RESET, I_HERO_COLOR_RESET_ALL, I_HERO_COLOR_STORY, I_HERO_COLOR_STORY_CLEAR, I_HERO_COLOR_SLIDER, I_HERO_ANIM, I_HERO_MOTION, I_HERO_MOTION_OPEN, I_HERO_MOTION_PICK, I_DEX_MOTION, I_DEX_FORM, I_DEX_ZOOM, I_DEX_CRY,
        /* the Story editor's (storypage.h) */
        I_SE_VERSION, I_SE_VBUTTON, I_SE_PLAY, I_SE_VIEW, I_SE_SEARCH, I_SE_NAV, I_SE_CARD, I_SE_STAGE, I_SE_AFTER, I_SE_UNLINK, I_SE_RESET, I_SE_TILE, I_SE_ADD,
-       I_SE_FIELD, I_SE_PICK, I_SE_PSEARCH, I_SE_SHOPROW, I_SE_SHOPMENU, I_SE_SHOPADD, I_SE_SHOPRESET,
+       I_SE_FIELD, I_SE_PICK, I_SE_PSEARCH, I_SE_SHOPROW, I_SE_SHOPMENU, I_SE_SHOPADD, I_SE_SHOPRESET, I_SE_BULK, I_SE_SHOW,
        /* the Pokémon editor's (pkedit.h) */
        I_TB_F, I_TB_PICK, I_TB_PSEARCH,
        I_PK_SLOT, I_PK_BOX, I_PK_TRADE,
        /* Settings search, the Saves tab's slots, the Customize clipboard */
-       I_SET_SEARCH, I_SLOT_USE, I_SLOT_DEL, I_SLOT_NEW, I_SAVES_VIEW, I_GCI_ROW, I_HC_COPY, I_HC_PASTE,
+       I_SET_SEARCH, I_SLOT_USE, I_SLOT_DEL, I_SLOT_NEW, I_SAVES_VIEW, I_GCI_ROW, I_GCI_EXPORT, I_HC_COPY, I_HC_PASTE,
        /* the Manage game section's of the Settings (managepage.h) */
        I_MN_DELETE, I_MN_CLEAN,
        /* Customize's own characters (importpage.h) */
        I_IMP_OPEN, I_IMP_ROW, I_IMP_ROLE, I_IMP_REMOVE, I_IMP_CLOSE,
-       I_DEX_SEARCH };   /* the Pokédex's search panel (dexpage.h) */
+       /* the Randomizer tab's save and spoiler list (randpage.h) */
+       I_RZ_APPLY, I_RZ_ROW, I_RZ_SEARCH, I_RZ_HIDE,
+       I_DEX_SEARCH,   /* the Pokédex's search panel (dexpage.h) */
+       I_DEX_SHINY, I_DEX_SAVE };
 static Item items[256];
 static int nitems;
 /* the top bar's tabs in order; L and R step through them (page_adjacent) */
@@ -2735,6 +2895,15 @@ static void draw_play(void)
 /* ---------------------------------------------------------------- the sheet pages */
 
 
+/* a slider's bar, filled to f (0 to 1), its knob there */
+static void slider_bar(float x, float cy, float w, float f)
+{
+    fill_round(x, cy - 3, w, 6, 3, C->toggle_off, 255);
+    fill_round(x, cy - 3, w * f, 6, 3, C->toggle_on, 255);
+    fill_round(x + w * f - 11, cy - 11, 22, 22, 11, C->toggle_on, 255);
+    fill_round(x + w * f - 7, cy - 7, 14, 14, 7, 0xffffff, 255);
+}
+
 /* a settings row's control at the right */
 #define CTRL_W 300
 static void draw_control(const LRow* r, int i, float x, float y, float h, int on)
@@ -2747,11 +2916,7 @@ static void draw_control(const LRow* r, int i, float x, float y, float h, int on
     else if (r->kind == LK_SELECT) {
         stepper(-1, 0, x, cy - 22, CTRL_W, 44, F_BODY, 16, C->label, o->label, 1, on);
     } else {
-        float tx = x + 8, tw = CTRL_W - 16, f = r->nopts > 1 ? (float)effective(i) / (r->nopts - 1) : 0;
-        fill_round(tx, cy - 3, tw, 6, 3, C->toggle_off, 255);
-        fill_round(tx, cy - 3, tw * f, 6, 3, C->toggle_on, 255);
-        fill_round(tx + tw * f - 11, cy - 11, 22, 22, 11, C->toggle_on, 255);
-        fill_round(tx + tw * f - 7, cy - 7, 14, 14, 7, 0xffffff, 255);
+        slider_bar(x + 8, cy, CTRL_W - 16, r->nopts > 1 ? (float)effective(i) / (r->nopts - 1) : 0);
     }
 }
 
@@ -2897,6 +3062,7 @@ static void draw_settings(void)
         y += h;
     }
     SDL_RenderSetClipRect(ren, NULL);
+    rz_draw();   /* (randpage.h: the spoiler list over it) */
 }
 
 /* ---------------------------------------------------------------- Customize
@@ -2993,7 +3159,7 @@ static void draw_customize(void)
     hc_flush(0);
 }
 
-#include "gcipage.h"   /* the Saves page's Import tab (a Dolphin .gci) */
+#include "gcipage.h"   /* the Saves page's Import / Export tab (a Dolphin .gci) */
 
 /* ---------------------------------------------------------------- Saves */
 /* a save's time as the game's list shows it (the card's file time, read as the game's list reads it) */
@@ -3055,7 +3221,7 @@ static void draw_saves(void)
     float sx, sy, sw, sh;
     page_head(&sx, &sy, &sw, &sh, ld->str->saves_title, ld->str->saves_intro);
     float x = sx + 40, w = sw - 80, y = sy + 26;
-    tabs(I_SAVES_VIEW, (const char* const[]){"Your saves", "Backups", "Import"}, 3, saves_view, x + w, y - 4, 160, 1, 20, 7);
+    tabs(I_SAVES_VIEW, (const char* const[]){"Your saves", "Backups", "Import / Export"}, 3, saves_view, x + w, y - 4, 160, 1, 20, 7);
     y += 92;
     if (saves_view == 0) { draw_slots(x, y, w, sy + sh); return; }
     if (saves_view == 2) { draw_gci(x, y, w, sy + sh); return; }
@@ -3110,7 +3276,10 @@ static int jb_want = -1;          /* the track asked for, until the thread takes
 static int jb_making = -1;        /* the track being made */
 static JbSong jb_song;            /* the one playing (the audio callback's, under SDL_LockAudioDevice) */
 static int jb_playing = -1, jb_paused, jb_loop = 1, jb_ended;
-static long long jb_pos;
+static long long jb_pos, jb_seek_to = -1;   /* jb_seek_to: the frame asked for in the playing song (jb_audio goes there) */
+static double jb_start_at = -1;   /* the next song made starts at that second (jb_seek), -1: its start */
+static float jb_gain = 1;         /* the callback's: down and up again around a seek, so it doesn't click */
+static int jb_volume = 100;       /* the Jukebox's own, 0 to 100 (jukeboxpage.h keeps it) */
 static SDL_AudioDeviceID jb_dev;
 static int jb_dev_rate, jb_audio_up;
 static int jb_sel, jb_first, jb_rows = 1, jb_autoplay = -1;   /* jb_sel, jb_first: places in the tab's list (jb_view) */
@@ -3118,6 +3287,10 @@ static int jb_sel, jb_first, jb_rows = 1, jb_autoplay = -1;   /* jb_sel, jb_firs
  * (indexes into jb_list). The favorites are the player's, each game's own (jukebox-favorites.txt: a sound id a line). */
 static int jb_tab;
 static int* jb_view; static int jb_vn, jb_vcap;
+static const char** jb_vname;     /* each one's shown name, in the launcher's language */
+static int jb_stale = 1;          /* the tab's list must be made again: what it shows or its order changed */
+static char jb_query[48];         /* the search, jb_plain'ed when compared; "" none */
+static int jb_sort;               /* JB_SORT_* (jukebox.h) */
 static int jb_fav[512], jb_nfav, jb_fav_loaded;
 static int jb_visual_on = 1;
 enum { JB_VIS_BANDS = 24 };
@@ -3150,6 +3323,7 @@ static void jb_fav_load(void)
 {
     jb_nfav = 0; jb_fav_loaded = 1;
     FILE* f = fopen(jb_favfile(), "r");
+    jb_stale = 1;
     if (!f) return;
     char l[32];
     while (jb_nfav < 512 && fgets(l, sizeof l, f)) { const int v = atoi(l); if (v > 0 && !jb_is_fav(v)) jb_fav[jb_nfav++] = v; }
@@ -3163,27 +3337,54 @@ static void jb_fav_toggle(int index)
     for (int i = 0; i < jb_nfav; i++) if (jb_fav[i] == sound) k = i;
     if (k >= 0) { memmove(jb_fav + k, jb_fav + k + 1, sizeof *jb_fav * (size_t)(jb_nfav - k - 1)); jb_nfav--; }
     else if (jb_nfav < 512) jb_fav[jb_nfav++] = sound;
+    jb_stale = 1;
     char t[512 * 8] = ""; size_t n = 0;
     for (int i = 0; i < jb_nfav; i++) n += (size_t)snprintf(t + n, sizeof t - n, "%d\n", jb_fav[i]);
     if (!write_file(jb_favfile(), t)) colo_log("launcher: cannot write the jukebox favorites\n");
     say(k >= 0 ? "%s: taken out of the favorites." : "%s: added to the favorites.", jb_list[index].name);
 }
-/* the tab's tracks (each frame: the favorites change) */
+/* the tab's tracks that the search keeps, in the order chosen (each frame; made again only when something changed) */
+/* every word of the search (jb_plain'ed) is in the name; a space the keyboard left at the end doesn't count */
+static int jb_has_words(const char* name, const char* want)
+{
+    char plain[256];
+    jb_plain(name, plain, sizeof plain);
+    for (const char* w = want; *w;) {
+        char word[96];
+        const size_t n = strcspn(w, " ");
+        snprintf(word, sizeof word, "%.*s", (int)n, w);
+        if (n && !strstr(plain, word)) return 0;
+        w += n + (w[n] == ' ');
+    }
+    return 1;
+}
 static void jb_view_make(void)
 {
-    if (jb_vcap < jb_n) { int* v = realloc(jb_view, sizeof *v * (size_t)jb_n); if (!v) { jb_vn = 0; return; } jb_view = v; jb_vcap = jb_n; }
-    jb_vn = 0;
     if (!jb_fav_loaded) jb_fav_load();
+    if (!jb_stale) return;
+    if (jb_vcap < jb_n) {
+        int* v = realloc(jb_view, sizeof *v * (size_t)jb_n); if (v) jb_view = v;
+        const char** m = realloc(jb_vname, sizeof *m * (size_t)jb_n); if (m) jb_vname = m;
+        if (!v || !m) { jb_vn = 0; return; }
+        jb_vcap = jb_n;
+    }
+    char want[96];
+    jb_plain(jb_query, want, sizeof want);
+    jb_stale = jb_vn = 0;
     for (int i = 0; i < jb_n; i++) {
         const JbTrack* t = &jb_list[i];
-        if (jb_tab == 2 ? jb_is_fav(t->sound) : jb_tab == 1 ? t->is_sfx : !t->is_sfx) jb_view[jb_vn++] = i;
+        if (!(jb_tab == 2 ? jb_is_fav(t->sound) : jb_tab == 1 ? t->is_sfx : !t->is_sfx)) continue;
+        const char* name = TR(t->name);
+        if (!jb_has_words(name, want) && !jb_has_words(t->name, want)) continue;   /* (its English name finds it too) */
+        jb_vname[jb_vn] = name; jb_view[jb_vn++] = i;
     }
+    jb_sort_view(jb_list, jb_view, jb_vname, jb_vn, jb_sort);
 }
 static int jb_at(int place) { return place >= 0 && place < jb_vn ? jb_view[place] : -1; }   /* a place's track */
 static void jb_tab_set(int tab)
 {
     if (tab == jb_tab) return;
-    jb_tab = tab; jb_sel = jb_first = 0;
+    jb_tab = tab; jb_sel = jb_first = 0; jb_stale = 1;
 }
 #define HEAD 15.0       /* seconds made first of a song at least HEAD_MIN long */
 #define HEAD_MIN 45.0
@@ -3200,11 +3401,15 @@ static void jb_audio(void* user, Uint8* stream, int len)
     (void)user;
     int16_t* out = (int16_t*)stream;
     const int frames = len / 4;
+    const float step = 1.f / (0.025f * (jb_dev_rate > 0 ? jb_dev_rate : 32000)), volume = jb_volume / 100.f;
     for (int i = 0; i < frames; i++) {
         if (!jb_song.pcm || jb_paused || jb_ended) { out[i * 2] = out[i * 2 + 1] = 0; continue; }
+        if (jb_seek_to >= 0) { jb_gain -= step; if (jb_gain <= 0 || jb_pos >= jb_song.frames) { jb_gain = 0; jb_pos = jb_seek_to; jb_seek_to = -1; } }
+        else if (jb_gain < 1) jb_gain = fminf(1, jb_gain + step);
         if (jb_loop && jb_song.loop_end > 0 && jb_pos >= jb_song.loop_end) jb_pos = jb_song.loop_start;
         if (jb_pos >= jb_song.frames) { jb_ended = 1; out[i * 2] = out[i * 2 + 1] = 0; continue; }
-        out[i * 2] = jb_song.pcm[jb_pos * 2]; out[i * 2 + 1] = jb_song.pcm[jb_pos * 2 + 1];
+        const float g = jb_gain * volume;
+        out[i * 2] = (int16_t)(jb_song.pcm[jb_pos * 2] * g); out[i * 2 + 1] = (int16_t)(jb_song.pcm[jb_pos * 2 + 1] * g);
         jb_pos++;
     }
     cry_mix(out, frames, jb_dev_rate);
@@ -3232,7 +3437,8 @@ static void jb_start(JbSong* song, int index)
     }
     SDL_LockAudioDevice(jb_dev);
     free(jb_song.pcm);
-    jb_song = *song; jb_pos = 0; jb_paused = 0; jb_ended = 0; jb_playing = index;
+    jb_song = *song; jb_pos = 0; jb_seek_to = -1; jb_gain = 1; jb_paused = 0; jb_ended = 0; jb_playing = index;
+    if (jb_start_at >= 0) { jb_pos = (long long)(jb_start_at * song->rate); jb_start_at = -1; }
     SDL_UnlockAudioDevice(jb_dev);
     SDL_PauseAudioDevice(jb_dev, 0);
 }
@@ -3242,7 +3448,7 @@ static void jb_stop(void)
 {
     if (jb_dev) SDL_LockAudioDevice(jb_dev);
     free(jb_song.pcm); memset(&jb_song, 0, sizeof jb_song);
-    jb_playing = -1; jb_pos = 0;
+    jb_playing = -1; jb_pos = 0; jb_seek_to = -1;
     if (jb_dev) SDL_UnlockAudioDevice(jb_dev);
 }
 
@@ -3318,6 +3524,7 @@ static void jb_wake(void) { pthread_cond_signal(&jb_cv); }
 static void jb_open(void)
 {
     pthread_mutex_lock(&jb_mu);
+    jb_stale = 1;   /* (another disc, or the names in another language) */
     if (!jb_thread_on) { jb_quit = 0; jb_thread_on = pthread_create(&jb_thread, NULL, jb_worker, NULL) == 0; }
     if (jb_state == 0) {
         const char* bad = NULL;
@@ -3343,7 +3550,7 @@ static void jb_pick(int index)
     if (jb_state == 2 && index >= 0 && index < jb_n) {
         /* (the device may have gone to the title music since the song ended: then it is made and started anew) */
         if (index == jb_playing && jb_song.pcm && jb_dev) { if (jb_ended) { jb_pos = 0; jb_ended = 0; jb_paused = 0; } else jb_paused = !jb_paused; }
-        else { jb_want = index; jb_why[0] = 0; }
+        else { jb_want = index; jb_start_at = -1; jb_why[0] = 0; }
     }
     pthread_mutex_unlock(&jb_mu);
     jb_wake();
@@ -3843,6 +4050,7 @@ static void hero_preview_draw(float x, float y, float w, float h)
               hero_preview_why[0] ? hero_preview_why : "Making the model from your disc…", 1);
 }
 
+#include "mirorface.h"   /* Miror B.'s face for the Game Corner */
 #include "dexpage.h"   /* the Pokédex page: the list, the 3D stage, the later generations */
 
 
@@ -3879,8 +4087,9 @@ static void draw_toast(void)
 static void draw_question(void)
 {
     if (skin) return;   /* (drawn after the foot bar: nui_page_foot) */
-    modal(290, 220, 700, 260);
-    text_wrap(F_LABEL, 330, 258, 620, C->text, 255, asking, 1);
+    const float up = fmaxf(0, text_wrap(F_LABEL, 0, 0, 620, 0, 0, asking, 0) - 126);   /* (a long one: the box grows up) */
+    modal(290, 220 - up, 700, 260 + up);
+    text_wrap(F_LABEL, 330, 258 - up, 620, C->text, 255, asking, 1);
     fill_round(330, 398, 280, 52, 11, ld->pal->play, 255);
     text(F_LABEL, 470, 410, ld->pal->play_text, 255, CENTER, "A  Yes");
     item(I_YES, 0, 330, 398, 280, 52, 1);
@@ -3941,6 +4150,7 @@ static void draw(void)
     dx_frame++;   /* (dx_sprite's budget a frame) */
     color(ld->pal->backdrop, 255);
     SDL_RenderClear(ren);
+    mi_frame();     /* (mirorface.h: made once a game, beside the pages) */
     se_preload();   /* (storypage.h: the Story editor's data read beside the pages) */
     frame_step("clear and story");   /* (the slow-frame line: the frame's start apart from the page's drawing) */
     if (nui_here()) {   /* the new home screen and Settings (ui/home.h) */
@@ -4033,6 +4243,7 @@ static void go(int p)
     page_back = page != p && page_left[p].kind > 0 ? p : -1;
     page = p; focus[p] = page_back == p ? page_left[p].place : 0; focused_kind = -1;
     page_drawn = 0;
+    rz_forget();   /* (the save's run: read again when it is asked for, ui/randpage.h) */
     if (PAGES[p].enter) PAGES[p].enter();
     piece_end("the rest");
 }
@@ -4048,6 +4259,9 @@ static void play(void)
     hc_flush(1);   /* a colour still being picked goes into hero-colors.txt first */
     if (pronouns_folder(f, sizeof f) < 0) { say("The dialogue for your pronouns isn't on the SD card: make it with switch-port/sd-extras.js on a PC from your disc."); return; }
     if (generations_file(f, sizeof f) < 0) { say("Those later generations aren't on the SD card: make them with switch-port/sd-extras.js on a PC from your disc."); return; }
+    char looks[1200];
+    if (packs_file(f, sizeof f) != 1) f[0] = 0;
+    if (looks_files(f, looks, sizeof looks) < 0) { say("Those Pokémon models aren't on the SD card: make them with switch-port/sd-extras.js on a PC (Settings → Later generations → Pokémon models)."); return; }
     if (imp_play_pending()) return;   /* (an imported character without this game's files yet: made first, behind a note) */
 #ifdef ORRE_LAUNCHER
     {   /* the game's NRO, started by the Homebrew loader as this one exits */
@@ -4334,6 +4548,7 @@ static void hero_color_edit(void)
 #include "pkedit.h"   /* the Pokémon page's editor */
 #include "importds.h"   /* (the DS and 3DS saves' import) */
 #include "pokepage.h"   /* the Pokémon page: the save's party and boxes */
+#include "randpage.h"   /* the Randomizer tab's Your save: its run, applying the settings, the spoiler list */
 
 /* bgload.h's thread started, with both games' discs, saves and backups folders (the shown game first) */
 static void bl_start(void)
@@ -4401,7 +4616,7 @@ static void enter_saves(void)
     piece("backups");
     if (strcmp(sl_listed, DIR_) || sl_opens != pk_opens) slots_list();
     piece("saves");
-    if (saves_view == 2) gci_scan();
+    if (saves_view == 2) { gci_result[0] = 0; gci_scan(); }
     piece("GameCube saves");
 }
 static void leave_pokemon(void) { tp_modal = 0; pk_leave(); }
@@ -4412,7 +4627,6 @@ static void activate_pokemon(int kind, int arg, int dir)
     if (kind >= I_PK_SLOT && kind <= I_PK_TRADE) pk_activate(kind, arg, dir);
     else tp_activate(kind, arg);   /* (the editor over the page: pkedit.h) */
 }
-static void activate_settings(int kind, int arg, int dir) { (void)dir; in_nav = 0; man_activate(kind, arg); }   /* (the Manage game section's buttons) */
 
 /* A on a question the page asked (answer() knows only that it was yes; asking_kind says which) */
 static void answer_saves(void)
@@ -4449,7 +4663,7 @@ static const Page PAGES[NPAGES] = {
     [P_SAVES]     = {name_saves,     draw_saves,     NULL,             answer_saves,  NULL,           NULL,            enter_saves,    NULL},
     [P_POKEDEX]   = {name_pokedex,   draw_pokedex,   dex_activate,     NULL,          focus_pokedex,  hints_pokedex,   dex_enter,      dex_cry_stop},
     [P_JUKEBOX]   = {name_jukebox,   draw_jukebox,   NULL,             NULL,          focus_jukebox,  hints_jukebox,   jb_open,        jb_leave},
-    [P_SETTINGS]  = {name_settings,  draw_settings,  activate_settings, man_answer,    focus_settings, hints_settings,  enter_settings, NULL},
+    [P_SETTINGS]  = {name_settings,  draw_settings,  activate_settings, answer_settings,    focus_settings, hints_settings,  enter_settings, NULL},
     [P_CUSTOMIZE] = {name_customize, draw_customize, NULL,             NULL,          NULL,           hints_customize, NULL,           NULL},
     [P_STORY]     = {name_story,     draw_story,     se_activate,      se_answer,     focus_story,    hints_story,     NULL,           se_leave},
     [P_POKEMON]   = {name_pokemon,   draw_pokemon,   activate_pokemon, NULL,          focus_pokemon,  hints_pokemon,   pk_enter,       leave_pokemon},
@@ -4463,9 +4677,11 @@ static void rand_reroll(void);
 static void change_row(int i, int dir)
 {
     const LRow* r = &ld->rows[i];
-    if (r->kind == LK_TEXT || r->kind == LK_BUTTON) {   /* the randomizer's Seed and New seed (the only ones gen.js makes) */
+    if (r->kind == LK_TEXT || r->kind == LK_BUTTON) {   /* the randomizer's Seed and New seed, its Your save (the only ones gen.js makes) */
         if (!strcmp(r->id, "randomizerSeed")) rand_type();
         else if (!strcmp(r->id, "randomizer-reroll")) rand_reroll();
+        else if (!strcmp(r->id, "randomizer-apply")) rz_apply_ask();
+        else if (!strcmp(r->id, "randomizer-spoilers")) rz_spoilers_open();
         (void)dir;
         return;
     }
@@ -4517,8 +4733,9 @@ static void activate(int kind, int arg, int dir)
         else say("The backup failed: is the SD card full?");
         break;
     }
-    case I_SAVES_VIEW: saves_view = arg; focus[P_SAVES] = 0; if (!arg) slots_list(); if (arg == 2) gci_scan(); break;
+    case I_SAVES_VIEW: saves_view = arg; focus[P_SAVES] = 0; if (!arg) slots_list(); if (arg == 2) { gci_result[0] = 0; gci_scan(); } break;
     case I_GCI_ROW: gci_ask(arg); break;
+    case I_GCI_EXPORT: gci_do_export(); break;
     case I_SLOT_NEW: slot_new(); break;
     case I_SLOT_USE:
         if (arg < nsslots) {
@@ -4546,6 +4763,7 @@ static void activate(int kind, int arg, int dir)
     case I_JBLOOP: jb_repeat_next(); break;
     case I_JB_SHUFFLE: jb_shuffle_toggle(); break;
     case I_JB_ALBUM: jb_album_pick(arg); break;
+    case I_JB_SEARCH: case I_JB_SORT: case I_JB_SEEK: case I_JB_VOLUME: case I_JB_OWN: case I_JB_OWN_SEARCH: case I_JB_OWN_PICK: jb_activate(kind, arg); break;
     case I_HERO_COLOR_HERO: hero_color_select(hero_color_step(hero_color_hero, arg)); break;
     case I_HERO_COLOR_REGION: {
         int n = (int)colo_hero_colors[hero_color_hero].nregions;
@@ -4632,7 +4850,8 @@ static int tap(float x, float y)
                 choice[it->arg] = (short)fminf(r->nopts - 1, fmaxf(0, roundf(f * (r->nopts - 1))));
                 shared_user_changed(it->arg);
             } else activate(I_ROW, it->arg, r->kind == LK_SELECT && x >= cx && x < cx + CTRL_W / 2 ? -1 : 1);
-        } else if (it->kind == I_PICK) activate(I_PICK, 0, x < it->r.x + it->r.w / 2 ? 1 : -1);
+        } else if (it->kind == I_TB_F && it->arg == TF_SCALE) tp_size_touch(x - it->r.x, it->r.w);
+        else if (it->kind == I_PICK) activate(I_PICK, 0, x < it->r.x + it->r.w / 2 ? 1 : -1);
         else activate(it->kind, it->arg, 1);
         return se;
     }
@@ -4680,7 +4899,7 @@ static void resolve_focus(void)
  * Each repeats while held: after 420 ms, then every 140 ms. */
 static int stick_dir;
 static int dir_stick;
-static int dir_accel = 1;   /* how many steps a repeat of a held direction takes: more the longer it is held (colour sliders) */   /* the direction is the stick's: it moves the focus, and never changes a value (only the d-pad does) */
+static int dir_accel = 1;   /* how many steps a repeat of a held direction takes: more the longer it is held (sliders) */   /* the direction is the stick's: it moves the focus, and never changes a value (only the d-pad does) */
 static int read_dir(PadState* pad)
 {
     u64 b = padGetButtons(pad);
@@ -4725,7 +4944,7 @@ static void move_sideways(int d)
  * row, to its right, the user, 2026-12-09); nothing that way: the next item, as before. */
 static int list_kind(int kind) { return kind == I_HERO_MOTION_PICK || kind == I_TRACK || kind == I_DEX || kind == I_ROW
                                        || kind == I_SE_NAV || kind == I_SE_CARD || kind == I_SE_PICK || kind == I_SE_SHOPROW
-                                       || kind == I_TB_PICK; }
+                                       || kind == I_TB_PICK || kind == I_RZ_ROW; }
 static void move_vertical(int d)
 {
     int idx[256], n = 0;
@@ -4758,6 +4977,7 @@ static int dir_repeat;   /* the direction is held (a repeat), not just pressed *
 static void direction(int d)
 {
     if (asking) return;
+    if (rz_open) { if (d == D_UP || d == D_DOWN) move_vertical(d == D_DOWN ? 1 : -1); else move_sideways(d == D_LEFT ? -1 : 1); return; }   /* (the spoiler list) */
     if (nui_direction(d)) return;   /* (ui/home.h: the main menu) */
     if (page == P_POKEDEX && dex_search_dir(d == D_UP ? -1 : d == D_DOWN, d == D_LEFT ? -1 : d == D_RIGHT)) return;   /* (the Pokédex's search panel: its rows) */
     /* The songs go round: down on the last to the first, up on the first to the last (a press; held, the list stops at
@@ -4770,6 +4990,7 @@ static void direction(int d)
         jb_first = first; jb_sel = to;
         return;
     }
+    if (page == P_JUKEBOX && dir_stick && (d == D_LEFT || d == D_RIGHT) && (focused_kind == I_JB_SEEK || focused_kind == I_JB_VOLUME)) return;
     if (page == P_JUKEBOX && jb_direction((d == D_RIGHT) - (d == D_LEFT), (d == D_DOWN) - (d == D_UP))) return;   /* (jukeboxpage.h) */
     if (page == P_POKEDEX && (d == D_UP || d == D_DOWN) && dex_wrap(d == D_UP ? -1 : 1, dir_repeat)) return;
     if (page == P_SAVES && saves_view == 0 && (focused_kind == I_SLOT_USE || focused_kind == I_SLOT_DEL)) {   /* the saves go on past the rows shown */
@@ -4907,12 +5128,14 @@ static void launcher_stop_workers(void)
 {
     bl_stop();     /* (bgload.h: the pages' data reader) */
     mn_stop();     /* (managepage.h: the disk scan / delete) */
+    jb_prefs_save();
     jb_close(0);   /* (the jukebox: its worker, the audio device; the game wants the audio) */
     title_stop();  /* (titlestage.h: the start screen's model reader) */
     title_music_free();   /* (titlemusic.h: its decoder, its device) */
     dp_stop();     /* (dexpage.h: the later generations' reader) */
     dex_cry_stop();
     hero_preview_stop();   /* (heroload.h) */
+    mi_stop();   /* (mirorface.h: its reader; video_down has stopped it but for a launcher without a screen) */
     pf_stop();   /* (playfade.h: Play's backup and hero paint) */
     colo_log("launcher: workers stopped\n");
 }
@@ -4938,6 +5161,7 @@ static void video_down(void)
     hero_preview_invalidate(1);
     stage_free(&hero_stage);
     tf_free();   /* (the Story editor's portraits) */
+    mi_stop();   /* (mirorface.h) */
     for (int i = 0; i < 2; i++) { if (jb_tiles[i].tex) SDL_DestroyTexture(jb_tiles[i].tex); jb_tiles[i].tex = NULL; jb_tiles[i].tried = 0; }
     for (int i = 0; i < 3; i++) { if (hc_bar[i]) SDL_DestroyTexture(hc_bar[i]); hc_bar[i] = NULL; }
     pf_part("art, Pokedex, hero, portraits");
@@ -5097,10 +5321,10 @@ int colo_switch_launcher(void)
             /* the songs' list goes faster the longer it is held: every 140 ms, from 1.5 s every 60, from 3 s every 25 */
             const u64 held_ns = armTicksToNs(now - held_since);
             const u64 every = (page == P_JUKEBOX && focused_kind == I_TRACK) || (page == P_POKEDEX && focused_kind == I_DEX)
-                || (page == P_STORY && (list_kind(focused_kind) || focused_kind == I_SE_FIELD))
+                || rz_open || (page == P_STORY && (list_kind(focused_kind) || focused_kind == I_SE_FIELD))
                 ? (held_ns > 3000000000ull ? 25000000ull : held_ns > 1500000000ull ? 60000000ull : 140000000ull) : 140000000ull;
-            /* a colour slider: slow at first, then quicker the longer it is held (every 90 ms, from 1.5 s every 40 and 3 steps at a time, from 3 s every 25 and 8) */
-            const int on_slider = page == P_CUSTOMIZE && focused_kind == I_HERO_COLOR_SLIDER;
+            /* a colour's or a Pokémon's size's slider: slow at first, then quicker the longer it is held (every 90 ms, from 1.5 s every 40 and 3 steps at a time, from 3 s every 25 and 8) */
+            const int on_slider = (page == P_CUSTOMIZE && focused_kind == I_HERO_COLOR_SLIDER) || (tp_here() && focused_kind == I_TB_F && focused_arg == TF_SCALE);
             dir_accel = on_slider ? (held_ns > 3000000000ull ? 8 : held_ns > 1500000000ull ? 3 : 1) : 1;
             const u64 every_now = on_slider ? (held_ns > 3000000000ull ? 25000000ull : held_ns > 1500000000ull ? 40000000ull : 90000000ull) : every;
             dir_repeat = 0;
@@ -5134,7 +5358,9 @@ int colo_switch_launcher(void)
             else if (page == P_CUSTOMIZE && hero_motion_menu && (down & (HidNpadButton_L | HidNpadButton_R))) {}
             else if (page == P_CUSTOMIZE && imp_open_ && (down & HidNpadButton_B)) imp_close();
             else if (page == P_CUSTOMIZE && imp_open_ && (down & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_Y))) {}
+            else if (rz_buttons(down)) {}   /* (the spoiler list: it takes every button but A) */
             else if (page == P_POKEDEX && dex_modal() && (down & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_X))) {}   /* (the search panel: B closes it first) */
+            else if (page == P_JUKEBOX && jb_own_on && (down & (HidNpadButton_B | HidNpadButton_X | HidNpadButton_Y | HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR | HidNpadButton_Plus | HidNpadButton_Minus | HidNpadButton_StickL | HidNpadButton_StickR | HidNpadButton_StickRLeft | HidNpadButton_StickRRight))) { if (down & HidNpadButton_B) jb_own_close(); else if (down & HidNpadButton_Minus) jb_activate(I_JB_OWN_SEARCH, 0); }   /* (the list of the player's music) */
             else if (page == P_PLAY && nui.on && !nui.menu && (down & (HidNpadButton_L | HidNpadButton_R))) {}   /* (the title screen: A first) */
             else if (page == P_PLAY && nui.on && nui.menu && (down & HidNpadButton_B)) nui.menu = 0;
             else if (down & HidNpadButton_L) go(page_adjacent(page, -1));
@@ -5198,7 +5424,9 @@ int colo_switch_launcher(void)
             } else if (touching) {
                 touching = 0;
                 dex_pinch(0, 0, 0, 0, 0);
-                if (touch_tap(tx0, ty0, tx, ty) && !gsw_busy(&gsw) && !pf_busy()) tapped = tap(tx, ty);
+                if (touch_tap(tx0, ty0, tx, ty) && !gsw_busy(&gsw) && !pf_busy() &&
+                    !(page == P_JUKEBOX && jb_touch(tx0, ty0, tx, ty)))   /* (a tap on the song's place or the volume: there) */
+                    tapped = tap(tx, ty);
             }
 
             frame_step("touch");

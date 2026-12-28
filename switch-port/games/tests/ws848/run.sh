@@ -20,6 +20,11 @@ assert d[0x80478B10][0] == 0x3F80 and abs(struct.unpack('>f', struct.pack('>I', 
 items = [a for a in addrs if 0x802EF0A8 <= a < 0x802EF0A8 + 4818 * 0x1C]
 xw = sum((a - 0x802EF0A8) % 0x1C in (2, 6) for a in items)
 assert xw > 0.95 * len(items), 'mostly x (+2) and width (+6) expected, got %d of %d' % (xw, len(items))
+# the pages the community patch forgot (0x55, 0x56): their right edge pieces are at 848's, as the summary's
+for piece in (346, 359, 360, 1376, 1385, 1401):
+    at = 0x802EF0A8 + piece * 0x1C
+    w, v = d.get(at + 2) or d[at + 6]
+    assert v - w == 208, 'item %d: %d -> %d' % (piece, w, v)
 print('ws848: header OK (%d values, %d of them menu items)' % (n, len(items)))
 PY
 if [ -n "$2" ]; then

@@ -13,6 +13,9 @@ int main(int argc, char** argv)
     (void)argv;
     if (argc > 1) {   /* COLO_MENU_ANIM=1 */
         check(run(1, 10, 1) == 10 && colo_menu_anim_tenths() == 10, "1: the game's speed");
+        check(colo_menu_anim_original(), "the Settings row says so");
+        colo_menu_anim_original_set(0);
+        check(!colo_menu_anim_original() && run(1, 10, 1) == 25, "turned off in the game: fast at once, started slow");
         printf("PASS: switched off\n"); return 0;
     }
     check(run(1, 10, 1) == 25, "2.5 steps a frame while a window opens");
@@ -39,6 +42,17 @@ int main(int argc, char** argv)
     fading = 1; colo_menu_anim_frame(0, 1); check(colo_menu_anim_tenths() == 10, "a change of place keeps the game's speed"); fading = 0;
     colo_menu_anim_frame(2, 0); for (int i = 0; i < 300; i++) colo_menu_anim_frame(0, 1);
     check(colo_menu_anim_tenths() == 10, "not for ever");
+    /* the Settings row, while a menu is open */
+    check(!colo_menu_anim_original(), "not the original speed by default");
+    colo_menu_anim_original_set(1); run(1, 1, 1);
+    check(colo_menu_anim_original() && run(1, 10, 1) == 10 && colo_menu_anim_tenths() == 10, "original menu speed");
+    check(colo_menu_anim_shown(), "the menu's files still get their time");
+    colo_menu_anim_original_set(0); left = 0;
+    check(run(1, 10, 1) == 25 && colo_menu_anim_tenths() == 25, "and fast again");
+    setenv("COLO_MENU_ANIM", "4", 1);
+    colo_menu_anim_original_set(1); colo_menu_anim_original_set(0); left = 0;
+    check(run(1, 10, 1) == 40, "a speed of the player's own comes back");
+    unsetenv("COLO_MENU_ANIM"); colo_menu_anim_original_set(0); left = 0;
     battle = 1;
     colo_menu_anim_frame(1, 0); check(!colo_menu_anim_shown(), "nor in a battle");
     check(run(1, 10, 1) == 10 && colo_menu_anim_tenths() == 10, "a battle's menus: the game's speed");

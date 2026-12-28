@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const CHOICES = ['colosseum', 'xd', 'models'], PATHS = ['iso', 'rom', 'out'];
+const CHOICES = ['colosseum', 'xd', 'models', 'extras'], PATHS = ['iso', 'xdiso', 'rom', 'out'];
 const t = (key, vars) => texts.text(key, vars);
 const number = (n, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const size = bytes => bytes >= 1e9 ? `${number(bytes / 1e9, 1)} GB` : `${number(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB`;
@@ -16,12 +16,13 @@ const options = () => Object.fromEntries([...CHOICES.map(id => [id, $(id).checke
 let asked = 0;
 async function look() {
   const mine = ++asked, chosen = options();
-  $('files').classList.toggle('off', !chosen.models);
-  for (const el of $('files').querySelectorAll('input, button')) el.disabled = !chosen.models;
+  const files = chosen.models || chosen.extras;
+  $('files').classList.toggle('off', !files);
+  for (const el of $('files').querySelectorAll('input, button')) el.disabled = !files;
   const seen = await maker.look(chosen);
   if (mine !== asked) return;   // (typed on meanwhile)
   const space = { need: size(seen.need), free: seen.free === null ? '?' : size(seen.free) };
-  for (const id of ['iso', 'rom']) {
+  for (const id of ['iso', 'xdiso', 'rom']) {
     const one = seen[id];
     note(id, !one ? '' : one.problem ? t(one.problem) : one.warning ? `${one.name}. ${t(one.warning)}` : one.name, one && (one.problem ? 'bad' : 'good'));
   }

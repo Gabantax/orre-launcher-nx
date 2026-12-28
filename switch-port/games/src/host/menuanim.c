@@ -8,7 +8,8 @@
  * (kind 5 or 6: bag, party, PC, summary) or the frozen picture behind a menu. Then a window that opens or closes takes
  * colo_menu_anim_steps steps of its animation instead of one, and fades run colo_menu_anim_tenths / 10 times as fast.
  * An open window's own animations (the cursor's blinking) stay as they are, and so does everything in a battle, in the
- * field and between places. COLO_MENU_ANIM: how many times as fast (2.5; 1: the game's; at most 8). */
+ * field and between places. COLO_MENU_ANIM: how many times as fast (2.5; 1: the game's; at most 8). The Settings row
+ * "Original menu speed" (host/settings.c) changes it while the game runs. */
 #include "colo.h"
 #include <stdlib.h>
 
@@ -20,7 +21,7 @@ extern u8 fightIsBattleActive(void);
 static int in_battle(void) { return fightIsBattleActive() != 0; }
 #endif
 
-static int tenths = 10, steps = 1, left, shown;
+static int tenths = 10, steps = 1, left, shown, set;   /* set: the setting in tenths, 0: not read yet */
 extern s8 fadeCheck(u8 wait);
 static int moving, moved;   /* a window opens or closes: in this frame so far, in the last one */
 
@@ -28,6 +29,14 @@ int colo_menu_anim_setting(const char* e)   /* the setting in tenths */
 {
     const double v = e && *e ? atof(e) : 2.5;
     return v >= 1.0 && v <= 8.0 ? (int)(v * 10 + 0.5) : v > 8.0 ? 80 : 10;
+}
+
+static int setting(void) { return set ? set : (set = colo_menu_anim_setting(getenv("COLO_MENU_ANIM"))); }
+int colo_menu_anim_original(void) { return setting() == 10; }
+void colo_menu_anim_original_set(int on)
+{
+    const int own = colo_menu_anim_setting(getenv("COLO_MENU_ANIM"));   /* (off: a speed of the player's own, else 2.5) */
+    set = on ? 10 : own > 10 ? own : colo_menu_anim_setting(NULL);
 }
 
 /* menu: 2: a menu floor, or one asked for; 1: the frozen picture; busy: the floor is being changed or loaded. Back from
@@ -48,11 +57,9 @@ static int back_to_room(int menu, int busy)
 void colo_menu_anim_frame(s32 menu, s32 busy)
 {
     menu = back_to_room(menu, busy || fadeCheck(0));
-    static int set;
-    if (!set) set = colo_menu_anim_setting(getenv("COLO_MENU_ANIM"));
     shown = menu && !in_battle();
     moved = moving; moving = 0;
-    tenths = shown && set > 10 ? set : 10;
+    tenths = shown ? setting() : 10;
     if (tenths == 10) { steps = 1; left = 0; return; }
     left += tenths;   /* (whole steps: 2.5 times as fast is 2, 3, 2, 3) */
     steps = left / 10;

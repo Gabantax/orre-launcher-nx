@@ -1,0 +1,27 @@
+# why: Fullscreen type, Fullscreen resolution, Monitor and V-Sync came from the PC port and stood in the in-game Settings (Display). The Switch has one screen, always filled and always in step with it: the rows are gone there, as in the launcher (launcher/switch.json hidden).
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -273,19 +273,21 @@ static const struct {
+ } defs[] = {
+ #ifndef __SWITCH__   /* (the game always fills the Switch's screen: turned over, the window grew past its picture) */
+     {COLO_SETTINGS_DISPLAY, "fullscreen", "Fullscreen", "Fills the whole screen. F11 or Alt+Enter does this too.", COLO_ROW_SWITCH},
+-#endif
+     {COLO_SETTINGS_DISPLAY, "fullscreenMode", "Fullscreen type",
+      "Borderless covers the desktop. Exclusive switches the display to the fullscreen resolution.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "exclusiveResolution", "Fullscreen resolution",
+      "The display's resolution in exclusive fullscreen. Desktop leaves it as it is.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "display", "Monitor", "Moves the game to another monitor.", COLO_ROW_LIST},
++#endif
+     {COLO_SETTINGS_DISPLAY, "aspect", "Aspect ratio",
+      "Keep the picture's shape, stretch it to fill the window, or scale it in whole steps.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "brightness", "Brightness", "100 shows the picture as the game draws it.", COLO_ROW_LIST},
+     {COLO_SETTINGS_DISPLAY, "frameRate", "Frame rate",
+      "30 fps is the GameCube's own, 60 is the default, and 120 is smoother on a fast display.", COLO_ROW_LIST},
++#ifndef __SWITCH__   /* (always on there) */
+     {COLO_SETTINGS_DISPLAY, "vsync", "V-Sync",
+      "Waits for the display before showing each frame: no tearing, but it can hold the frame rate down.", COLO_ROW_LIST},
++#endif
+     {COLO_SETTINGS_DISPLAY, "overlay", "Performance overlay", "Shows the frame rate and where each frame's time goes.",
+      COLO_ROW_SWITCH},
+ #ifdef __SWITCH__

@@ -5,7 +5,8 @@
 //   node switch-port/sd-extras.js --colosseum "Pokemon Colosseum (USA).iso" [--xd "Pokemon XD (USA).iso"] [--sd <folder>] [--languages all|none|fr,de,...]
 //                                 [--story <the launcher's story-edits.json>]
 //                                 [--models [<the launcher's usum-models/models>] [--only <generations file>] [--no-strips]] [--walks <the launcher's usum-models/walks.bin>]
-//                                 [--names <your Pokémon Ultra Sun / Ultra Moon / Sun / Moon ROM .3ds>]
+//                                 [--pbr [<the launcher's battle-revolution/models>]] [--packs <the launcher's mods/pokemon>]
+//                                 [--rom <your Pokémon Ultra Sun / Ultra Moon / Sun / Moon ROM .3ds>]   (--names <ROM>: the same)
 // (the launcher's files are found in its data folder on Linux, macOS and Windows when not given: launcherData below)
 //
 // Writes into <folder> (default switch-sd/switch in the current folder; its switch/ goes onto the SD card's root):
@@ -23,8 +24,23 @@
 //                                 fewer vertices for the Switch's GPU), from a copy in switch-port/work/pkxstrip-models;
 //                                 the launcher's models folder is only read. --no-strips: the models as the launcher made them.
 //                                 --only without --models makes that one file alone.
-//                                 --generations-only: these files and nothing below; --strips <folder>: where the redrawn
-//                                 models go (both for tools/sdmaker, the program players use instead of this one).
+//                                 --generations-only: these files, and with --rom the walks, item pictures and names below, and nothing else; --strips <folder>: where the redrawn
+//                                 models go (both for tools/sdmaker, the program players use instead of this one). --discs-only: the rest without the
+//                                 downloads: what the discs alone give (story, battle, pronouns, heroes, walks.bin) and, with --rom, the names.
+//   orre-launcher/generations/own-3ds.bin, own-pbr.bin, gen4-pbr.bin   the models of Settings → Later generations → Pokémon models,
+//                                 one file of each for every choice of generations (COLO_POKEMON_LOOKS, games/src/host/packsd.c
+//                                 lays them over the choice's file): the game's own Pokémon with the 3DS models (with --models, where
+//                                 the launcher made them: The game's own Pokémon → 3DS) or the Battle Revolution ones (--pbr,
+//                                 the models the launcher made from your disc), and Generation 4's Battle Revolution ones.
+//   orre-launcher/generations/*packs*.bin   your Pokémon packs (--packs, or the launcher's own folder of them when it has some):
+//                                 each choice of generations with them, without their models, sprites and cries, which are in
+//                                 packs-looks.bin once (packs-looks-pbr.bin: with Generation 4's Battle Revolution ones). pokemon-packs.json beside them: the number each one has in your saves
+//                                 (the PC launcher's, taken over). Keep it: a pack's Pokémon in a save is that number.
+//   orre-launcher/generations/pokemon-walks.bin   the walks and runs of the Pokémon that follows the player, for both games
+//                                 (COLO_POKEMON_WALKS; walks-data.js followWalks): every model on the discs given and, with
+//                                 the 3DS models, the later Pokémon's and forms'. Without it that Pokémon glides in its idle.
+//   orre-launcher/generations/item-pictures.bin   the bag's and shops' item pictures for both games (COLO_ITEM_SPRITES), from your
+//                                 3DS ROM (--rom, scripts/3ds2pkx/item_icons.py) or the ones the PC launcher has made from it.
 //   orre-launcher/<game>/story/data.txt  what the Switch's Story editor (launcher.c) reads: the disc's trainers, Shadow Pokémon,
 //                                 shops and names, and the later generations' (story-edits.js readStoryData, main.js storyLater).
 //                                 story/import.txt: the PC launcher's own versions (its story-edits.json, --story), added on the
@@ -34,16 +50,18 @@
 //                                 (team-data.js, the launcher's battle-data.js).
 //   orre-launcher/pronouns/<colosseum|xd>/<she|they>/text.txt   the English dialogue for the Pronouns row (src/hero-pronouns.js).
 //   orre-launcher/colosseum/languages/<code>/   the launcher's language packs (src/language-packs.js), downloaded and checked.
-//   orre-launcher/generations/names/<fr|it|de|es>.txt   with --names: the later generations' Pokémon, moves, abilities, items
+//   orre-launcher/generations/names/<fr|it|de|es>.txt   with --rom: the later generations' Pokémon, moves, abilities, items
 //                                 and form names in the launcher's menu languages, read from your own 3DS ROM (rom-names.py,
 //                                 with the PC launcher's ROM readers; python3): the Switch launcher shows them (ui/dexlang.h).
 //   orre-launcher/pokemon-xd/hero-field/        with --xd: the heroes' field models for XD (src/hero-field-worker.js), so a New
 //                                 Game asks who to play as and Play the story as can be Wes, Brendan, May, Red or Leaf.
+//   orre-launcher/colosseum/hero-snag/   Brendan's, May's, Red's and Leaf's battle models with Wes's Snag Machine motions
+//                                 (src/hero-field-worker.js, COLO_HERO_SNAG): without them they throw a Snag Ball as a Poké Ball.
 //   orre-launcher/<game>/hero-vehicles/   the world map's ride (Colosseum's motorcycle, XD's scooter) with each hero on it
 //                                 (src/hero-vehicle-worker.js): without them the hero played rides as Wes or Michael.
 //   orre-launcher/<game>/walks.bin  the Pokédex's Walking and Running for every Pokémon on the disc (walks-data.js, src/walks.js,
 //                                 the PC launcher's own): from the 3DS games' motions when the launcher has read them from your
-//                                 3DS ROM (its usum-models/walks.bin, or --walks <that file>), else made up as the launcher does.
+//                                 3DS ROM (its usum-models/walks.bin, or --walks <that file>) or from --rom, else made up as the launcher does.
 // The Switch launcher (Settings → Later generations, Language, Play the story as) offers what it finds there.
 // (The Pokédex, its sprites and 3D models, it reads from the disc itself: launcher.c, dexdisc.c, dexhsd.c; only its Walking and Running
 // come from here: walks.bin.)
@@ -84,12 +102,19 @@ for (let i = 2; i < process.argv.length; i++) {
   if (k === '-h' || k === '--help') usage();
   if (k === '--no-strips') { args.noStrips = true; continue; }
   if (k === '--generations-only') { args.generationsOnly = true; continue; }
+  if (k === '--discs-only') { args.discsOnly = true; continue; }
   if (k === '--models' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.models = path.join(DATA, 'usum-models', 'models'); continue; }
-  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names', '--strips'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
+  if (k === '--pbr' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.pbr = path.join(DATA, 'battle-revolution', 'models'); continue; }
+  if (k === '--rom') { args.names = process.argv[++i] || usage('--rom needs a file'); continue; }
+  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names', '--strips', '--pbr', '--packs'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
   args[k.slice(2)] = process.argv[++i];
 }
 if (!args.colosseum) usage('give your own Pokémon Colosseum disc with --colosseum');
 if (args.models && !fs.existsSync(path.join(args.models, 'mega-evolution.bin'))) usage(`no 3DS models in ${args.models} (no mega-evolution.bin): make them in the PC launcher first (Settings → Later generations → Pokémon models → 3DS Pokémon ROM), or give their folder after --models`);
+const numbered = dir => fs.existsSync(dir) && fs.readdirSync(dir).some(name => /^\d+$/.test(name) && fs.existsSync(path.join(dir, name, 'model.pkx')));
+if (args.pbr && !numbered(args.pbr)) usage(`no Battle Revolution models in ${args.pbr}: make them in the PC launcher first (Settings → Later generations → Pokémon models → Battle Revolution disc), or give their folder after --pbr`);
+if (args.packs && !fs.existsSync(args.packs)) usage(`no folder of Pokémon packs ${args.packs}`);
+if (args.names && !fs.existsSync(args.names)) usage(`no 3DS ROM ${args.names}`);
 if (args.models && !args.only) args.only = 'rules7-pokemon4-pokemon6-pokemon7.bin';
 
 // the disc: the North American one (GC6E01, revision 0), as the game needs
@@ -132,6 +157,52 @@ function portFacts() {
   const cries = path.join(__dirname, 'work', 'pokemon-colosseum', 'host', 'packcries.c');
   return { limit: m ? Number(m[1]) * 1048576 : Infinity, formCries: fs.existsSync(cries) && fs.readFileSync(cries, 'utf8').includes('u16 species, u16 form') };
 }
+// The files of the models rows (launcher.c looks_files), each made once: a file of the same kind whose models, pictures
+// and cries the game takes for any choice of generations (games/src/host/packsd.c). `drawn`: the 3DS models' folder.
+function makeLooks(tables, drawn, limit) {
+  const write = (file, contents, what) => {
+    const to = path.join(GENERATIONS, file), bytes = pokemonPacks.compile(contents);
+    if (bytes.length > limit) { console.log(`  ${file}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); return; }
+    fs.mkdirSync(GENERATIONS, { recursive: true });
+    fs.writeFileSync(to, bytes);
+    console.log(`  ${file} (${what}, ${(bytes.length / 1048576).toFixed(1)} MiB)`);
+  };
+  for (const [source, folder] of [['3ds', drawn], ['pbr', args.pbr]]) {
+    const looks = folder ? pokemonPacks.ownModels(tables, folder) : [];
+    if (!looks.length) continue;
+    // (their female models: the 3DS games' are among its forms, Battle Revolution's beside the model, in `looks`)
+    const forms = source === '3ds' ? pokemonPacks.formModels(tables, folder, [], { female3ds: () => true }).filter(form => form.kind === 'female') : [];
+    write(`own-${source}.bin`, { looks, forms }, `${looks.length} of the game's own Pokémon`);
+  }
+  if (args.pbr) {
+    const all = generations.normalize({ battleRules: Math.max(...generations.available().map(each => each.generation)), generationPokemon: [4, 5, 6, 7] });
+    const { pokemon } = pokemonPacks.generationPokemon(tables, generations.build(tables, all), { sources: { 4: 'pbr', 5: 'substitute', 6: 'substitute', 7: 'substitute' },
+      modelsDirectories: { 4: args.pbr }, formsDirectory: drawn || null, ownSource: 'original' });
+    const made = pokemon.filter(each => each.assetSource === 'pbr' && each.assets.model);
+    if (made.length) write('gen4-pbr.bin', { pokemon: made }, `${made.length} Generation 4 Pokémon`);
+  }
+}
+// The player's Pokémon packs (main.js readPokemonPacks, preparePokemonPacks). Each keeps its number for good: the card's own
+// list first (the saves on the card have those), then the PC launcher's for either game.
+const PACKS = args.packs || path.join(DATA, 'mods', 'pokemon');
+const packProblems = new Set();
+function packNote(text) { if (!packProblems.has(text)) { packProblems.add(text); console.log(`  ${text}`); } }
+function packRegistry() {
+  const saves = require(path.join(SRC, 'saves.js')), { ids } = pokemonPacks.readRegistry(GENERATIONS);
+  for (const game of ['colosseum', 'xd'])
+    for (const [name, id] of Object.entries(pokemonPacks.readRegistry(saves.saveDirectory(process.env, process.platform, game)).ids)) {
+      if (ids[name] === id) continue;
+      if (ids[name] || Object.values(ids).includes(id)) packNote(`Pokémon pack ${name} is number ${id} in the PC launcher's ${game} saves, but ${ids[name] ? `${ids[name]} on the SD card` : 'another has that number on the SD card'}: a save brought over from there shows another Pokémon for it`);
+      else ids[name] = id;
+    }
+  return { ids };
+}
+function loadPacks(tables, built, pokemon, looks, registry) {
+  const loaded = pokemonPacks.loadPacks(PACKS, pokemonPacks.packTables(tables, built, pokemon, looks), registry);
+  for (const p of loaded.problems) packNote(`Pokémon pack ${p.pack}${p.entry ? `/${p.entry}` : ''}: ${p.message}`);
+  for (const name of loaded.missing) packNote(`Pokémon pack ${name} isn't in ${PACKS}: Pokémon of it in your saves stay hidden until it's back`);
+  return loaded;
+}
 function makeGenerations() {
   const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
   const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
@@ -145,12 +216,16 @@ function makeGenerations() {
   for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
   if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
     for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
+  const packs = fs.existsSync(PACKS) && fs.readdirSync(PACKS, { withFileTypes: true }).some(each => each.isDirectory());
+  let registry = packs ? packRegistry() : null;
+  if (packs || !args.only || args.models) for (const f of fs.existsSync(GENERATIONS) ? fs.readdirSync(GENERATIONS) : []) if (/^packs.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
+  makeLooks(tables, drawn, limit);
   for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
     for (let mask = 0; mask < 1 << species.length; mask++)
       for (const fairyType of [false, true]) {
         const chosen = generations.normalize({ battleRules, generationPokemon: species.filter((_, i) => mask & (1 << i)), fairyType });
         const name = fileName(chosen);
-        if (name === '.bin' || choices.has(name) || (args.only && !args.models && name !== args.only)) continue;   // the game as it is, or a choice there already (the rules' own types)
+        if ((name === '.bin' && !packs) || choices.has(name) || (args.only && !args.models && name !== args.only && name !== '.bin')) continue;   // the game as it is, or a choice there already (the rules' own types)
         choices.set(name, chosen);
       }
   let at = 0;
@@ -167,6 +242,21 @@ function makeGenerations() {
     const forms = models ? pokemonPacks.formModels(tables, models, pokemon, { female3ds: national => national > 386 }) : [];
     if (!formCries) for (const form of forms) form.cry = null;
     for (const p of problems) console.log(`  ${name}: ${p.name || p.id || 'a Pokémon'}: ${p.message}`);
+    if (packs) {
+      // the packs' Pokémon beside them, without what they look and sound like (packs-looks.bin, below): the models and
+      // pictures of the others come from the file with the 3DS models too, so this one is small whichever choice it is
+      const plain = pokemonPacks.generationPokemon(tables, built, {}).pokemon;   // (its own: ownRows writes the packs' evolutions into it)
+      const loaded = loadPacks(tables, built, plain, {}, registry);
+      registry = loaded.registry;
+      const rows = pokemonPacks.ownRows(tables, built, plain, loaded.pokemon).rows;
+      const bare = loaded.pokemon.map(each => ({ ...each, assets: {}, icon: null, cry: null }));
+      for (const relearner of loaded.pokemon.length ? [false, true] : []) {
+        fs.mkdirSync(GENERATIONS, { recursive: true });
+        fs.writeFileSync(path.join(GENERATIONS, `${[name.slice(0, -4), 'packs', relearner ? 'relearner' : ''].filter(Boolean).join('-')}.bin`),
+          pokemonPacks.compile({ pokemon: [...bare, ...plain], moves: built.moves, rules: built.rules, ownRows: rows, relearner, types: built.types, speciesChanges: built.speciesChanges }));
+      }
+      if (name === '.bin') { console.log(`  packs.bin (${loaded.pokemon.length} Pokémon of your packs)`); continue; }
+    }
     const own = pokemonPacks.ownRows(tables, built, pokemon, []);
     // each with Colosseum's Move Relearner too (-relearner: the launcher has it on unless turned off); its file alone
     // the Switch launcher writes itself
@@ -181,6 +271,19 @@ function makeGenerations() {
       fs.writeFileSync(path.join(GENERATIONS, file), bytes);
     }
     console.log(`  ${name} (${pokemon.length} Pokémon, ${forms.length} forms, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
+  }
+  if (packs) {   // what the packs' Pokémon look and sound like, read with every generation on (one may be based on, or sound as, any)
+    const all = generations.normalize({ battleRules: Math.max(...rulesOf), generationPokemon: species }), built = generations.build(tables, all);
+    for (const [file, gen4] of [['packs-looks.bin', '3ds'], ['packs-looks-pbr.bin', 'pbr']]) {   // (one based on Generation 4's looks as Generation 4's do)
+      fs.rmSync(path.join(GENERATIONS, file), { force: true });
+      if (gen4 === 'pbr' && !args.pbr) continue;
+      const looks = { sources: { 4: gen4, 5: '3ds', 6: '3ds', 7: '3ds' }, modelsDirectories: { 4: gen4 === 'pbr' ? args.pbr : drawn, 5: drawn, 6: drawn, 7: drawn }, formsDirectory: drawn, ownSource: 'original' };
+      const loaded = loadPacks(tables, built, [], looks, registry);
+      if (!loaded.pokemon.length) continue;
+      fs.writeFileSync(path.join(GENERATIONS, file), pokemonPacks.compile({ pokemon: loaded.pokemon }));
+      pokemonPacks.writeRegistry(GENERATIONS, loaded.registry);
+      console.log(`  ${file} (${loaded.pokemon.map(each => each.key).join(', ')})`);
+    }
   }
   // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
   // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
@@ -268,10 +371,72 @@ function makeHeroModels(workerFile, game, rom, into, what) {
       fs.cpSync(folder, into, { recursive: true });
       fs.rmSync(root, { recursive: true, force: true });
       const made = JSON.parse(fs.readFileSync(path.join(into, 'made.json'), 'utf8'));
-      console.log(`  ${made.heroes.join(', ')} into ${into}${Object.keys(made.failed || {}).length ? `; not all made: ${Object.keys(made.failed).join(', ')}` : ''}`);
+      const failed = Object.keys(made.failed || {}).filter(id => !['rui', 'bike'].includes(id));   // (Customize's list has these two, who throw no ball)
+      console.log(`  ${(made.snags || made.heroes).join(', ')} into ${into}${failed.length ? `; not all made: ${failed.join(', ')}` : ''}`);
       resolve();
     });
   });
+}
+
+// ---- what the 3DS ROM alone has: the PC launcher's own tools (scripts/3ds2pkx), with the Python that runs the others
+function romTool(script, out, what) {
+  console.log(`== ${what} from ${path.basename(args.names)}`);
+  const run = require('node:child_process').spawnSync(process.env.PYTHON || 'python3', [path.join(__dirname, '..', 'scripts', '3ds2pkx', script), args.names, out], { stdio: 'inherit', windowsHide: true });
+  if (run.status !== 0) throw new Error(`${script} failed (${run.error ? run.error.message : `exit ${run.status}`})`);
+  return out;
+}
+// a folder for what is only needed while this runs
+let scratchFolder = null;
+function scratch(name) {
+  if (!scratchFolder) {
+    scratchFolder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'sd-extras-'));
+    process.on('exit', () => fs.rmSync(scratchFolder, { recursive: true, force: true }));
+  }
+  return path.join(scratchFolder, name);
+}
+// The 3DS games' walks: --walks, those of the ROM given, else those the PC launcher has read; null: the walks are made up
+let motionsRead = null;
+function walkMotions() {
+  if (args.walks) return args.walks;
+  if (args.names) return (motionsRead ||= romTool('walks.py', scratch('walks.bin'), "the 3DS games' walks"));
+  const there = path.join(DATA, 'usum-models', 'walks.bin');
+  return fs.existsSync(there) ? there : null;
+}
+
+// ---- the walks of the Pokémon that follows the player, one file for both games (walks-data.js followWalks, the game's host/follower.c)
+async function makeFollowWalks() {
+  const motions = walkMotions(), out = path.join(GENERATIONS, 'pokemon-walks.bin');
+  console.log(`== the following Pokémon's walks and runs into ${out}`);
+  let told = 0;
+  const { made, problems, kept } = await require('./walks-data.js').followWalks({ discs: [args.colosseum, args.xd].filter(Boolean), models: args.models, motions, out,
+    onProgress: ({ done, total }) => { if (done === total || Date.now() - told > 1000) { told = Date.now(); console.log(`  made ${done} of ${total} walks`); } } });
+  console.log(`  ${made} walks for ${kept} skeletons${problems ? `, ${problems} not made` : ''}, ${(fs.statSync(out).size / 1048576).toFixed(1)} MiB, ${motions ? "from the 3DS games' motions" : 'made up (no 3DS ROM given)'}${args.xd ? '' : ' (no --xd: a few of XD\'s own models have none)'}`);
+}
+
+// ---- the bag's item pictures as one file (games/port-patches/219: 'OITM', how many, {name[40], where, size} each, the PNGs)
+function packItemPictures(folder) {
+  const names = fs.readdirSync(folder).filter(name => /^[a-z0-9-]{1,39}\.png$/.test(name)).sort(), head = Buffer.alloc(8 + names.length * 48);
+  head.write('OITM', 0, 'latin1');
+  head.writeUInt32LE(names.length, 4);
+  let at = head.length;
+  const pictures = names.map((name, i) => {
+    const png = fs.readFileSync(path.join(folder, name)), row = 8 + i * 48;
+    head.write(name.slice(0, -4), row, 'latin1');
+    head.writeUInt32LE(at, row + 40);
+    head.writeUInt32LE(png.length, row + 44);
+    at += png.length;
+    return png;
+  });
+  return Buffer.concat([head, ...pictures]);
+}
+function makeItemPictures() {
+  const made = path.join(DATA, 'usum-models', 'item-icons');   // (the PC launcher's: its version file is written last)
+  const from = args.names ? romTool('item_icons.py', scratch('item-icons'), 'the item pictures') : fs.existsSync(path.join(made, 'item-icons-version.txt')) ? made : null;
+  if (!from) return console.log('== no item pictures: give your 3DS ROM with --rom');
+  const bytes = packItemPictures(from), out = path.join(GENERATIONS, 'item-pictures.bin');
+  fs.mkdirSync(GENERATIONS, { recursive: true });
+  fs.writeFileSync(out, bytes);
+  console.log(`  ${bytes.readUInt32LE(4)} item pictures into ${out} (${Math.round(bytes.length / 1024)} KiB)`);
 }
 
 // ---- the Pokédex's walks and runs, one file for each game (walks-data.js; launcher/src/host/dexwalk.c reads it)
@@ -280,11 +445,11 @@ function makeWalks(game, rom) {
   const file = path.join(dirs[game], 'walks.bin');
   console.log(`== the Pokédex's walks and runs from ${path.basename(rom)} into ${file} (a minute)`);
   const { walksFile } = require('./walks-data.js');
-  const motions = args.walks || path.join(DATA, 'usum-models', 'walks.bin');
-  const made = walksFile(rom, fs.existsSync(motions) ? motions : null, line => console.log(line));
+  const motions = walkMotions();
+  const made = walksFile(rom, motions, line => console.log(line));
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, made.bytes);
-  console.log(`  ${made.count} Pokémon (${made.shared} share a walk), ${(made.bytes.length / 1048576).toFixed(1)} MiB, ${fs.existsSync(motions) ? "from the 3DS games' motions" : 'made up (no 3DS walks read by the PC launcher yet)'}${made.failed.length ? `; none for ${made.failed.join(', ')}` : ''}`);
+  console.log(`  ${made.count} Pokémon (${made.shared} share a walk), ${(made.bytes.length / 1048576).toFixed(1)} MiB, ${motions ? "from the 3DS games' motions" : 'made up (no 3DS ROM given, none read by the PC launcher yet)'}${made.failed.length ? `; none for ${made.failed.join(', ')}` : ''}`);
 }
 
 // ---- pronouns (launcher.c pronouns_folder): the launcher's own English text pack for She and They
@@ -323,17 +488,31 @@ function makeNames() {
 }
 
 (async () => {
-  makeGenerations();
-  if (args.generationsOnly) return console.log('Done.');
-  makeStory();
-  makeTeams();
-  await makeHeroModels('hero-field-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-field'), "the heroes' field models for XD");
-  await makeHeroModels('hero-vehicle-worker.js', 'colosseum', args.colosseum, path.join(dirs.colosseum, 'hero-vehicles'), "the heroes' rides between places for Colosseum");
-  await makeHeroModels('hero-vehicle-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-vehicles'), "the heroes' rides between places for XD");
-  makeWalks('colosseum', args.colosseum);
-  makeWalks('xd', args.xd);
-  makePronouns();
+  if (!args.discsOnly) {
+    makeGenerations();
+    if (!args.generationsOnly || args.names) {
+      makeItemPictures();
+      await makeFollowWalks();
+    }
+  }
+  if (args.generationsOnly) { makeNames(); return console.log('Done.'); }
+  const discExtras = [
+    ["the Story editor's data", makeStory],
+    ["the Pokémon editor's data", makeTeams],
+    args.xd && ["the heroes' field models for XD", what => makeHeroModels('hero-field-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-field'), what)],
+    ["the heroes' Snag Ball throw for Colosseum", what => makeHeroModels('hero-field-worker.js', 'colosseum', args.colosseum, path.join(dirs.colosseum, 'hero-snag'), what)],
+    ["the heroes' rides between places for Colosseum", what => makeHeroModels('hero-vehicle-worker.js', 'colosseum', args.colosseum, path.join(dirs.colosseum, 'hero-vehicles'), what)],
+    args.xd && ["the heroes' rides between places for XD", what => makeHeroModels('hero-vehicle-worker.js', 'xd', args.xd, path.join(dirs.xd, 'hero-vehicles'), what)],
+    ["the Pokédex's walks for Colosseum", () => makeWalks('colosseum', args.colosseum)],
+    args.xd && ["the Pokédex's walks for XD", () => makeWalks('xd', args.xd)],
+    ['the dialogue for She and They', makePronouns],
+    args.names && ['the names in the menu languages', makeNames]
+  ].filter(Boolean);
+  for (const [at, [what, make]] of discExtras.entries()) {
+    if (args.discsOnly) console.log(`Extra ${at + 1} of ${discExtras.length}: ${what}`);
+    await make(what);
+  }
+  if (args.discsOnly) return console.log('Done.');
   await makeLanguages();
-  makeNames();
   console.log(`Done. Copy the folder ${args.sd} onto your SD card's root (it merges with the switch folder there).`);
 })().catch(error => { console.error(`sd-extras.js: ${error.message}`); process.exit(1); });

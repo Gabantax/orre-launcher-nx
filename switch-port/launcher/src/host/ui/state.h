@@ -71,6 +71,10 @@ static void pk_leave(void);
 static void pk_box_step(int d);
 static int pk_trade_back(void);
 static int tp_here(void);
+/* randpage.h */
+static int rz_open;      /* the randomizer's spoiler list is open over the Settings */
+static void rz_draw(void);
+static void rz_forget(void);
 /* pkedit.h */
 static void tp_activate(int kind, int arg);
 

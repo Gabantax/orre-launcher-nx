@@ -1,0 +1,15 @@
+# why: the PC port sets each texture's own wrap beside its sampler's, for Intel's Windows driver. The Switch's renderer goes by the sampler alone, so this was a map lookup for each texture bound and nothing gained.
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -651,6 +651,10 @@ static std::unordered_map<GLuint, uint8_t> s_texWrap;
+ void textureForgetWrap(unsigned tex) { s_texWrap.erase(tex); }
+ 
+ static void applyTexWrap(int map, GLuint tex, uint32_t mode0) {
++#ifdef __SWITCH__   /* (for Intel's Windows driver; here the sampler's own wrap always counts) */
++    (void)map; (void)tex; (void)mode0;
++    return;
++#endif
+     const uint8_t key = uint8_t(mode0 & 0xF);
+     auto it = s_texWrap.find(tex);
+     if (it != s_texWrap.end() && it->second == key) return;

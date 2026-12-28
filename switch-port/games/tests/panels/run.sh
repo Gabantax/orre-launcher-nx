@@ -77,6 +77,6 @@ for f in host/settings.c ext/sms_gx/src/gx_settings.cpp ext/sms_gx/src/gx_cheat_
 done
 #    (2026-12-27) no Fullscreen row: on the Switch it enlarged the window past the picture
 grep -v '^[[:space:]]*#[[:space:]]*include' "$TREE/host/settings.c" | ${CC:-cc} -E -P -nostdinc -x c -D__SWITCH__ - 2>/dev/null > "$T/sw"
-if grep -q '"brightness"' "$T/sw" && ! grep -q '"fullscreen"' "$T/sw"; then echo "switch: no Fullscreen row"
-else echo "FAIL: the Switch's Settings have a Fullscreen row"; fail=1; fi
+if grep -q '"brightness"' "$T/sw" && ! grep -qE '"(fullscreen|fullscreenMode|exclusiveResolution|display|vsync)", "' "$T/sw"; then echo "switch: no Fullscreen, monitor or V-Sync row"
+else echo "FAIL: the Switch's Settings have a Fullscreen, monitor or V-Sync row"; fail=1; fi
 [ $fail = 0 ] && echo "PASS: panels" || { echo "FAIL: panels"; exit 1; }

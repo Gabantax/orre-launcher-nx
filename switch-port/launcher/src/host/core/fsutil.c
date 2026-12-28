@@ -22,6 +22,7 @@ int fs_replace(const char* tmp, const char* path)
 {
     char old[1100];
     snprintf(old, sizeof old, "%s.old", path);
+    fs_recover(path);   /* (a replace cut short before: .old is the only copy, not a leftover) */
     remove(old);
     const int had = access(path, F_OK) == 0;
     if (had && rename(path, old) != 0) { remove(tmp); return 0; }

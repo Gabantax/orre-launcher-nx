@@ -96,6 +96,45 @@ def bag_rows(data, done):
     return own
 
 
+# Two pages the community patch forgot (user, 2026-12-28, console: "learn a move" in battle stood 4:3 wide in the 16:9
+# picture): the moves page with a fifth, new move (0x56) and a Shadow Pokemon's info page (0x55). Their items are copies
+# of the summary's moves page (0x57) and info page (0x54), only on other rows, so an item takes the place and width its
+# twin with the same x, width and sprite has. TWIN_OWN: the few without a twin, by item number.
+TWINS = ((0x56, 0x57), (0x55, 0x54))
+TWIN_OWN = {345: (232, 597), 394: (203, 51),                     # five rows' list; "NEW"
+            1392: (248, 140), 1398: (388, 32), 1402: (420, 20), 1430: (240, 169),   # the heart gauge's title, left
+            1393: (440, 378),                                    # the frame from there to the right edge
+            1428: (636, 195), 1429: (638, 36), 4792: (677, 36), 4793: (716, 36), 4794: (755, 36), 4795: (794, 36)}   # the gauge
+
+
+def twin_rows(data, done):
+    """rows for the forgotten pages' items (done: {address: 16:9 value} of the table so far)"""
+    (base, d) = data[10]
+    rd = lambda a, n: d[a - base:a - base + n]
+
+    def place(item):
+        x, y, wd, h, sprite = struct.unpack('>5H', rd(item + 2, 10))
+        return x, wd, sprite
+
+    own = {}
+    for win, twin in TWINS:
+        new = {}
+        for item in window_items(rd, twin):
+            x, wd, sprite = place(item)
+            to = (done.get(item + 2, x), done.get(item + 6, wd))
+            if new.setdefault((x, wd, sprite), to) != to:
+                sys.exit('window %x: two twins disagree' % twin)
+        for item in window_items(rd, win):
+            x, wd, sprite = place(item)
+            to = TWIN_OWN.get((item - ITEMS) // 0x1C) or new.get((x, wd, sprite))
+            if not to:
+                sys.exit('window %x: item %d has no twin' % (win, (item - ITEMS) // 0x1C))
+            for at, was, now in ((item + 2, x, to[0]), (item + 6, wd, to[1])):
+                if was != now and at not in done:
+                    own[at] = (at, was, now)
+    return list(own.values())
+
+
 def map_rows(data):
     """(left out ranges, own rows) for the world map"""
     (base, d) = data[10]
@@ -159,14 +198,17 @@ def table(orig, patched):
             if da[o:o + 2] != db[o:o + 2] and not any(lo <= aa + o < hi for lo, hi in left_out):
                 rows.append((aa + o, struct.unpack('>H', da[o:o + 2])[0], struct.unpack('>H', db[o:o + 2])[0]))
     rows += bag_rows(a, set(r[0] for r in rows))
+    rows += twin_rows(a, {r[0]: r[2] for r in rows})
     return sorted(rows)
 
 
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    rows = table(sys.argv[1], sys.argv[2])
-    out = sys.argv[3] if len(sys.argv) > 3 else 'src/host/ws848.h'
+    write(table(sys.argv[1], sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else 'src/host/ws848.h')
+
+
+def write(rows, out):
     lines = ['/* Made by games/ws848_table.py (see there): every halfword of start.dol\'s data a 16:9 layout of',
              ' * Colosseum\'s 2D (848 columns) changes, {address, 4:3 value, 16:9 value}. host/ws848.c (port patch',
              ' * patch 201) writes the 16:9 values while the summary, the PC or the PC box is open. */',

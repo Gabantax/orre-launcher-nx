@@ -1,11 +1,13 @@
 /* The Jukebox page: a music player. In the look (skin): the black column on the left with the album's cover (the game's
  * logo from the player's disc on its colours), its name, how many songs and how long, a few words on it and the player
  * (song, spectrum, progress, transport); right the tabs and the numbered track list. Classic: the player left (the
- * game's sleeve with the disc sliding out of it), the albums, tabs and list right. Included by launcher.c after the
+ * game's sleeve with the disc sliding out of it), the albums, tabs and list right. Both: search and order right of the
+ * tabs, the Jukebox's own volume between the player's two times, the note beside the song's name for the player's own
+ * music in the game (model/soundtrack.h). Included by launcher.c after the
  * jukebox's worker and transport (jb_*) and ui.h. All art is drawn here or is the game's logo from the player's disc
  * (art[], launcher.c art_load); nothing of the games is shipped. */
 
-enum { I_JB_SHUFFLE = 400, I_JB_ALBUM };   /* (beside launcher.c's I_* kinds; far above its enum's end) */
+enum { I_JB_SHUFFLE = 400, I_JB_ALBUM, I_JB_SEARCH, I_JB_SORT, I_JB_SEEK, I_JB_VOLUME, I_JB_OWN, I_JB_OWN_SEARCH, I_JB_OWN_PICK };   /* (beside launcher.c's I_* kinds; far above its enum's end) */
 
 static void clock_text(double seconds, char* out, size_t size)
 {
@@ -95,10 +97,213 @@ static void jb_tick(void)
     jb_step(1);
 }
 
+/* ---- what the launcher keeps of the page, for both games: the volume and the order (the PC's browser storage) ---- */
+
+#define JB_PREFS ORRE_DIR "/jukebox.txt"
+static const char* const JB_SORT_KEY[JB_SORTS] = {"game", "name", "name-desc", "type", "length", "length-desc"};
+static int jb_prefs_read;   /* (not yet: what is kept is still on the card, and saving would put the defaults over it) */
+static void jb_prefs_load(void)
+{
+    if (jb_prefs_read) return;
+    jb_prefs_read = 1;
+    fs_recover(JB_PREFS);
+    char* t = fs_read_all(JB_PREFS, NULL);
+    const char *v = t ? strstr(t, "volume=") : NULL, *o = t ? strstr(t, "sort=") : NULL;
+    if (v) { const int n = atoi(v + 7); jb_volume = n < 0 ? 0 : n > 100 ? 100 : n; }
+    if (o) for (int i = 0; i < JB_SORTS; i++) if (strcspn(o + 5, "\r\n") == strlen(JB_SORT_KEY[i]) && !strncmp(o + 5, JB_SORT_KEY[i], strlen(JB_SORT_KEY[i]))) jb_sort = i;
+    free(t);
+}
+static void jb_prefs_save(void)   /* (as the page is left, and at Play: not at each step of the slider) */
+{
+    if (!jb_prefs_read) return;
+    char t[64];
+    snprintf(t, sizeof t, "volume=%d\nsort=%s\n", jb_volume, JB_SORT_KEY[jb_sort]);
+    if ((jb_volume != 100 || jb_sort || access(JB_PREFS, F_OK) == 0) && !write_file(JB_PREFS, t)) colo_log("launcher: cannot keep the jukebox's volume\n");
+}
+
+/* ---- seeking ---- */
+
+static double jb_total(void)   /* the playing song's length; the head is shorter than the song */
+{
+    if (jb_playing < 0 || jb_playing >= jb_n || jb_song.rate <= 0) return 0;
+    return fmax(jb_song.frames / (double)jb_song.rate, jb_list[jb_playing].seconds);
+}
+static double jb_now(void) { return jb_song.rate > 0 ? (jb_seek_to >= 0 ? jb_seek_to : jb_pos) / (double)jb_song.rate : 0; }
+/* the song goes to that second (jb_audio, with a short fade). The song is whole in memory, so that costs nothing; past the
+ * part made so far of a long one it waits there until the rest is made (jb_worker lets an ended song go on). */
+static void jb_seek(double seconds)
+{
+    const double total = jb_total();
+    if (!(total > 0) || !jb_song.pcm) return;
+    seconds = fmax(0, fmin(seconds, total - 0.05));
+    if (!jb_dev) {   /* (played out, and the title music has the sound: made again, as jb_pick does, from there) */
+        pthread_mutex_lock(&jb_mu);
+        if (jb_making < 0) { jb_want = jb_playing; jb_start_at = seconds; }
+        pthread_mutex_unlock(&jb_mu);
+        jb_wake();
+        return;
+    }
+    SDL_LockAudioDevice(jb_dev);
+    const long long to = (long long)(seconds * jb_song.rate);
+    if (jb_paused || jb_ended) { jb_pos = to; jb_seek_to = -1; jb_ended = 0; }
+    else jb_seek_to = to;
+    SDL_UnlockAudioDevice(jb_dev);
+}
+static int jb_waiting(void) { return jb_playing >= 0 && jb_ended && jb_making == jb_playing; }   /* (for the rest of it) */
+static void jb_volume_set(int v) { jb_volume = v < 0 ? 0 : v > 100 ? 100 : v; }
+
+/* ---- the player's own music in the game (soundtrack.h) ---- */
+
+#define JB_LIBRARY ORRE_DIR "/music"
+static const char* jb_own_dir(void)   /* the album's game's */
+{
+    static char dir[400];
+    if (jb_album_shown() == this_game()) snprintf(dir, sizeof dir, "%s", gpath("/music"));
+    else { jb_album_dir(jb_album_shown(), dir, sizeof dir - 8); strcat(dir, "/music"); }
+    return dir;
+}
+static StFile* jb_owned; static int jb_nowned, jb_owned_for = -1;   /* the songs replaced, of that album */
+static void jb_owned_read(void)
+{
+    free(jb_owned);
+    jb_nowned = st_list(jb_own_dir(), &jb_owned);
+    jb_owned_for = jb_album_shown();
+}
+/* the player's file that plays in place of the track, or NULL */
+static const char* jb_own_file(const JbTrack* t)
+{
+    if (jb_owned_for != jb_album_shown()) jb_owned_read();
+    for (int i = 0; t && t->file[0] && i < jb_nowned; i++) if (!strcmp(jb_owned[i].song, t->file)) return jb_owned[i].file;
+    return NULL;
+}
+static int jb_own_which(void) { const int i = jb_playing >= 0 ? jb_playing : jb_at(jb_sel); return i >= 0 && i < jb_n && jb_list[i].file[0] ? i : -1; }
+
+/* the list to choose from (picker()): the game's own song when it is replaced, then the files waiting in the library */
+static int jb_own_on;
+static StFile* jb_own_files; static int jb_own_nfiles;
+static char jb_own_song[64], jb_own_title[160], jb_own_query[48];
+static int* jb_own_rows; static int jb_own_n, jb_own_first, jb_own_sel;   /* a row's file, -1: the game's own song */
+static void jb_own_filter(void)
+{
+    char want[96], name[300];
+    jb_plain(jb_own_query, want, sizeof want);
+    jb_own_n = jb_own_first = jb_own_sel = 0;
+    int back = 0;
+    for (int i = 0; i < jb_nowned; i++) back |= !strcmp(jb_owned[i].song, jb_own_song);
+    if (back && !*want) jb_own_rows[jb_own_n++] = -1;
+    for (int i = 0; i < jb_own_nfiles; i++) { jb_plain(jb_own_files[i].file, name, sizeof name); if (strstr(name, want)) jb_own_rows[jb_own_n++] = i; }
+}
+static void jb_own_free(void) { free(jb_own_files); free(jb_own_rows); jb_own_files = NULL; jb_own_rows = NULL; jb_own_nfiles = jb_own_n = 0; }
+static void jb_own_close(void)
+{
+    if (!jb_own_on) return;
+    jb_own_on = 0;
+    jb_own_free();
+    focus_want(I_JB_OWN, 0);
+}
+static void jb_own_open(void)
+{
+    const int which = jb_own_which();
+    if (which < 0) return;
+    const JbTrack* t = &jb_list[which];
+    jb_owned_read();   /* (as the card is now: files can come and go beside the launcher) */
+    jb_own_free();
+    jb_own_nfiles = st_library(JB_LIBRARY, &jb_own_files);
+    if (!jb_own_nfiles && !jb_own_file(t)) {
+        mkdir(JB_LIBRARY, 0755);
+        say("Put your .ogg, .mp3, .flac or .wav files into switch/orre-launcher/music on the SD card first.");
+        return;
+    }
+    jb_own_rows = malloc(sizeof *jb_own_rows * (size_t)(jb_own_nfiles + 1));
+    if (!jb_own_rows) { jb_own_free(); return; }
+    snprintf(jb_own_song, sizeof jb_own_song, "%s", t->file);
+    snprintf(jb_own_title, sizeof jb_own_title, TRF("Your music for %s"), TR(t->name));
+    jb_own_query[0] = 0;
+    jb_own_filter();
+    jb_own_on = 1;
+    focus[page] = 1;   /* (the first row; the search field is before it) */
+    focus_want(-1, -1);
+}
+static void jb_own_pick(int row)
+{
+    if (row < 0 || row >= jb_own_n) return;
+    const int file = jb_own_rows[row];
+    char why[160] = "";
+    const int ok = file < 0 ? st_restore(jb_own_dir(), JB_LIBRARY, jb_own_song, why, sizeof why)
+                            : st_assign(jb_own_dir(), JB_LIBRARY, jb_own_song, jb_own_files[file].file, why, sizeof why);
+    colo_log("launcher: jukebox: %s plays %s%s%s\n", jb_own_song, file < 0 ? "the game's own song" : jb_own_files[file].file, ok ? "" : ": failed: ", why);
+    if (!ok) say("Your music could not be changed: %s", why);
+    else say(file < 0 ? "The game plays its own song again." : "The game plays your file for this song.");
+    jb_owned_read();
+    jb_own_close();
+}
+static void jb_own_row(int i, float ry, float lx, float lw)
+{
+    const int file = jb_own_rows[i];
+    text(F_BODY, lx + 18, ry + 7, C->text, 255, LEFT, fit(F_BODY, file < 0 ? "Play the game's own song again" : jb_own_files[file].file, lw - 36));
+}
+static void jb_own_draw(void)   /* over the page */
+{
+    if (!jb_own_on) return;
+    nitems = 0;
+    if (focused_kind == I_JB_OWN_PICK) jb_own_sel = focused_arg;
+    picker(600, jb_own_title, I_JB_OWN_SEARCH, jb_own_query, I_JB_OWN_PICK, &jb_own_first, jb_own_sel, jb_own_n, jb_own_row,
+           "A  Choose     -  Search     B  Cancel");
+}
+
+/* ---- search and order ---- */
+
+static const char* const JB_SORT_NAME_[JB_SORTS] = {"Game order", "Name, A to Z", "Name, Z to A", "Type", "Shortest first", "Longest first"};
+/* the list made again, on the same song when it is still there */
+static void jb_view_again(void)
+{
+    pthread_mutex_lock(&jb_mu);
+    const int was = jb_at(jb_sel);
+    jb_stale = 1; jb_sel = 0;
+    if (jb_state == 2) jb_view_make();
+    for (int i = 0; i < jb_vn; i++) if (jb_view[i] == was) jb_sel = i;
+    pthread_mutex_unlock(&jb_mu);
+    jb_first = jb_sel - jb_rows / 2;
+    if (jb_first > jb_vn - jb_rows) jb_first = jb_vn - jb_rows;
+    if (jb_first < 0) jb_first = 0;
+    jb_nhist = 0;
+}
+/* A or a tap on one of the page's newer controls */
+static void jb_activate(int kind, int arg)
+{
+    char s[48] = "";
+    switch (kind) {
+    case I_JB_SEARCH:
+        keyboard("Search the Jukebox", NULL, "A name, or part of one", jb_query, 30, s, sizeof s);
+        snprintf(jb_query, sizeof jb_query, "%s", s);   /* (emptied or cancelled: the whole list) */
+        jb_view_again();
+        if (jb_query[0] && jb_state == 2 && !jb_vn) {   /* nothing in this tab (no favorites yet): the first one that has it */
+            const int was = jb_tab;
+            for (int tab = 0; tab < 3 && !jb_vn; tab++) { jb_tab_set(tab); jb_view_again(); }
+            if (!jb_vn) { jb_tab_set(was); jb_view_again(); }
+        }
+        if (jb_query[0]) colo_log("launcher: jukebox: search \"%s\": %d in tab %d (of %d, state %d)\n", jb_query, jb_vn, jb_tab, jb_n, jb_state);
+        break;
+    case I_JB_SORT: jb_sort = (jb_sort + 1) % JB_SORTS; jb_view_again(); break;
+    case I_JB_SEEK: jb_pick(jb_playing); break;   /* (as Play / Pause; left and right move it) */
+    case I_JB_OWN: jb_own_open(); break;
+    case I_JB_OWN_SEARCH:
+        keyboard("Search", NULL, "A name, or part of one", jb_own_query, 30, s, sizeof s);
+        snprintf(jb_own_query, sizeof jb_own_query, "%s", s);
+        jb_own_filter();
+        break;
+    case I_JB_OWN_PICK: jb_own_pick(arg); break;
+    }
+}
+
 /* ---- the list's place in the focus order, and dragging it ---- */
 
-/* the items drawn before the first row: the albums and the three tabs */
-static int jb_list_focus(void) { return (ld->ngames > 1 ? 2 : 0) + 3; }
+/* the items drawn before the first row: the albums, the three tabs, search and order */
+static int jb_list_focus(void) { return (ld->ngames > 1 ? 2 : 0) + 3 + 2; }
+
+/* the progress line and the volume's as they were drawn (w 0: not there), for a finger on them */
+static SDL_FRect jb_seek_at, jb_volume_at;
+static int jb_on_bar(const SDL_FRect* r, float x, float y) { return r->w > 0 && x >= r->x - 14 && x < r->x + r->w + 14 && y >= r->y - 11 && y < r->y + r->h + 11; }
 
 /* where the list is (the page's draw sets it: the look's or the classic one), for the drag */
 static float jb_lx = 520, jb_ly = 254, jb_lw = 716, jb_lh = 410, jb_rh = 40;
@@ -108,11 +313,20 @@ static float jb_lx = 520, jb_ly = 254, jb_lw = 716, jb_lh = 410, jb_rh = 40;
 #define JB_LIST_H jb_lh
 #define JB_ROW_H jb_rh
 
-/* a finger that began on the list drags it (1: taken, so the release is no tap) */
+/* a finger that began on the list drags it, one on the progress or volume line moves that (1: taken, so the release is no tap) */
 static int jb_touch(float x0, float y0, float x, float y)
 {
-    static float from_y; static int from_first;
-    (void)x;
+    static float from_y; static int from_first, bar;   /* bar: 1 the song's place, 2 the volume */
+    if (jb_own_on) return 0;
+    if (x0 > -999) bar = jb_playing >= 0 && jb_on_bar(&jb_seek_at, x0, y0) ? 1 : jb_on_bar(&jb_volume_at, x0, y0) ? 2 : 0;
+    if (bar) {
+        const SDL_FRect r = bar == 1 ? jb_seek_at : jb_volume_at;
+        const float f = fmaxf(0, fminf(1, (x - r.x) / r.w));
+        if (bar == 2) jb_volume_set((int)(f * 100 + 0.5f));
+        else if (fabs(f * jb_total() - jb_now()) > 0.2) jb_seek(f * jb_total());   /* (a finger lying still: once) */
+        focus_want(bar == 1 ? I_JB_SEEK : I_JB_VOLUME, 0);
+        return 1;
+    }
     if (x0 > -999) {
         if (x0 < JB_LIST_X || x0 >= JB_LIST_X + JB_LIST_W || y0 < JB_LIST_Y || y0 >= JB_LIST_Y + JB_LIST_H || fabsf(y - y0) <= 24) return 0;
         from_y = y0; from_first = jb_first;
@@ -155,16 +369,44 @@ static int jb_to_list(void)   /* the song the list is on */
     return 0;
 }
 /* d: -1 / 1 across (dx) or down (dy). 1: the step is taken care of. */
+static int jb_up_to(int from)   /* up the column from there: the volume, the song's place, the player's own music */
+{
+    static const int up[] = {I_JB_VOLUME, I_JB_SEEK, I_JB_OWN};
+    for (int i = 0, on = from < 0; i < 3; i++) { if (on && jb_to(up[i], 0)) return 1; if (up[i] == from) on = 1; }
+    return 0;
+}
+static int jb_down_to(int from)
+{
+    static const int down[] = {I_JB_OWN, I_JB_SEEK, I_JB_VOLUME};
+    for (int i = 0, on = from < 0; i < 3; i++) { if (on && jb_to(down[i], 0)) return 1; if (down[i] == from) on = 1; }
+    return 0;
+}
 static int jb_direction(int dx, int dy)
 {
     const int kind = focused_kind, arg = focused_arg;
+    if (jb_own_on) return 0;
+    if (kind == I_JB_SEEK || kind == I_JB_VOLUME || kind == I_JB_OWN) {
+        if (dx && kind == I_JB_SEEK) jb_seek(jb_now() + dx * 5);
+        else if (dx && kind == I_JB_VOLUME) jb_volume_set(jb_volume + dx * 5);
+        else if (dx > 0) { if (!jb_to_list()) jb_to(I_JBTAB, jb_tab); }
+        if (dy < 0 && !jb_up_to(kind) && (!skin || !jb_to(I_JB_ALBUM, jb_album_shown()))) jb_to(I_JBTAB, jb_tab);
+        if (dy > 0 && !jb_down_to(kind)) jb_to_player();
+        return 1;
+    }
+    if (kind == I_JB_SEARCH || kind == I_JB_SORT) {   /* right of the tabs */
+        if (dx) jb_to(kind == I_JB_SORT ? (dx < 0 ? I_JB_SEARCH : I_JB_SORT) : dx > 0 ? I_JB_SORT : I_JBTAB, kind == I_JB_SEARCH && dx < 0 ? 2 : 0);
+        if (dy < 0 && !skin) jb_to(I_JB_ALBUM, ld->ngames > 1 ? 1 : 0);
+        if (dy > 0) jb_to_list();
+        return 1;
+    }
     if (kind == I_TRACK) {
         if (dx < 0) jb_to_player();
+        else if (dx > 0) jb_to(I_JB_SEARCH, 0);   /* (over the list's right; up goes round the songs) */
         return dx != 0;
     }
     if (kind == I_JBTAB) {
         if (skin && dx < 0 && !arg) { if (!jb_to(I_JB_ALBUM, ld->ngames > 1 ? 1 : 0)) jb_to_player(); return 1; }   /* (the look: the covers are left of the tabs) */
-        if (dx && !jb_to(I_JBTAB, arg + dx) && dx < 0) jb_to_player();
+        if (dx && !jb_to(I_JBTAB, arg + dx)) { if (dx < 0) jb_to_player(); else jb_to(I_JB_SEARCH, 0); }
         if (dy < 0) jb_to(I_JB_ALBUM, jb_album_shown());
         if (dy > 0) jb_to_list();
         return 1;
@@ -172,7 +414,7 @@ static int jb_direction(int dx, int dy)
     if (kind == I_JB_ALBUM) {
         if (skin) {   /* the look: the two albums named one over the other beside the record, the player under them, the tabs right */
             if (dx > 0) jb_to(I_JBTAB, 0);
-            if (dy && !jb_to(I_JB_ALBUM, arg + dy) && dy > 0) jb_to_player();
+            if (dy && !jb_to(I_JB_ALBUM, arg + dy) && dy > 0 && !jb_down_to(-1)) jb_to_player();
             return 1;
         }
         if (dx && !jb_to(I_JB_ALBUM, arg + dx) && dx < 0) jb_to_player();
@@ -185,7 +427,7 @@ static int jb_direction(int dx, int dy)
         if (dx) {
             for (int k = c + dx; k >= 0 && k < (row ? 3 : 5); k += dx) if (jb_to(jb_keys[row][k], 0)) return 1;
             if (dx > 0 && !jb_to_list()) jb_to(I_JBTAB, jb_tab);
-        } else if (!row && dy < 0) { if (!skin || !jb_to(I_JB_ALBUM, jb_album_shown())) jb_to(I_JBTAB, jb_tab); }
+        } else if (!row && dy < 0) { if (jb_up_to(-1)) return 1; if (!skin || !jb_to(I_JB_ALBUM, jb_album_shown())) jb_to(I_JBTAB, jb_tab); }
         else if ((!row && dy > 0) || (row && dy < 0)) {   /* between the player's two rows: the button under or over */
             static const int under[5] = {0, 0, 1, 2, 2}, over[3] = {0, 2, 4};
             if (!jb_to(jb_keys[!row][row ? over[c] : under[c]], 0)) {
@@ -460,6 +702,21 @@ static void jb_tile_fan(float x, float y, float w, float h, float r, SDL_Texture
     SDL_RenderGeometry(ren, tex, v, 2 * n + 1, idx, k);
 }
 
+/* the list's count: "93 songs", or while searching how many of them */
+static void jb_count(int n, char* out, size_t size)
+{
+    if (!jb_query[0]) { snprintf(out, size, jb_tab == 1 ? TRF("%d sound effects") : jb_tab == 2 ? TRF("%d favorites") : TRF("%d songs"), n); return; }
+    int all = 0;
+    for (int i = 0; i < jb_n; i++) all += jb_tab == 2 ? jb_is_fav(jb_list[i].sound) : jb_tab == 1 ? jb_list[i].is_sfx : !jb_list[i].is_sfx;
+    snprintf(out, size, TRF("%d of %d found"), n, all);
+}
+static const char* jb_card_note = "";
+static const char* jb_card_line(void)
+{
+    static char l[96];
+    snprintf(l, sizeof l, "%s%s%s", TR("SOUNDTRACK"), *jb_card_note ? "  ·  " : "", jb_card_note);
+    return l;
+}
 static void jb_stroke(float x0, float y0, float x1, float y1, float width, unsigned c);
 static void jb_album_card(int album, float x, float y, float w, float h, int on)
 {
@@ -493,7 +750,7 @@ static void jb_album_card(int album, float x, float y, float w, float h, int on)
         jb_tile_fan(x, y, w, h, 4, pic, 0xffffff, 255, 255);
         jb_tile_fan(x, y, w, h, 4, NULL, 0x000000, jb_tiles[album].mid, jb_tiles[album].edge);
         jb_album_logo(album, x + w / 2, y + h / 2 - 6, w - 80, h - 40);
-        text(F_TINY, x + 12, y + h - 22, 0xffffff, 200, LEFT, on ? "SOUNDTRACK  ·  chosen" : "SOUNDTRACK");
+        text(F_TINY, x + 12, y + h - 22, 0xffffff, 200, LEFT, on ? jb_card_line() : "SOUNDTRACK");
         if (!on) fill_round(x, y, w, h, 4, 0x000000, 0x66);
         hit(I_JB_ALBUM, album, x, y, w, h);
         return;
@@ -507,7 +764,7 @@ static void jb_album_card(int album, float x, float y, float w, float h, int on)
         SDL_RenderGeometry(ren, NULL, v, 4, idx, 6);
     }
     jb_album_logo(album, x + w / 2, y + h / 2 - 6, w - 80, h - 40);
-    text(F_TINY, x + 12, y + h - 22, 0xffffff, 200, LEFT, on ? "SOUNDTRACK  ·  chosen" : "SOUNDTRACK");
+    text(F_TINY, x + 12, y + h - 22, 0xffffff, 200, LEFT, on ? jb_card_line() : "SOUNDTRACK");
     if (!on) fill(x, y, w, h, 0x000000, 0x66);
     hit(I_JB_ALBUM, album, x, y, w, h);
 }
@@ -526,7 +783,7 @@ static void jb_stroke(float x0, float y0, float x1, float y1, float width, unsig
     jb_tri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
 }
 
-enum { JB_IC_PREV, JB_IC_PLAY, JB_IC_PAUSE, JB_IC_NEXT, JB_IC_SHUFFLE, JB_IC_LOOP };
+enum { JB_IC_PREV, JB_IC_PLAY, JB_IC_PAUSE, JB_IC_NEXT, JB_IC_SHUFFLE, JB_IC_LOOP, JB_IC_NOTE, JB_IC_SPEAKER };
 
 /* the transport's signs, drawn (the font has none), centred on (x, y) */
 static void jb_icon(int icon, float x, float y, unsigned c)
@@ -544,6 +801,14 @@ static void jb_icon(int icon, float x, float y, unsigned c)
     case JB_IC_LOOP:
         jb_arc(x, y, 10, 3, 0.45f, 5.6f, c, c, 255);
         jb_tri(x + 4, y - 11, x + 14, y - 8, x + 7, y - 1, c);
+        break;
+    case JB_IC_NOTE:
+        jb_circle(x - 6, y + 7, 4, c, 255); jb_circle(x + 6, y + 5, 4, c, 255);
+        jb_stroke(x - 3, y + 7, x - 3, y - 8, 2, c); jb_stroke(x + 9, y + 5, x + 9, y - 10, 2, c); jb_stroke(x - 4, y - 7, x + 10, y - 10, 4, c);
+        break;
+    case JB_IC_SPEAKER:
+        fill(x - 8, y - 3, 5, 6, c, 255); jb_tri(x - 6, y, x + 1, y - 7, x + 1, y + 7, c);
+        jb_arc(x + 1, y, 6, 1.5f, -0.8f, 0.8f, c, c, 255);
         break;
     }
 }
@@ -589,11 +854,70 @@ static void jb_visual_update(void)
 
 /* ---- the page ---- */
 
+/* the line under the song's name: what it does, and that the game plays the player's own music for it */
+static const char* jb_status(const JbTrack* t, int preparing)
+{
+    static char line[200];
+    const char* sub = t ? jb_waiting() ? "Preparing..." : jb_ended ? "Played to its end." : jb_paused ? "Paused." : !jb_loop ? jb_advance ? "Goes on to the next one." : "Plays to its end."
+                          : jb_song.loop_end > 0 ? "Its loop repeats while Loop is on." : "Plays once."
+                        : preparing ? "Preparing..." : "Pick a song";
+    const int own = jb_own_which();
+    if (is_focused(I_JB_OWN, 0) && own >= 0) return jb_own_file(&jb_list[own]) ? "Your music plays in the game for this song" : "Play your own music in the game for this song";
+    if (!t || !jb_own_file(t)) return sub;
+    snprintf(line, sizeof line, "%s · %s", TR(sub), TR("Yours in the game"));
+    return line;
+}
+/* search and order, right of the tabs up to `right`: what is looked for and the order in effect are their words */
+static void jb_list_tools(float right, float y, float h)
+{
+    const char* order = JB_SORT_NAME_[jb_sort];
+    const float sw = text_width(F_SMALL, order) + 20, room = 250 - sw - 10;
+    const char* find = jb_query[0] ? fit(F_SMALL, jb_query, room - 20) : "Search";
+    const float fw = text_width(F_SMALL, find) + 20;
+    tab(I_JB_SEARCH, 0, right - sw - 10 - fw, y, fw, h, 9, F_SMALL, (h - 24) / 2 + 1, find, jb_query[0] != 0);
+    tab(I_JB_SORT, 0, right - sw, y, sw, h, 9, F_SMALL, (h - 24) / 2 + 1, order, jb_sort != 0);
+}
+/* the progress line's item, the volume between the times, the note button: placed by each look */
+static void jb_volume_draw(float x, float mid, float w)
+{
+    char v[8]; snprintf(v, sizeof v, "%d%%", jb_volume);
+    const int on = is_focused(I_JB_VOLUME, 0);
+    const unsigned ink = skin ? (on ? 0xffffff : NUI_DIM) : on ? C->tab_active : C->muted;
+    jb_volume_at = (SDL_FRect){x + 22, mid - 2, w - 22 - 46, 4};
+    const SDL_FRect r = jb_volume_at;
+    jb_icon(JB_IC_SPEAKER, x + 8, mid, ink);
+    fill(r.x, mid - 1, r.w, 2, skin ? 0xffffff : C->group_line, skin ? 60 : 255);
+    fill(r.x, mid - 1, r.w * jb_volume / 100, 2, ink, 255);
+    jb_circle(r.x + r.w * jb_volume / 100, mid, on ? 5 : 4, ink, 255);
+    text_mid(F_TINY, x + w, mid, ink, 255, RIGHT, v);
+    focus_r = 6;
+    hit(I_JB_VOLUME, 0, x - 4, mid - 11, w + 8, 22);
+    focus_r = -1;
+}
+static void jb_seek_item(float x, float y, float w, int playing)
+{
+    jb_seek_at = (SDL_FRect){x, y - 2, playing ? w : 0, 4};
+    if (!playing) return;
+    focus_r = 6;
+    hit(I_JB_SEEK, 0, x - 8, y - 11, w + 16, 22);
+    focus_r = -1;
+}
+static void jb_own_button(float x, float y, float w, float h, const JbTrack* t)
+{
+    const int own = jb_own_file(t) != NULL;
+    if (!skin) framed(x, y, w, h, 9, 1.5f, C->group_line, C->group);
+    jb_icon(JB_IC_NOTE, x + w / 2, y + h / 2, skin ? (own ? NUI_GOLD : is_focused(I_JB_OWN, 0) ? 0xffffff : NUI_GREY) : own ? 0xe0a020 : C->tab_active);
+    focus_r = 9;
+    hit(I_JB_OWN, 0, x, y, w, h);
+    focus_r = -1;
+}
+
 static void draw_jukebox_nui(void);
 /* The state is copied under jb_mu, then drawn from the copy. */
 static void draw_jukebox(void)
 {
-    if (skin) { draw_jukebox_nui(); return; }
+    jb_prefs_load();
+    if (skin) { draw_jukebox_nui(); jb_own_draw(); return; }
     jb_lx = 520; jb_ly = 254; jb_lw = 716; jb_lh = 410; jb_rh = 40;
     float sx, sy, sw, sh;
     sheet(&sx, &sy, &sw, &sh);
@@ -613,22 +937,23 @@ static void draw_jukebox(void)
     float out;
     const float angle = jb_disc_motion(&out);
 
-    /* the albums, over the list */
+    /* the albums, over the list; how many are listed on the chosen one */
+    char cnt[64] = "";
+    if (state == 2) jb_count(n, cnt, sizeof cnt);
+    jb_card_note = cnt;
     if (ld->ngames > 1) for (int i = 0; i < 2; i++) jb_album_card(i, JB_LIST_X + i * 364, 96, 352, 96, i == album);
+    else text(F_SMALL, JB_LIST_X + JB_LIST_W, 170, C->muted, 255, RIGHT, cnt);
 
     static const char* const tab_name[3] = {T_jukebox_tab_music, T_jukebox_tab_sfx, T_jukebox_tab_favorites};
     tabs(I_JBTAB, tab_name, 3, jb_tab, JB_LIST_X, 204, 0, 0, 10, 8);   /* (ZL / ZR change them too) */
-    if (state == 2) {
-        char cnt[48]; snprintf(cnt, sizeof cnt, jb_tab == 1 ? TRF("%d sound effects") : jb_tab == 2 ? TRF("%d favorites") : TRF("%d songs"), n);
-        text(F_SMALL, JB_LIST_X + JB_LIST_W, 214, C->muted, 255, RIGHT, cnt);
-    }
+    jb_list_tools(JB_LIST_X + JB_LIST_W, 208, 32);
 
     /* the list */
     group_box(JB_LIST_X, JB_LIST_Y, JB_LIST_W, JB_LIST_H);
     const float lx = JB_LIST_X, ly = JB_LIST_Y, lw = JB_LIST_W;
     if (state == 1 || state == 0) text(F_BODY, lx + 24, ly + 24, C->muted, 255, LEFT, "Reading the songs on your disc...");
     else if (state < 0) text_wrap(F_BODY, lx + 24, ly + 24, lw - 48, 0xd06a3a, 255, why, 1);
-    else if (!n) text_wrap(F_BODY, lx + 24, ly + 24, lw - 48, C->muted, 255, jb_tab == 2
+    else if (!n) text_wrap(F_BODY, lx + 24, ly + 24, lw - 48, C->muted, 255, jb_query[0] ? "Nothing matches that search." : jb_tab == 2
              ? "No favorites yet. Pick a song or a sound effect and press Favorite under the player to add it here."
              : jb_tab == 1 ? "This disc has no sound effects the Jukebox can play." : "This disc has no songs.", 1);
     else {
@@ -659,7 +984,7 @@ static void draw_jukebox(void)
             char len[16] = ""; if (t->seconds > 0) clock_text(t->seconds, len, sizeof len);
             text(F_BODY, lx + 62, ry + 8, ink, 255, LEFT, fit(F_BODY, t->name, lw - 290));
             if (jb_tab != 2 && jb_is_fav(t->sound)) text(F_BODY, lx + lw - 200, ry + 8, 0xe0a020, 255, CENTER, "★");
-            text(F_SMALL, lx + lw - 176, ry + 11, C->muted, 255, LEFT, t->is_sfx ? "Sound effect" : t->is_short ? "Jingle" : "Music");
+            text(F_SMALL, lx + lw - 176, ry + 11, C->muted, 255, LEFT, jb_own_file(t) ? "Yours" : t->is_sfx ? "Sound effect" : t->is_short ? "Jingle" : "Music");
             text(F_SMALL, lx + lw - 24, ry + 11, C->muted, 255, RIGHT, len);
         }
         if (n > rows) {   /* where in the list */
@@ -697,16 +1022,15 @@ static void draw_jukebox(void)
     }
 
     const JbTrack* t = playing >= 0 ? &jb_list[playing] : NULL;
-    text(F_H2, 274, 414, t ? C->text : C->muted, 255, CENTER, fit(F_H2, t ? t->name : T_jukebox_now, 420));
-    const char* sub = t ? jb_ended ? "Played to its end." : jb_paused ? "Paused." : !jb_loop ? jb_advance ? "Goes on to the next one." : "Plays to its end."
-                          : jb_song.loop_end > 0 ? "Its loop repeats while Loop is on." : "Plays once."
-                        : making >= 0 || wanted >= 0 || jb_album_want >= 0 ? "Preparing..." : "Pick a song";
+    const int own = jb_own_which();
+    text(F_H2, 274, 414, t ? C->text : C->muted, 255, CENTER, fit(F_H2, t ? t->name : T_jukebox_now, own >= 0 ? 330 : 420));
+    if (own >= 0) jb_own_button(446, 414, 38, 34, &jb_list[own]);
+    const char* sub = jb_status(t, making >= 0 || wanted >= 0 || jb_album_want >= 0);
     if (why[0]) text(F_SMALL, 274, 448, 0xd06a3a, 255, CENTER, fit(F_SMALL, why, 420));
-    else text(F_SMALL, 274, 448, C->muted, 255, CENTER, sub);
+    else text(F_SMALL, 274, 448, C->muted, 255, CENTER, fit(F_SMALL, sub, 420));
 
     {   /* how far */
-        const double rate = jb_song.rate > 0 ? jb_song.rate : 1, at = t ? jb_pos / rate : 0;
-        const double total = t ? fmax(jb_song.frames / rate, t->seconds) : 0;   /* the head is shorter than the song */
+        const double at = t ? jb_now() : 0, total = t ? jb_total() : 0;
         const float done = total > 0 ? 420 * (float)fmin(1, at / total) : 0;
         fill_round(64, 478, 420, 8, 4, C->group_line, 255);
         if (done > 0) fill_round(64, 478, fmaxf(8, done), 8, 4, ld->pal->play, 255);
@@ -714,6 +1038,8 @@ static void draw_jukebox(void)
         char a[16], b[16]; clock_text(at, a, sizeof a); clock_text(total, b, sizeof b);
         text(F_SMALL, 64, 492, C->muted, 255, LEFT, a);
         text(F_SMALL, 484, 492, C->muted, 255, RIGHT, b);
+        jb_seek_item(64, 482, 420, t != NULL);
+        jb_volume_draw(164, 504, 220);
     }
 
     jb_button(I_JB_SHUFFLE, 68, 526, 70, 58, 12, jb_shuffle, 1, JB_IC_SHUFFLE, jb_shuffle ? "Shuffle" : "In turn");
@@ -731,6 +1057,7 @@ static void draw_jukebox(void)
     button(I_JBVIZ, 0, 332, 608, 148, 42, jb_visual_on ? "Spectrum: on" : "Spectrum: off", 1);
 
     if (jb_autoplay >= 0 && state == 2) { jb_sel = jb_autoplay < n ? jb_autoplay : 0; jb_pick(jb_at(jb_sel)); jb_autoplay = -1; }
+    jb_own_draw();
 }
 
 /* ---- the page in the look (skin.h): the music player's column and list ---- */
@@ -859,12 +1186,13 @@ static void draw_jukebox_nui(void)
     /* the tabs over the list */
     static const char* const tab_name[3] = {T_jukebox_tab_music, T_jukebox_tab_sfx, T_jukebox_tab_favorites};
     tabs_s(I_JBTAB, tab_name, 3, jb_tab, UI_LIST_X, 6, 0, 0, 0, 0, TAB_STYLE(.h = 34, .gap = 26, .pad = 4));   /* (ZL / ZR change them too) */
+    jb_list_tools(UI_LIST_X + UI_LIST_W, 6, 34);
 
     /* the list */
     const float lx = UI_LIST_X;
     if (state == 1 || state == 0) text_mid(F_LABEL, lx, UI_LIST_Y + 26, NUI_GREY, 255, LEFT, "Reading the songs on your disc...");
     else if (state < 0) text_wrap(F_BODY, lx, UI_LIST_Y + 14, UI_LIST_W, 0xd06a3a, 255, why, 1);
-    else if (!n) text_wrap(F_LABEL, lx, UI_LIST_Y + 14, UI_LIST_W, NUI_GREY, 255, jb_tab == 2
+    else if (!n) text_wrap(F_LABEL, lx, UI_LIST_Y + 14, UI_LIST_W, NUI_GREY, 255, jb_query[0] ? "Nothing matches that search." : jb_tab == 2
              ? "No favorites yet. Pick a song or a sound effect and press Favorite under the player to add it here."
              : jb_tab == 1 ? "This disc has no sound effects the Jukebox can play." : "This disc has no songs.", 1);
     else {
@@ -877,11 +1205,12 @@ static void draw_jukebox_nui(void)
             const int at = jb_view[i];
             const JbTrack* t = &jb_list[at];
             const int on = ui_list_row_item(I_TRACK, i, i, first);
-            char num[12], value[40] = "", len[16] = "";
+            char num[12], value[64] = "", len[16] = "";
             snprintf(num, sizeof num, "%02d", i + 1);
             if (at == making || at == wanted) snprintf(num, sizeof num, "...");
             if (t->seconds > 0) clock_text(t->seconds, len, sizeof len);
-            snprintf(value, sizeof value, "%s%s%s", jb_tab != 2 && jb_is_fav(t->sound) ? "★" : "", jb_tab != 2 && jb_is_fav(t->sound) && len[0] ? "   " : "", len);
+            const int star = jb_tab != 2 && jb_is_fav(t->sound), own = jb_own_file(t) != NULL;
+            snprintf(value, sizeof value, "%s%s%s%s", star ? "★   " : "", own ? TR("Yours") : "", own ? "   " : "", len);
             ui_list_row_draw(&(UiListRow){UI_LIST_Y + (i - first) * UI_LIST_ROW, num, at == playing ? (running ? 1 : 2) : 0, t->name, value, on || at == playing, 0});
         }
         ui_list_scroll(first, rows, n, UI_LIST_Y + 8, rows * UI_LIST_ROW - 16);
@@ -890,7 +1219,7 @@ static void draw_jukebox_nui(void)
     /* the column: the album's name, how many and how long, a few words on it */
     char meta[96] = "";
     if (state == 2) {
-        snprintf(meta, sizeof meta, jb_tab == 1 ? TRF("%d sound effects") : jb_tab == 2 ? TRF("%d favorites") : TRF("%d songs"), n);
+        jb_count(n, meta, sizeof meta);
         double total;
         if (jb_view_length(n, &total)) {
             char t[24];
@@ -907,12 +1236,12 @@ static void draw_jukebox_nui(void)
     /* the player */
     const JbTrack* t = playing >= 0 ? &jb_list[playing] : NULL;
     const float px0 = UI_COLUMN_X, pw = UI_COLUMN_W;
-    text_mid(F_LABEL, px0, 432, t ? 0xffffff : NUI_DIM, 255, LEFT, fit(F_LABEL, t ? t->name : T_jukebox_now, pw));
-    const char* sub = t ? jb_ended ? "Played to its end." : jb_paused ? "Paused." : !jb_loop ? jb_advance ? "Goes on to the next one." : "Plays to its end."
-                          : jb_song.loop_end > 0 ? "Its loop repeats while Loop is on." : "Plays once."
-                        : making >= 0 || wanted >= 0 || jb_album_want >= 0 ? "Preparing..." : "Pick a song";
+    const int own = jb_own_which();
+    text_mid(F_LABEL, px0, 432, t ? 0xffffff : NUI_DIM, 255, LEFT, fit(F_LABEL, t ? t->name : T_jukebox_now, own >= 0 ? pw - 50 : pw));
+    if (own >= 0) jb_own_button(px0 + pw - 40, 415, 40, 32, &jb_list[own]);
+    const char* sub = jb_status(t, making >= 0 || wanted >= 0 || jb_album_want >= 0);
     if (why[0]) text_mid(F_SMALL, px0, 460, 0xd06a3a, 255, LEFT, fit(F_SMALL, why, pw));
-    else text_mid(F_SMALL, px0, 460, NUI_DIM, 255, LEFT, sub);
+    else text_mid(F_SMALL, px0, 460, NUI_DIM, 255, LEFT, fit(F_SMALL, sub, pw));
     if (jb_visual_on) {   /* the spectrum: thin gold bars over the progress line */
         jb_visual_update();
         const float gap = pw / JB_VIS_BANDS;
@@ -922,8 +1251,7 @@ static void draw_jukebox_nui(void)
         }
     }
     {   /* how far */
-        const double rate = jb_song.rate > 0 ? jb_song.rate : 1, at = t ? jb_pos / rate : 0;
-        const double total = t ? fmax(jb_song.frames / rate, t->seconds) : 0;   /* the head is shorter than the song */
+        const double at = t ? jb_now() : 0, total = t ? jb_total() : 0;
         const float done = total > 0 ? pw * (float)fmin(1, at / total) : 0;
         fill(px0, 513, pw, 2, 0xffffff, 60);
         if (done > 0) fill(px0, 513, done, 2, NUI_GOLD, 255);
@@ -931,6 +1259,8 @@ static void draw_jukebox_nui(void)
         char a[16], b[16]; clock_text(at, a, sizeof a); clock_text(total, b, sizeof b);
         text_mid(F_SMALL, px0, 534, NUI_DIM, 255, LEFT, a);
         text_mid(F_SMALL, px0 + pw, 534, NUI_DIM, 255, RIGHT, b);
+        jb_seek_item(px0, 514, pw, t != NULL);
+        jb_volume_draw(px0 + 90, 536, pw - 180);
     }
     const float mid = 578;
     jb_key(I_JB_SHUFFLE, px0 + 22, mid, jb_shuffle, 1, JB_IC_SHUFFLE, 1);

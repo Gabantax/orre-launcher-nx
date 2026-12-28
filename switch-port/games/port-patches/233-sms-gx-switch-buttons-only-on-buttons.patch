@@ -1,0 +1,232 @@
+# why: patch 210 drew a whole menu picture with its painted copy, which is enlarged and always smooth. The games cut their
+# menus out of such a picture, so at a part's edge the part beside it came through: blue lines in the grid of
+# Colosseum's PC box, whose grass tile has the water tile below it. Now only the triangles that show a button
+# (switchButtonsShown) are drawn with the copy; the rest of the picture is the game's own again (or a texture pack's),
+# with the game's own filter. Switch only.
+diff --git a/ext/sms_gx/src/gx_internal.h b/ext/sms_gx/src/gx_internal.h
+--- a/ext/sms_gx/src/gx_internal.h
++++ b/ext/sms_gx/src/gx_internal.h
+@@ -411,6 +411,15 @@ const uint8_t* promptImage(int glyph, int* style);
+ bool switchButtonsSize(uint32_t w, uint32_t h);
+ int switchButtonsScale();
+ bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rgba, std::vector<uint8_t>& out);
++int switchButtonsPicture(uint64_t hash, uint32_t w, uint32_t h);  // which of them it is (1 and up), 0: none
++bool switchButtonsShown(int pic, float u0, float v0, float u1, float v1);  // that part of it shows a button
++// What bindTextureMap found on a map: a picture with buttons (pic, 0: none), its painted copy and that one's sampler.
++// drawBatch draws with the copy only the triangles that show a button (switchButtonsShown).
++struct SwitchButtonsBind {
++    int pic;
++    unsigned tex, sampler;
++};
++extern SwitchButtonsBind g_switchButtonsBind[8];
+ bool switchButtonsOriginal();  // the games' own buttons are to be shown (a setting, at any time)
+ #endif
+ 
+diff --git a/ext/sms_gx/src/gx_render.cpp b/ext/sms_gx/src/gx_render.cpp
+--- a/ext/sms_gx/src/gx_render.cpp
++++ b/ext/sms_gx/src/gx_render.cpp
+@@ -3772,6 +3772,56 @@ static int fx3Kind(GLenum rgb[2]) {
+ }
+ #endif
+ 
++#ifdef __SWITCH__
++// ---- Switch buttons in the games' menu pictures (gx_switchbuttons.cpp): which of the batch's triangles show one
++// The picture coordinates of a vertex under texgen i, as the vertex shader makes them (gx_shader.cpp genVS). False for a
++// texgen that takes them from something other than the vertex's texture coordinates.
++static bool buttonsTexCoord(uint32_t i, const uint8_t* v, const VtxFmtLayout& l, int slot, float uv[2]) {
++    float s[4] = {0, 0, 1, 1};
++    if (i >= (g.xfReg[XFR_NUMTEXGENS] & 15)) {
++        if (!(s_bfmt & (VF_TEX0 << i))) return false;
++        memcpy(uv, v + l.tex[i], 8);
++        return true;
++    }
++    const uint32_t tg = g.xfReg[XFR_TEXGEN + i], row = (tg >> 7) & 31;
++    const bool proj = (tg >> 1) & 1;
++    if (((tg >> 4) & 7) != 0 || row < 5 || row > 12 || !(s_bfmt & (VF_TEX0 << (row - 5)))) return false;
++    memcpy(s, v + l.tex[row - 5], 8);
++    const uint32_t matA = g.xfReg[XFR_MATIDX_A], matB = g.xfReg[XFR_MATIDX_B];
++    uint32_t tm = i < 4 ? (matA >> (6 + 6 * i)) & 63 : (matB >> (6 * (i - 4))) & 63;
++    if (s_bfmt & VF_MTX) tm = v[l.mtx + 1 + i] & 63;
++    float m[12] = {0};
++    if (slot >= 0 && s_texSlotsUsed) memcpy(m, &s_texSlots[slot * kTexSlotFloats + i * 12], sizeof m);
++    else memcpy(m, &g.xfMem[tm * 4], size_t(tm * 4 + 12 <= 256 ? 12 : 256 - tm * 4) * 4);
++    auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]; };
++    float t[4] = {dot(m, s), dot(m + 4, s), proj ? dot(m + 8, s) : 1.0f, 1.0f};
++    if (g.xfReg[XFR_DUALTEX] & 1) {
++        const uint32_t post = g.xfReg[XFR_POSTTEX + i], pt = post & 63;
++        if ((post >> 8) & 1) {
++            const float n = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
++            if (n > 0) t[0] /= n, t[1] /= n, t[2] /= n;
++        }
++        float p[12] = {0};
++        memcpy(p, &g.xfMem[0x500 + pt * 4], size_t(pt * 4 + 12 <= 256 ? 12 : 256 - pt * 4) * 4);
++        const float a = dot(p, t), b = dot(p + 4, t), c = proj ? dot(p + 8, t) : 1.0f;
++        t[0] = a, t[1] = b, t[2] = c;
++    }
++    const float q = t[2] == 0.0f ? 1.0f : t[2];
++    uv[0] = t[0] / q, uv[1] = t[1] / q;
++    return true;
++}
++// Whether a triangle shows a button of picture `pic`. One whose coordinates are not known counts as one that does.
++static bool buttonsTriangle(int pic, uint32_t coord, const uint8_t* verts, const uint32_t* tri, const VtxFmtLayout& l, int slot) {
++    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
++    for (int k = 0; k < 3; k++) {
++        float uv[2];
++        if (!buttonsTexCoord(coord, verts + size_t(tri[k]) * s_bstride, l, slot, uv)) return true;
++        for (int c = 0; c < 2; c++) lo[c] = std::min(lo[c], uv[c]), hi[c] = std::max(hi[c], uv[c]);
++    }
++    return switchButtonsShown(pic, lo[0], lo[1], hi[0], hi[1]);
++}
++#endif
++
+ static void drawBatch() {
+     GxTimer timer;
+     GxTimer tf(&g_flushSeconds);
+@@ -4078,6 +4128,9 @@ static void drawBatch() {
+         GLsizei count;
+         GLint base;
+         int slot;   // its matrix copy (mergeMatrixWrite), -1: the live one
++#ifdef __SWITCH__
++        bool button = false;   // drawn with the picture that has the Switch buttons (below)
++#endif
+     };
+     static std::vector<Range> ranges;
+     ranges.clear();
+@@ -4094,6 +4147,51 @@ static void drawBatch() {
+             else ranges.push_back(Range{vaoForFormat(s_bfmt), iOff + size_t(sg.first) * 4, GLsizei(sg.count), streamBase, slot});
+         }
+     }
++#ifdef __SWITCH__
++    // a menu picture with buttons: the triangles that show one are drawn with its painted copy, which is enlarged and
++    // smooth; the others with the picture itself. With the copy for all of them, a part's edge took in the part beside it
++    // in the picture (Colosseum's PC box: blue lines between the grass tiles, from the water below them).
++    int btnMap = -1;
++    for (int m = 0; m < 8 && btnMap < 0; m++)
++        if ((used & (1u << m)) && g_switchButtonsBind[m].pic) btnMap = m;
++    if (btnMap >= 0) {
++        uint32_t coord = 0;
++        for (uint32_t s = nst; s-- > 0;) {
++            const uint32_t ord = (g.bp[BP_TREF + (s >> 1)] >> ((s & 1) * 12)) & 0x3FF;
++            if (((ord >> 6) & 1) && int(ord & 7) == btnMap) coord = (ord >> 3) & 7;
++        }
++        const VtxFmtLayout& l = vtxFmtLayout(s_bfmt);
++        static std::vector<Range> split;
++        split.clear();
++        for (size_t r = 0; r < ranges.size(); r++) {
++            const Range whole = ranges[r];
++            const BatchSeg* sg = s_segs.empty() ? nullptr : &s_segs[r];
++            const bool arena = sg && sg->arena;
++            const uint8_t* verts = arena ? sg->verts : s_bdata.data;
++            const uint32_t* idx = arena ? sg->idx : s_bidx.data + (sg ? sg->first : 0);
++            if (mode != GL_TRIANGLES || !verts || !idx) {
++                split.push_back(whole);
++                split.back().button = true;
++                continue;
++            }
++            for (GLsizei i = 0; i + 3 <= whole.count; i += 3) {
++                const bool button = buttonsTriangle(g_switchButtonsBind[btnMap].pic, coord, verts, idx + i, l, whole.slot);
++                if (i && split.back().button == button) {
++                    split.back().count += 3;
++                    continue;
++                }
++                split.push_back(Range{whole.vao, whole.iOff + size_t(i) * 4, 3, whole.base, whole.slot, button});
++            }
++        }
++        ranges.swap(split);
++    }
++    const GLuint picTex = btnMap >= 0 ? g_glc.tex[btnMap] : 0, picSampler = btnMap >= 0 ? g_glc.sampler[btnMap] : 0;
++    auto usePicture = [&](bool button) {
++        if (btnMap < 0) return;
++        glcBindTexture(btnMap, button ? g_switchButtonsBind[btnMap].tex : picTex);
++        glcBindSampler(btnMap, button ? g_switchButtonsBind[btnMap].sampler : picSampler);
++    };
++#endif
+     // a range's matrix: the default indices with the position index pointing at its copy (64 + slot)
+     auto useSlot = [&](int slot) {
+         if (s_bfmt & VF_MTX) return;
+@@ -4125,6 +4223,9 @@ static void drawBatch() {
+         for (const Range& r : ranges) {
+             glcBindVertexArray(r.vao);
+             useSlot(r.slot);
++#ifdef __SWITCH__
++            usePicture(r.button);
++#endif
+             for (size_t i = 0; i < size_t(r.count); i += step) {
+                 const void* indices = reinterpret_cast<const void*>(r.iOff + i * 4);
+                 glcUseProgram(sp->prog);
+@@ -4148,7 +4249,13 @@ static void drawBatch() {
+         static std::vector<GLint> bases;
+         for (size_t i = 0; i < ranges.size();) {
+             size_t j = i + 1;
++#ifdef __SWITCH__
++            while (j < ranges.size() && ranges[j].vao == ranges[i].vao && ranges[j].slot == ranges[i].slot &&
++                   ranges[j].button == ranges[i].button) j++;
++            usePicture(ranges[i].button);
++#else
+             while (j < ranges.size() && ranges[j].vao == ranges[i].vao && ranges[j].slot == ranges[i].slot) j++;
++#endif
+             glcBindVertexArray(ranges[i].vao);
+             useSlot(ranges[i].slot);
+             if (j == i + 1) {
+diff --git a/ext/sms_gx/src/gx_texture.cpp b/ext/sms_gx/src/gx_texture.cpp
+--- a/ext/sms_gx/src/gx_texture.cpp
++++ b/ext/sms_gx/src/gx_texture.cpp
+@@ -214,7 +214,8 @@ struct TexEntry {
+     uint32_t usedFrame = 0;      // display frame it was last bound in
+     uint32_t glBytes = 0;        // what its GL texture holds (RGBA8, every level)
+ #ifdef __SWITCH__
+-    GLuint buttons = 0;          // the picture with Switch buttons painted in (gx_switchbuttons.cpp), drawn in its place
++    GLuint buttons = 0;          // the picture with Switch buttons painted in (gx_switchbuttons.cpp), for its buttons
++    int buttonsPic = 0;          // which picture (switchButtonsPicture)
+ #endif
+ };
+ 
+@@ -891,7 +892,14 @@ void paintLevel(const Paint& p, uint32_t lw, uint32_t lh, uint8_t* out) {
+ }  // namespace
+ #endif
+ 
++#ifdef __SWITCH__
++SwitchButtonsBind g_switchButtonsBind[8];
++#endif
++
+ unsigned bindTextureMap(int map, float* outW, float* outH) {
++#ifdef __SWITCH__
++    g_switchButtonsBind[map] = {0, 0, 0};
++#endif
+     drainDeletedCopies();
+     uint32_t mode0 = g.bp[bpTexReg(BP_TX_MODE0, map)];
+     uint32_t mode1 = g.bp[bpTexReg(BP_TX_MODE1, map)];
+@@ -1043,8 +1051,11 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+             decodeTexture(src, fmt, lw, lh, tlut, (tlutReg >> 10) & 3, s_decodeBuf.data());
+ #ifdef __SWITCH__
+             if (paint) paintLevel(*paint, lw, lh, s_decodeBuf.data());
+-            if (l == 0 && buttonsSize)
+-                buttons = switchButtonsPaint(xxh64(ptr, texLevelBytes(fmt, w, h), 0), w, h, s_decodeBuf.data(), s_buttonsBuf);
++            if (l == 0 && buttonsSize) {
++                const uint64_t hash = xxh64(ptr, texLevelBytes(fmt, w, h), 0);
++                e.buttonsPic = switchButtonsPicture(hash, w, h);
++                buttons = switchButtonsPaint(hash, w, h, s_decodeBuf.data(), s_buttonsBuf);
++            }
+             if (bc1) {
+                 cmprToBc1(src, lw, lh, s_bc1Buf);
+                 glCompressedTexImage2D(GL_TEXTURE_2D, GLint(l), 0x83F0 /* COMPRESSED_RGB_S3TC_DXT1 */, GLsizei(lw),
+@@ -1086,13 +1097,12 @@ unsigned bindTextureMap(int map, float* outW, float* outH) {
+ #endif
+     }
+ #ifdef __SWITCH__
+-    if (e.buttons && !switchButtonsOriginal()) {  // before a texture pack's replacement: that one shows the GameCube's buttons
+-        glcBindTexture(map, e.buttons);
+-        // always smooth, whatever the game asks: it draws its menus texel for pixel with the nearest texel, and this
+-        // picture is twice the size on a screen 1.5 to 2.25 times the game's (nearest showed the buttons pixelated)
+-        glcBindSampler(map, samplerFor(mode0 | 0x10 | 0x80, mode1, 1));
+-        return e.buttons;
+-    }
++    // The painted copy is for the buttons alone (drawBatch); the rest of the picture is drawn from the game's own (or a
++    // texture pack's) below. The copy is always smooth, whatever the game asks: it draws its menus texel for pixel with
++    // the nearest texel, and the copy is twice the size on a screen 1.5 to 2.25 times the game's (nearest showed the
++    // buttons pixelated).
++    if (e.buttons && !switchButtonsOriginal())
++        g_switchButtonsBind[map] = {e.buttonsPic, e.buttons, samplerFor(mode0 | 0x10 | 0x80, mode1, 1)};
+ #endif
+     bool plain = false;  // not Mario's look (GXPC_SetTexturePlain)
+     {  // a picture set for this texture's data (GXPC_SetTextureOverride)

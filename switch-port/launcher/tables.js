@@ -29,8 +29,41 @@ function saveTables(SRC) {
   ];
 }
 
+// generations.js speciesChanges' base stats (the battle rules' gen6Stats): those generation 6 raised, as save-pokemon-edit.js
+// defaultSpeciesInfo takes them, in the game's numbers and order
+function statTables(SRC) {
+  const { load } = require(path.join(SRC, 'generations.js')), { gameSpecies } = require(path.join(SRC, 'forms.js'));
+  const of = s => [s.hp, s.attack, s.defense, s.spAttack, s.spDefense, s.speed];
+  const before = load(4).species, after = load(6).species;
+  const raised = Object.keys(before).filter(n => after[n] && String(of(after[n].stats)) !== String(of(before[n].stats)));
+  return ['/* {species, its base stats with generation 6\'s} (generations.js), for those that changed */',
+    'static const int16_t GEN6_STATS[][7] = {', ...raised.map(n => `    {${[gameSpecies(Number(n)), ...of(after[n].stats)].join(', ')}},`), '};'];
+}
+
+// forms.js: what each changing item makes of a Pokémon, and a form's own moves, in the game's (Colosseum's) numbers. The moves
+// are asked of its newMoves: a form given nothing to know learns its own (Rotom's), any other swaps the base's for its own
+function formTables(SRC) {
+  const { CHANGERS, newMoves, gameSpecies } = require(path.join(SRC, 'forms.js'));
+  const changers = Object.values(CHANGERS), own = [];
+  for (const { forms: [base, ...forms] } of changers) for (const form of forms) {
+    const [learnt] = newMoves(base, form, [0, 0, 0, 0]);
+    if (learnt) { own.push([form, learnt, 0]); continue; }
+    for (let move = 1; move < 1024; move++) { const [now] = newMoves(base, form, [move, 0, 0, 0]); if (now !== move) own.push([form, now, move]); }
+  }
+  const [appliance, its] = own.find(([, , base]) => !base);
+  const plain = changers.find(({ forms }) => forms.includes(appliance)).forms[0];
+  return [
+    "/* forms.js CHANGERS: the item, and the forms it changes a Pokémon into, its base first */",
+    'static const struct { const char* by; int n; int16_t forms[8]; } FORM_CHANGERS[] = {',
+    ...changers.map(({ by, forms }) => `    {${JSON.stringify(by)}, ${forms.length}, {${forms.map(gameSpecies).join(', ')}}},`), '};',
+    "/* forms.js OWN_MOVES: {form, its own move, the base's in its place (0: a move the form adds)} */",
+    'static const int16_t FORM_MOVES[][3] = {', ...own.map(([form, move, base]) => `    {${gameSpecies(form)}, ${move}, ${base}},`), '};',
+    `#define FORM_LEFT_WITH ${newMoves(appliance, plain, [its, 0, 0, 0])[0]}   /* what one that forgets its only move knows (Thunder Shock) */`,
+  ];
+}
+
 module.exports = function tablesHeader(SRC) {
-  return ["/* made by switch-port/launcher/tables.js from the launcher's src/ (form-rows, save-pokemon-edit, gen3-save, ds-save, gba-text): do not edit */",
+  return ["/* made by switch-port/launcher/tables.js from the launcher's src/ (form-rows, forms, generations, save-pokemon-edit, gen3-save, ds-save, gba-text): do not edit */",
     '#pragma once', '#include <stdint.h>',
-    ...saveTables(SRC), ''].join('\n');
+    ...saveTables(SRC), ...statTables(SRC), ...formTables(SRC), ''].join('\n');
 };

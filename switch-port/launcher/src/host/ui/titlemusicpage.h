@@ -60,7 +60,7 @@ static int title_music_blocked(int want, int making, int playing, int ended, int
  * stopped here: the song was cut, the title music's device opened again (SDL's audio started anew, then its 0.4 s fade):
  * seconds of silence, then the Battle Mode Menu theme. jb_drop: a song being made when the music was switched off is
  * stopped as soon as its thread starts it (title_music_frame). */
-static void jb_leave(void) {}
+static void jb_leave(void) { jb_prefs_save(); jb_own_close(); jb_owned_for = -1; }
 
 static void ui_sound_frame(int jukebox);   /* (uisound.h) */
 

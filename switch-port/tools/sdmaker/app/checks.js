@@ -3,8 +3,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// The North American Pokémon Colosseum disc as a plain image, the one the game itself needs (games.js: GC6E01, revision 0)
-function colosseumDisc(file) {
+// The North American disc of a game as a plain image, the one the game itself needs (games.js: GC6E01 and GXXE01, revision 0)
+const DISCS = {
+  colosseum: { id: 'GC6E01', name: 'Pokémon Colosseum', others: ['GC6P01', 'GC6J01'], region: 'isoRegion' },
+  xd: { id: 'GXXE01', name: 'Pokémon XD', others: ['GXXP01', 'GXXJ01'], region: 'isoRegionXd' }
+};
+function disc(file, game) {
+  const want = DISCS[game];
   const head = Buffer.alloc(0x20);
   let size;
   try {
@@ -15,13 +20,13 @@ function colosseumDisc(file) {
   if (['RVZ\x01', 'WIA\x01', 'CISO', 'WBFS', '\x01\xc0\x0b\xb1'].includes(magic)) return { problem: 'isoPacked' };
   if (magic === 'PK\x03\x04' || magic === 'Rar!' || id === '7z\xbc\xaf\x27\x1c') return { problem: 'archive' };
   if (head.readUInt32BE(0x1c) !== 0xc2339f3d) return { problem: 'isoNot' };
-  if (id === 'GC6P01' || id === 'GC6J01') return { problem: 'isoRegion' };
-  if (id === 'GXXE01' || id === 'GXXP01' || id === 'GXXJ01') return { problem: 'isoXd' };
-  if (id !== 'GC6E01') return { problem: 'isoOther' };
+  if (want.others.includes(id)) return { problem: want.region };
+  if (id !== want.id) return { problem: !/^(GC6|GXX)[EPJ]01$/.test(id) ? 'isoOther' : game === 'xd' ? 'isoColosseum' : 'isoXd' };
   if (head[7] !== 0) return { problem: 'isoRevision' };
   if (size < 1459978240) return { problem: 'isoShort' };   // (a whole GameCube disc)
-  return { name: 'Pokémon Colosseum (GC6E01)' };
+  return { name: `${want.name} (${want.id})` };
 }
+const colosseumDisc = file => disc(file, 'colosseum'), xdDisc = file => disc(file, 'xd');
 
 // usum-rom.js's own check, its English messages as the keys of texts.js
 const ROM_PROBLEMS = [
@@ -55,4 +60,4 @@ function freeSpace(dir) {
   }
 }
 
-module.exports = { colosseumDisc, pokemonRom, folderSize, freeSpace };
+module.exports = { colosseumDisc, xdDisc, pokemonRom, folderSize, freeSpace };

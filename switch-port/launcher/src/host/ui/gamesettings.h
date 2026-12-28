@@ -63,4 +63,5 @@ static const char* own_env(int i)
     if (o < 0) return NULL;
     return ss_own[ss_cur()].e[k].env[0] ? ss_own[ss_cur()].e[k].env : ld->rows[i].opts[o].env;
 }
-static const char* own_note(int i) { return ss_note(ss_games, ngctx, ss_cur(), ss_own, ld->rows[i].id, TR("Set in-game:"), TR("Change it here to replace that.")); }
+static const char* rz_row_note(void);   /* (randpage.h) */
+static const char* own_note(int i) { return !strcmp(ld->rows[i].id, "randomizer-apply") ? rz_row_note() : ss_note(ss_games, ngctx, ss_cur(), ss_own, ld->rows[i].id, TR("Set in-game:"), TR("Change it here to replace that.")); }

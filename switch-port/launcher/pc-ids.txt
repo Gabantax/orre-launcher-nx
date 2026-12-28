@@ -1,3 +1,4 @@
+abilityFree
 activity-label
 activity-log
 add-to-steam
@@ -414,10 +415,13 @@ message-opengl
 message-text
 message-view-log
 metal-renderer
+mints
+mints-setting
 models-note
 moveRelearner
 msaa
 muteAlarm
+muteUnfocused
 nav-customize
 nav-jukebox
 nav-online
@@ -427,6 +431,7 @@ nav-pokemon
 nav-saves
 nav-story
 new-save-slot
+noTradeEvolutions
 offerLogReports
 online-banner
 online-banner-detail
@@ -616,6 +621,7 @@ pokedex-availability-label
 pokedex-availability-note
 pokedex-chain
 pokedex-cry
+pokedex-disc-note
 pokedex-empty
 pokedex-evolution-notes
 pokedex-evolution-title
@@ -802,6 +808,8 @@ restore-saves
 rom-path
 rumbleStrength
 rumbleStrength-value
+santaHats
+santaHats-field
 save-activity-log
 save-import
 save-import-all
@@ -872,6 +880,13 @@ source-decomp-ref
 source-decomp-repository
 source-port-ref
 source-port-repository
+spoiler-dialog
+spoiler-dialog-seed
+spoiler-dialog-title
+spoiler-hide-snagged
+spoiler-open-txt
+spoiler-search
+spoiler-sections
 status-progress
 status-progress-fill
 steam-add
@@ -1002,6 +1017,8 @@ tw-picker-title
 tw-tab-boxes
 tw-tab-party
 tw-theirs
+uiScale
+uiScale-value
 update-auto
 update-auto-label
 update-auto-row
@@ -1069,3 +1086,6 @@ widescreen
 window-close
 window-maximize
 window-minimize
+xdShadowAnimations
+xdShadowDamage
+xdShadowMoves

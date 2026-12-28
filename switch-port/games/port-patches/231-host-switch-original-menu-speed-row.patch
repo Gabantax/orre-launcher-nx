@@ -1,0 +1,35 @@
+# why: the in-game Settings get the row "Original menu speed" (Display): the menus' animations as slow as on the GameCube instead of 2.5 times as fast (host/menuanim.c), at once and kept (host/ingame.h); the Orre Launcher has the same row (launcher/switch.json switch.originalMenuSpeed). Switch only.
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -253,6 +253,13 @@ static int gc_buttons_set(int value) { colo_original_buttons_set(value); return
+ static const PortSetting gc_buttons_setting = {
+     "switch.originalButtons", 0, 0, "", "", 0, NULL, follow_count, follow_name, colo_original_buttons, gc_buttons_set
+ };
++/* ---- the menus' animations at the games' own speed (host/menuanim.c) ---- */
++extern int colo_menu_anim_original(void);
++extern void colo_menu_anim_original_set(int on);
++static int menu_speed_set(int value) { colo_menu_anim_original_set(value); return 1; }
++static const PortSetting menu_speed_setting = {
++    "switch.originalMenuSpeed", 0, 0, "", "", 0, NULL, follow_count, follow_name, colo_menu_anim_original, menu_speed_set
++};
+ #endif
+ 
+ /* ---- the rows ---- */
+@@ -285,6 +292,8 @@ static const struct {
+     {COLO_SETTINGS_DISPLAY, "switch.originalButtons", "GameCube buttons",
+      "Menus and button hints show the original GameCube buttons instead of the Switch's. L is on ZL, R on ZR, Z on R, START on +.",
+      COLO_ROW_SWITCH},
++    {COLO_SETTINGS_DISPLAY, "switch.originalMenuSpeed", "Original menu speed",
++     "Menus open, close and fade as slowly as on the GameCube. Off: 2.5 times as fast.", COLO_ROW_SWITCH},
+ #endif
+     {COLO_SETTINGS_GRAPHICS, "resolution", "Resolution",
+      "How sharp the game is drawn. Higher costs speed and video memory. Native is the GameCube's own.", COLO_ROW_LIST},
+@@ -341,6 +350,7 @@ static const PortSetting* find(const char* id)
+     if (!strcmp(follow_setting.id, id)) return &follow_setting;
+ #ifdef __SWITCH__
+     if (!strcmp(gc_buttons_setting.id, id)) return &gc_buttons_setting;
++    if (!strcmp(menu_speed_setting.id, id)) return &menu_speed_setting;
+ #endif
+     for (int i = 0; i < 3; i++)
+         if (!strcmp(coop_settings[i].id, id)) return &coop_settings[i];

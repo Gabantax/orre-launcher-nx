@@ -1553,21 +1553,30 @@ static void vertex_shader(const Material* mt, int vertex_colors, Str* out)
     l_free(&a); l_free(&d);
 }
 
-static void fragment_shader(const Material* mt, int vertex_colors, Str* out)
+/* a colour read through the shiny filter's channels (swap: "bgra"; "": the filter leaves them, or there is none) */
+static const char* swapped(const char* value, const char* swap, char* out, size_t n)
+{
+    if (!swap[0]) return value;
+    snprintf(out, n, "(%s).%s", value, swap);
+    return out;
+}
+/* shiny: the filter's brightness is applied too (hsd-material.js) */
+static void fragment_shader(const Material* mt, int vertex_colors, int shiny, const char* swap, Str* out)
 {
     int used[MAX_LAYERS], src[MAX_LAYERS], ns;
     const int nused = used_layers(mt, used, src, &ns);
     const int dv = mt->diffuseSource & 2, av = mt->alphaSource & 2;
     Lines lines = {0};
     Str x = {0};
-    char t[512];
+    char t[512], v[256], w[256];
     l_add(&lines, "vec3 N = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);");
     snprintf(t, sizeof t, "vec4 vtx = %s;", vertex_colors ? "vColor" : "vec4(1.0)"); l_add(&lines, t);
     l_add(&lines, "vec3 light = ambient * ambientLight;\n  vec3 shine = vec3(0.0);");
     l_add(&lines, "for (int l = 0; l < 2; l++) {\n    float d = max(dot(N, lightDir[l]), 0.0);\n    light += lightColor[l] * d;\n"
                   "    if (d > 0.0) shine += lightColor[l] * pow(max(dot(N, normalize(lightDir[l] + vec3(0.0, 0.0, 1.0))), 0.0), max(shininess, 1.0));\n  }");
-    if (mt->lit) snprintf(t, sizeof t, "vec3 ras = vec4(clamp(%s * clamp(light, 0.0, 1.0), 0.0, 1.0), 1.0).rgb;", dv ? "vtx.rgb" : "vec3(1.0)");
-    else snprintf(t, sizeof t, "vec3 ras = %s.rgb;", dv ? "vtx" : "vec4(1.0)");
+    if (mt->lit) snprintf(v, sizeof v, "vec4(clamp(%s * clamp(light, 0.0, 1.0), 0.0, 1.0), 1.0)", dv ? "vtx.rgb" : "vec3(1.0)");
+    else snprintf(v, sizeof v, "%s", dv ? "vtx" : "vec4(1.0)");
+    snprintf(t, sizeof t, "vec3 ras = %s.rgb;", swapped(v, swap, w, sizeof w));
     l_add(&lines, t);
     for (int u = 0; u < nused; u++) {
         const int i = used[u];
@@ -1576,7 +1585,8 @@ static void fragment_shader(const Material* mt, int vertex_colors, Str* out)
         else if (l->coord == 2) snprintf(t, sizeof t, "vec2 uv%d = vec2(xform%d.x * (0.5 + 0.5 * dot(normalize(lightDir[0] + vec3(0.0, 0.0, 1.0)), N)) + xform%d.z, xform%d.w);", i, i, i, i);
         else snprintf(t, sizeof t, "vec2 uv%d = vUv%d * xform%d.xy + xform%d.zw;", i, l->source, i, i);
         l_add(&lines, t);
-        snprintf(t, sizeof t, "vec4 t%d = texture2D(map%d, uv%d);", i, i, i); l_add(&lines, t);
+        snprintf(v, sizeof v, "texture2D(map%d, uv%d)", i, i);
+        snprintf(t, sizeof t, "vec4 t%d = %s;", i, swapped(v, swap, w, sizeof w)); l_add(&lines, t);
     }
     if (mt->lit) {
         snprintf(t, sizeof t, "vec3 c = %s;", mt->diffuseSource == 2 ? "vec3(1.0)" : "diffuse"); l_add(&lines, t);
@@ -1590,9 +1600,10 @@ static void fragment_shader(const Material* mt, int vertex_colors, Str* out)
     if (mt->specular) {
         l_add(&lines, "vec3 c0 = c;\n  c = specular;");
         pass(mt, used, nused, 0x20, 0x10 | 0x40, &x); l_add(&lines, s_get(&x)); free(x.p); memset(&x, 0, sizeof x);
-        l_add(&lines, "c = clamp(c0 + c * vec4(clamp(shine, 0.0, 1.0), 1.0).rgb, 0.0, 1.0);");
+        snprintf(t, sizeof t, "c = clamp(c0 + c * %s.rgb, 0.0, 1.0);", swapped("vec4(clamp(shine, 0.0, 1.0), 1.0)", swap, w, sizeof w)); l_add(&lines, t);
     }
     pass(mt, used, nused, 0x80, 0x10 | 0x40 | 0x20, &x); l_add(&lines, s_get(&x)); free(x.p); memset(&x, 0, sizeof x);
+    if (shiny) l_add(&lines, "c = clamp(c * shinyScale, 0.0, 1.0);");
     l_add(&lines, "gl_FragColor = vec4(clamp(c, 0.0, 1.0), clamp(a, 0.0, 1.0));");
     alpha_test(mt, &x); l_add(&lines, s_get(&x)); free(x.p); memset(&x, 0, sizeof x);
 
@@ -1751,6 +1762,28 @@ static void note_slots(const Model* m)
     dexhsd_slot_count = count;
 }
 
+/* The shiny filter behind the slots (hsd-model.js readHeader): which channel each of red, green, blue and alpha reads (swap,
+ * "" as they are) and its brightness (scale). 0: the file has none, or one that changes nothing. */
+__thread int dexhsd_shiny, dexhsd_shiny_plain;
+static int shiny_filter(const Model* m, char swap[5], double scale[3])
+{
+    const u8* p = m->pkx; const size_t n = m->npkx;
+    swap[0] = 0; scale[0] = scale[1] = scale[2] = 1;
+    if (n < 0x40 || be32_at(p, n, 0x10) != 5 || !(be32_at(p, n, 0x14) & 0x80000000u)) return 0;
+    const u32 count = be32_at(p, n, 8);
+    const size_t slots = 0x40 + (size_t)((be32_at(p, n, 0) + 31) & ~31u) + ((be32_at(p, n, 4) + 31) & ~31u);
+    if (count > 32 || slots + (size_t)count * 0xd0 > n) return 0;
+    const size_t at = slots + ((count * 0xd0 + 31) & ~31u);
+    if (at + 0x14 > n) return 0;
+    const u32 word = be32_at(p, n, at + 0x10);
+    int plain = 1, same = 1;
+    for (int i = 0; i < 4; i++) { const int from = (int)(be32_at(p, n, at + (size_t)i * 4) & 3); swap[i] = "rgba"[from]; same &= from == i; }
+    swap[4] = 0;
+    if (same) swap[0] = 0;
+    for (int i = 0; i < 3; i++) { const u32 v = (word >> (8 * i)) & 0xff; scale[i] = v / 255.0 * 2; plain &= v == 0x7f; }
+    return !(plain && same);
+}
+
 int dexhsd_joint_count(const unsigned char* pkx, size_t n, int* joints)
 {
     Model m;
@@ -1814,6 +1847,11 @@ unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, 
     }
     const int frames = have_clip ? clip.frames : 1;
 
+    char swap[5] = "";
+    double shiny_scale[3] = {1, 1, 1};
+    const int shiny = dexhsd_shiny && shiny_filter(&m, swap, shiny_scale);
+    dexhsd_shiny_plain = dexhsd_shiny && !shiny;
+
     /* the materials as programs: one for each kind of mesh a material is drawn on */
     mesh_prog = malloc(sizeof(int) * (size_t)m.nshape);
     if (!mesh_prog) { snprintf(why, ws, "out of memory"); goto done; }
@@ -1831,7 +1869,7 @@ unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, 
             pr->material = sh->material; pr->color = color; pr->doubleSided = sh->doubleSided;
             Str vs = {0}, fs = {0};
             vertex_shader(&m.mats[sh->material], color, &vs);
-            fragment_shader(&m.mats[sh->material], color, &fs);
+            fragment_shader(&m.mats[sh->material], color, shiny, swap, &fs);
             pr->vertex = vs.p ? vs.p : strdup(""); pr->fragment = fs.p ? fs.p : strdup("");
             program_state(&m.mats[sh->material], sh->doubleSided, pr->state);
             p = nprog++;
@@ -1895,10 +1933,9 @@ unsigned char* dexhsd_payload(const unsigned char* pkx, size_t n, size_t* size, 
         int nu = 6;
         for (int u = 0; u < nused; u++) nu += 3 + (mt->layers[used[u]].has_tev ? 3 : 0);
         out_u32(&o, (u32)nu);
-        const double one[3] = {1, 1, 1};
         write_uniform(&o, "diffuse", 1, mt->diffuse, 3); write_uniform(&o, "ambient", 1, mt->ambient, 3);
         write_uniform(&o, "specular", 1, mt->specularColor, 3); write_uniform(&o, "alpha", 0, &mt->alpha, 1);
-        write_uniform(&o, "shininess", 0, &mt->shininess, 1); write_uniform(&o, "shinyScale", 1, one, 3);
+        write_uniform(&o, "shininess", 0, &mt->shininess, 1); write_uniform(&o, "shinyScale", 1, shiny_scale, 3);
         for (int u = 0; u < nused; u++) {
             const int i = used[u];
             const Layer* l = &mt->layers[i];

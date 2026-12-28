@@ -201,9 +201,9 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
      if (!ok) packs_unusable(path, file ? "can't be read" : "doesn't fit in memory");
      if (be32(file) != MAGIC || be32(file + 4) != VERSION) packs_unusable(path, "isn't one this version of the game reads");
      u32 chunks = be32(file + 8), at = 16, forms_n = 0, ffac_n = 0, fbox_n = 0, looks_n = 0;
-@@ -367,6 +387,30 @@ static u8* look_archive(u16 handle, u32 k, u32 species, const u8* pkx, u32 pkx_n
-     return archive;
- }
+@@ -369,6 +389,30 @@ static u8* look_archive(u16 handle, u32 k, u32 species, const u8* pkx, u32 pkx_n
+ 
+ #include "shadowmoves.inc"
  
 +#ifdef __SWITCH__
 +/* (Switch) pack model k's archive, as colo_pokemon_packs_init made it at the start before: for host/packsd.c, as the game
@@ -232,7 +232,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
  void colo_pokemon_packs_init(void)
  {
      const char* path = getenv("COLO_POKEMON_PACKS");
-@@ -384,6 +428,20 @@ void colo_pokemon_packs_init(void)
+@@ -389,6 +433,20 @@ void colo_pokemon_packs_init(void)
              u16 handle = (u16)(FIRST_HANDLE + models);
              char name[32];
              snprintf(name, sizeof name, "pkx_pack_%u.fsys", models);
@@ -253,7 +253,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
              u32 n = 0, held_n = 0;
              u8* classed = colo_pack_with_size_class(pkx, pkx_n);   /* (its size class by its size: host/packlooks.c) */
              if (classed) pkx = classed;
-@@ -650,7 +708,11 @@ void colo_pokemon_packs_open(int entry)
+@@ -674,7 +732,11 @@ void colo_pokemon_packs_open(int entry)
      if (entry == toc) { toc = -1; extend_toc(entry); }
      else if (entry == body) { body = -1; extend_archive(entry, A_BODY); }
      else if (entry == face) { face = -1; extend_archive(entry, A_FACE); }
@@ -378,7 +378,7 @@ diff --git a/host/xd/packs.c b/host/xd/packs.c
              u32 xn = 0, n = 0, held_n = 0;
              u8* classed = colo_pack_with_size_class(from, from_n);   /* (its size class by its size: host/packlooks.c) */
              if (classed) from = classed;
-@@ -898,7 +970,11 @@ void colo_pokemon_packs_open(int entry)
+@@ -925,7 +997,11 @@ void colo_pokemon_packs_open(int entry)
          }
          sync_species();   /* (and any icon that couldn't be made, back to its base's) */
      }
@@ -393,7 +393,7 @@ diff --git a/host/xd/packs.c b/host/xd/packs.c
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -160,6 +160,7 @@
+@@ -164,6 +164,7 @@ def stage(name):
      _stage_from[0] = now
  if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
  if SWITCH: INCLUDES['gx_wrap.cpp'] = [P + '/host/ldfneon.h']

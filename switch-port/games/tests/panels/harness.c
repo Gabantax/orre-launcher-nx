@@ -279,12 +279,16 @@ static void test_saves(int w, int h)
 }
 
 /* ---------------------------------------------------------------- the kit by itself */
+extern int original_buttons;   /* (stubs.c) */
 static void test_kit(void)
 {
     /* the foot line names the Switch buttons the game's are on (here the weak default: the shipped bindings) */
     CHECK(!strcmp(orre_button("L"), "ZL") && !strcmp(orre_button("R"), "ZR") && !strcmp(orre_button("A"), "A") &&
           !strcmp(orre_button("START"), "+") && !strcmp(orre_button("Z"), "R") && !strcmp(orre_button("/"), "/"),
           "orre_button: the default bindings");
+    original_buttons = 1;   /* (the Settings row "GameCube buttons") */
+    CHECK(!strcmp(orre_button("L"), "L") && !strcmp(orre_button("Z"), "Z") && !strcmp(orre_button("START"), "START"), "orre_button: the GameCube's names");
+    original_buttons = 0;
     /* a loading screen: opaque, its line gold up to the part done */
     OrreCanvas c = {0};
     orre_loading(&c, 1280, 720, "Preparing shaders", "This happens only on the first start and after new content.", "412 / 1768", 0.25);

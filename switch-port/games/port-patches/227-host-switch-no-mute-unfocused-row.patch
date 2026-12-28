@@ -1,0 +1,15 @@
+# why: Settings, Sound, Mute when unfocused is for a game in a window beside others. The Switch has none; the row is gone there, as in the launcher (switch.json).
+diff --git a/host/settings.c b/host/settings.c
+--- a/host/settings.c
++++ b/host/settings.c
+@@ -294,8 +294,10 @@ static const struct {
+     {COLO_SETTINGS_SOUND, "volumeMusic", "Music", "The game's music.", COLO_ROW_SLIDER},
+     {COLO_SETTINGS_SOUND, "volumeEffects", "Sound effects",
+      "Moves, Pokémon cries, menus, footsteps and the sounds around you.", COLO_ROW_SLIDER},
++#ifndef __SWITCH__   /* (no other windows there) */
+     {COLO_SETTINGS_SOUND, "muteUnfocused", "Mute when unfocused",
+      "Mutes the game's sound while another window is in front.", COLO_ROW_SWITCH},
++#endif
+     {COLO_SETTINGS_COOP, "coopRoom", "Online co-op",
+      "Open your active save as an online co-op room so a friend can join with a code. Local split-screen: press START on controller 2 in the field.", COLO_ROW_ACTION},
+     {COLO_SETTINGS_COOP, "coopPublic", "Public lobby",

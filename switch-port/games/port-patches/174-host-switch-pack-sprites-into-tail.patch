@@ -8,7 +8,7 @@
 diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 --- a/host/pokemonpacks.c
 +++ b/host/pokemonpacks.c
-@@ -446,22 +446,45 @@ static void extend_toc(int entry)
+@@ -464,22 +464,45 @@ static u8* grow_tail(u8* tail, u32* cap, u32 need)
  }
  
  #ifdef __SWITCH__
@@ -63,16 +63,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
  /* An archive with more entries: a bigger table of contents (retail's, then a longer list, the new records and their names),
   * the disc's entries after it, moved along by as much, then the new ones and the trailer again. */
  static void extend_archive(int entry, int sprite)
-@@ -492,12 +515,19 @@ static void extend_archive(int entry, int sprite)
-     /* the new entries' data, compressed as the game's are, after the disc's trailer */
-     u8* tail = NULL;
-     u32 tail_n = 0, at = n + delta, k = 0;
-+#ifdef __SWITCH__
-+    u32 tail_cap = 0;   /* (tail_add) */
-+#endif
-     for (int i = 0; i < npacked; i++) for (int s = 0; s < 2; s++) {
-         Packed* p = &packed[i];
-         u32 id = sprite == A_BODY ? p->body[s] : p->face[s];
+@@ -517,6 +540,10 @@ static void extend_archive(int entry, int sprite)
          if (!id) continue;
          const u8* data = p->asset[sprite + s];
          u32 raw_n = p->asset_n[sprite + s], stored_n = 0;
@@ -83,7 +74,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
          u8* stored = sprite_store(data, raw_n, &stored_n);
          if (!stored) continue;
          u32 place = align(tail_n, 0x20);
-@@ -506,6 +536,7 @@ static void extend_archive(int entry, int sprite)
+@@ -527,6 +554,7 @@ static void extend_archive(int entry, int sprite)
          memcpy(tail + place, stored, stored_n);
          tail_n = place + stored_n;
          free(stored);
@@ -91,7 +82,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
          u8* r = head + records + k * RECORD;
          memcpy(r, toc + first, RECORD);
          put32(r, id); put32(r + 4, at + place); put32(r + 8, raw_n); put32(r + 0xC, be32(toc + first + 0xC) | 0x80000000u);
-@@ -521,6 +552,10 @@ static void extend_archive(int entry, int sprite)
+@@ -542,6 +570,10 @@ static void extend_archive(int entry, int sprite)
              u16 sp = 0, fm = 0;
              const u8* data = id ? colo_pack_form_face_data(i, &raw_n, &sp, &fm) : NULL;
              if (!data || !raw_n) continue;
@@ -102,7 +93,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
              u8* stored = sprite_store(data, raw_n, &stored_n);
              if (!stored) continue;
              u32 place = align(tail_n, 0x20);
-@@ -529,6 +564,7 @@ static void extend_archive(int entry, int sprite)
+@@ -552,6 +584,7 @@ static void extend_archive(int entry, int sprite)
              memcpy(tail + place, stored, stored_n);
              tail_n = place + stored_n;
              free(stored);
@@ -110,7 +101,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
              u8* r = head + records + k * RECORD;
              memcpy(r, toc + first, RECORD);
              put32(r, id); put32(r + 4, at + place); put32(r + 8, raw_n); put32(r + 0xC, be32(toc + first + 0xC) | 0x80000000u);
-@@ -546,6 +582,10 @@ static void extend_archive(int entry, int sprite)
+@@ -569,6 +602,10 @@ static void extend_archive(int entry, int sprite)
              if (!id || (s && id == colo_pack_form_box_get_id(i, 0))) continue;
              const u8* data = colo_pack_form_box_body(i, s, &raw_n, &sp, &fm);
              if (!data || !raw_n) continue;
@@ -121,7 +112,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
              u8* stored = sprite_store(data, raw_n, &stored_n);
              if (!stored) continue;
              u32 place = align(tail_n, 0x20);
-@@ -554,6 +594,7 @@ static void extend_archive(int entry, int sprite)
+@@ -579,6 +616,7 @@ static void extend_archive(int entry, int sprite)
              memcpy(tail + place, stored, stored_n);
              tail_n = place + stored_n;
              free(stored);

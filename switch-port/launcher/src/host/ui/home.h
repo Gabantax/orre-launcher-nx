@@ -617,13 +617,7 @@ static void nui_fade(void)
 static void nui_pagebar(void)
 {
     if (skin_dialog) return;
-    if (page == P_JUKEBOX) {   /* (its column names it; the tabs are at the top left of the list) */
-        const char* const tab_name[3] = {T_jukebox_tab_music, T_jukebox_tab_sfx, T_jukebox_tab_favorites};
-        float tabs_w = 2 * 26;
-        for (int i = 0; i < 3; i++) tabs_w += text_width(F_BODY, tab_name[i]) + 4;
-        nui_now_playing(1230 - (UI_LIST_X + tabs_w + 40));
-        return;
-    }
+    if (page == P_JUKEBOX) return;   /* (its column names the page and the song; tabs, search and order are on this line) */
     nui_header(nui_page_title(page), 74);
     item(I_NAV, P_PLAY, 0, 0, 60 + text_width(F_LABEL, nui_page_title(page)), 60, 0);
     nui_now_playing(1230 - (60 + text_width(F_LABEL, nui_page_title(page)) + 60));
@@ -658,6 +652,7 @@ static void nui_draw(void)
     if (screen == 2) { if (nui.style == 1) lg_settings(age); else nui_settings(age); }
     else if (screen) { if (nui.style == 1) lg_menu(age); else nui_menu_allstars(age); }
     else nui_title(age);
+    if (screen == 2) rz_draw();   /* (randpage.h: the spoiler list over the Settings) */
     nui_focus_flush();
     if (age < 0.18f) fill(0, 0, 1280, 720, 0x000000, (int)(200 * (1 - age / 0.18f)));   /* a short fade between screens */
     nui_overlays();

@@ -8,10 +8,14 @@
 //
 // The patches and their places come from gx_switchbuttons_data.inc, made by switch-port/tools/switchbuttons/make.py:
 // our own drawings, in the two looks the games use. A picture is known by the hash texture packs name it by.
-// SMS_GX_SWITCH_BUTTONS=0 keeps the games' own buttons. Which button stands for which is the default bindings.txt.
+// SMS_GX_SWITCH_BUTTONS=0, or the Settings row "GameCube buttons" (colo_original_buttons_set, at any time): the games'
+// own buttons. The painted copy is made either way, so a change shows in the next frame. It is drawn only where a
+// picture shows a button (switchButtonsShown, port patch 233). Which button stands for which is the default bindings.txt.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <atomic>
 #include <vector>
 
 struct SwBtnAtlas {
@@ -27,17 +31,20 @@ struct SwBtnSpot {
 
 namespace gx {
 
-static bool enabled() {
-    static const bool on = [] {
+// set on the game's thread (its Settings screen), read on the GX thread
+static std::atomic<bool>& original() {
+    static std::atomic<bool> on([] {
         const char* e = getenv("SMS_GX_SWITCH_BUTTONS");
-        return !(e && e[0] == '0');
-    }();
+        return e && e[0] == '0';
+    }());
     return on;
 }
 
+// the games' own GameCube buttons are shown: here, in the button prompts (gx_prompts.cpp) and in the port's screens
+bool switchButtonsOriginal() { return original().load(std::memory_order_relaxed); }
+
 // Whether a menu picture with buttons has this size: asked before the data is hashed for switchButtonsPaint.
 bool switchButtonsSize(uint32_t w, uint32_t h) {
-    if (!enabled()) return false;
     for (const SwBtnAtlas& a : kSwBtnAtlases)
         if (a.w == w && a.h == h) return true;
     return false;
@@ -49,7 +56,6 @@ int switchButtonsScale() { return kSwBtnScale; }
 // times with the Switch buttons painted in, into out. False when it is none of the pictures with buttons.
 bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rgba, std::vector<uint8_t>& out) {
     const SwBtnAtlas* atlas = nullptr;
-    if (!enabled()) return false;
     for (const SwBtnAtlas& a : kSwBtnAtlases)
         if (a.hash == hash && a.w == w && a.h == h) atlas = &a;
     if (!atlas) return false;
@@ -120,4 +126,33 @@ bool switchButtonsPaint(uint64_t hash, uint32_t w, uint32_t h, const uint8_t* rg
     return true;
 }
 
+// Which picture with buttons this is (1 and up), 0: none.
+int switchButtonsPicture(uint64_t hash, uint32_t w, uint32_t h) {
+    int i = 0;
+    for (const SwBtnAtlas& a : kSwBtnAtlases) {
+        i++;
+        if (a.hash == hash && a.w == w && a.h == h) return i;
+    }
+    return 0;
+}
+
+// Whether the part u0..u1, v0..v1 (0..1 over the picture) of picture `pic` shows one of its buttons: at least a
+// quarter of the button lies in it, or a quarter of it is the button's.
+bool switchButtonsShown(int pic, float u0, float v0, float u1, float v1) {
+    const SwBtnAtlas& a = kSwBtnAtlases[pic - 1];
+    const float W = float(a.w * kSwBtnScale), H = float(a.h * kSwBtnScale);
+    const float x0 = u0 * W, x1 = u1 * W, y0 = v0 * H, y1 = v1 * H;
+    for (int s = a.first; s < a.first + a.count; s++) {
+        const SwBtnSpot& p = kSwBtnSpots[s];
+        const float ox = std::min(x1, float(p.x + p.w)) - std::max(x0, float(p.x));
+        const float oy = std::min(y1, float(p.y + p.h)) - std::max(y0, float(p.y));
+        if (ox <= 0 || oy <= 0) continue;
+        if (ox * oy * 4 >= float(p.w) * p.h || ox * oy * 4 >= (x1 - x0) * (y1 - y0)) return true;
+    }
+    return false;
+}
+
 }  // namespace gx
+
+extern "C" int colo_original_buttons(void) { return gx::switchButtonsOriginal(); }
+extern "C" void colo_original_buttons_set(int on) { gx::original().store(on != 0, std::memory_order_relaxed); }

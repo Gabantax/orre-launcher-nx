@@ -116,15 +116,20 @@ function gameSource(dirs) {
     : /\.(c|cc|cpp|h|hpp|inc)$/.test(e.name) ? [fs.readFileSync(path.join(d, e.name), 'latin1')] : []) : [];
   return dirs.flatMap(d => walk(path.join(GAME, d))).join('\n');
 }
-let battleVersion = 0;
-function gameDefines() {
-  const src = gameSource(['host', 'port_src', 'ext']);
+let battleVersion = 0, gameText = null;
+const gameTexts = () => gameText ??= gameSource(['host', 'port_src', 'ext']);
+function gameFlags() {
+  const src = gameTexts();
   const main = fs.readFileSync(path.join(SRC, 'main.js'), 'utf8');
   const body = (main.match(/function onlineFeatures\([\s\S]*?\n\}\n/) || die('no onlineFeatures in src/main.js'))[0];
   const flags = {};
   for (const m of body.matchAll(/^\s*(\w+): bytes\.includes\('((?:\\.|[^'\\])*)'\)/gm))
     flags[m[1]] = src.includes(m[2].replace(/\\(.)/g, '$1')) ? 1 : 0;
   for (const k of ['storyExtras']) if (!(k in flags)) die(`src/main.js onlineFeatures has no ${k} marker any more`);
+  return flags;
+}
+function gameDefines() {
+  const src = gameTexts(), flags = gameFlags();
   const num = (re, what) => Number((src.match(re) || die(`the game has no ${what}`))[1]);
   battleVersion = num(/#define COLO_BATTLE_VERSION (\d+)/, 'COLO_BATTLE_VERSION (host/battleversion.h)');
   return [...Object.entries(flags).map(([k, v]) => `#define LNC_GAME_${k.toUpperCase()} ${v}`),
@@ -335,7 +340,7 @@ function rangeLabel(id, v) {
 // The randomizer: one variable, COLO_RANDOMIZER=SEED:OPTIONS:GENERATIONS (src/randomizer.js environmentValue), from the
 // randomizer row, a seed and its option rows together, which launcher.c puts together at Play (lnc_rand). An option row
 // is there when the pinned game knows its bit (host/randomizer.c's OPT_*) and the Switch can give it what it needs:
-// Pokémon packs' own Pokémon and the fourth generation are made by the launcher on a PC from the disc.
+// Pokémon packs' own Pokémon and the later generations are made on a PC from the disc (sd-extras.js).
 const RZ = require(path.join(SRC, 'randomizer.js'));
 const randBits = [];
 function randomizerRow(r, base, read) {
@@ -354,12 +359,14 @@ function randomizerRow(r, base, read) {
   if (opt === undefined && gen === undefined) return undefined;   // not one of the randomizer's
   const src = fs.existsSync(path.join(GAME, 'host', 'randomizer.c')) ? fs.readFileSync(path.join(GAME, 'host', 'randomizer.c'), 'utf8') : '';
   const known = new Set([...src.matchAll(/\bOPT_\w+ = (\d+)/g)].map(m => Number(m[1])));
-  if (opt === RZ.PACKS) return 'Pokémon packs are made by the launcher on a PC';
   if (opt !== undefined && !known.has(opt)) return 'the pinned game does not know it';
   // the later ones: with their generation's Pokémon (sd-extras.js makes them on a PC), when the game takes later
   // generations; gen: the generation whose Pokémon row it needs (the fifth's are the sixth's row's: randomizer.js GEN56)
   if (gen !== undefined && gen > 4 && !src.includes('randomizer: later generations')) return 'the pinned game takes no later generations';
-  randBits.push({ id: r.id, bit: opt ?? gen, gen: gen === undefined ? 0 : gen === RZ.GENERATIONS.randomizerGen4 ? 4 : gen === RZ.GENERATIONS.randomizerGen7 ? 7 : gen > 4 ? 6 : 1 });
+  // (similar strength brings its choice's spread with it where the game knows it: randomizer.js plannedRun, main.js randomizerCapabilities)
+  const flags = gameFlags(), similar = r.id === 'randomizerSimilar' && RZ.plannedRun({ randomizer: true, randomizerSeed: '1', ...Object.fromEntries(Object.keys(RZ.OPTIONS).map(k => [k, true])) },
+    { spread: Boolean(flags.randomizerSpread), fullBand: Boolean(flags.randomizerFullBand) }).options & (RZ.SPREAD | RZ.FULL_BAND);
+  randBits.push({ id: r.id, bit: (opt ?? gen) | similar, gen: gen === undefined ? 0 : gen === RZ.GENERATIONS.randomizerGen4 ? 4 : gen === RZ.GENERATIONS.randomizerGen7 ? 7 : gen > 4 ? 6 : 1 });
   return { kind: 'switch', launcherOnly: true, keys: [], opts: [
     { value: 'false', raw: false, label: 'Off', env: '' }, { value: 'true', raw: true, label: 'On', env: '' }] };
 }
@@ -414,6 +421,12 @@ function sdRow(r, read) {
       : [{ value: 'false', label: 'Off', env: '' }, { value: 'true', label: 'On', env: '' }];
     return { kind: r.kind === 'select' ? 'select' : 'switch', launcherOnly: true, keys: [], opts };
   }
+  // (whose models the Pokémon have: launcher.c looks_files gives the game their files. A doll in place of models that are
+  // there is no choice here: the file with the 3DS models has them in it)
+  if (r.id === 'ownModels' || r.id === 'gen4Models') {
+    if (!read.has('COLO_POKEMON_LOOKS')) return 'the pinned game does not read COLO_POKEMON_LOOKS';
+    return { kind: 'select', launcherOnly: true, keys: [], opts: r.options.filter(o => o.value !== 'substitute').map(o => ({ value: o.value, label: o.label, env: '' })) };
+  }
   return undefined;
 }
 
@@ -463,7 +476,7 @@ function build() {
           if (r.button) tab.rows.push({ id: r.button.id, label: r.button.label, help: plus('', more.buttonHelp), group: r.group, kind: 'button', opts: rz.opts, def: 0, launcherOnly: true, keys: [] });
           continue;
         }
-        tab.rows.push({ id: r.id, label: r.label, help: r.help, group: r.group, kind: rz.kind, opts: rz.opts, def: d < 0 ? 0 : d, launcherOnly: rz.launcherOnly, keys: rz.keys });
+        tab.rows.push({ id: r.id, label: r.label, help: cfg.sdHelp[r.id] || r.help, group: r.group, kind: rz.kind, opts: rz.opts, def: d < 0 ? 0 : d, launcherOnly: rz.launcherOnly, keys: rz.keys });
         continue;
       }
       let options = r.kind === 'range' ? [] : r.options.slice();
@@ -523,6 +536,17 @@ function build() {
       // (greyed out unless another row has this value: enabledWhen { row: value }, as renderDependents does for the PC's)
       for (const [parent, value] of Object.entries(s.enabledWhen || {})) Object.assign(row, { keys: [], depOn: { parent, on: v => v === value } });
       if (at >= 0) tab.rows.splice(at + 1, 0, row); else if (bt >= 0) tab.rows.splice(bt, 0, row); else tab.rows.push(row);
+    }
+    // The randomizer's Your save (index.html's randomizer-save: its two buttons), after its rows: applying the settings to the
+    // save as a text row, whose value launcher.c says (Apply, Update or Remove, as renderer.js), and the spoilers' button.
+    const seedRow = tab.rows.find(r => r.id === 'randomizerSeed');
+    if (seedRow) {
+      const label = (html.match(/class="field randomizer-save"><span>([^<]*)</) || [])[1], spoilers = byId('randomizer-spoilers', 'button');
+      if (!label || !byId('randomizer-apply', 'button') || !spoilers) die('index.html has no randomizer-save field with its buttons any more');
+      let at = 0;
+      for (const [k, r] of tab.rows.entries()) if (r.group === seedRow.group) at = k + 1;
+      const row = (id, text, kind) => ({ id, label: text, help: (cfg.textRows[id] || {}).help || '', group: seedRow.group, kind, opts: seedRow.opts, def: 0, launcherOnly: true, keys: [] });
+      tab.rows.splice(at, 0, row('randomizer-apply', clean(label), 'text'), row('randomizer-spoilers', spoilers, 'button'));
     }
     // the tab tuned for the Switch: each setting held at its Switch value, until the override row (first) is on
     const L = cfg.locked;
@@ -684,7 +708,7 @@ function tileArt() {
 
 // ---------------------------------------------------------------- C
 const used = new Set([0x2605, 0x2606, 0x2640, 0x2642, 0x25B6, 0x2190, 0x2192, 0x2191, 0x2193, 0x2713, 0x00B7,
-  0x25B8, 0x25BE, 0x203A, 0x20BD, 0x2014]);   /* (the screen's own signs; ▸ ▾ › ₽ —: the Story editor's, storypage.h) */
+  0x25B8, 0x25BE, 0x203A, 0x20BD, 0x2014, 0x2026]);   /* (the screen's own signs; ▸ ▾ › ₽ — …: the Story editor's, storypage.h) */
 const q = s => { for (const ch of String(s)) if (ch.codePointAt(0) > 255) used.add(ch.codePointAt(0)); return qq(s); };
 const qq = s => '"' + String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
   .replace(/[^\x20-\x7e]/g, ch => [...Buffer.from(ch, 'utf8')].map(b => '\\' + b.toString(8).padStart(3, '0')).join('')) + '"';

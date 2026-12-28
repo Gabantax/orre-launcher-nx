@@ -27,7 +27,7 @@ typedef struct {
     TbItem* it; int nit;
     int16_t sp_index[TB_IDS], mv_index[TB_IDS], it_index[TB_IDS];   /* by id, or -1 */
 } TbGen;
-enum { TB_G3, TB_G4, TB_G6, TB_G7, TB_GFAIRY, TB_NGEN };
+enum { TB_G3, TB_G4, TB_G6, TB_G7, TB_GFAIRY, TB_GSAVE, TB_NGEN };   /* (TB_GSAVE: what a Pokémon of a save can hold, only items) */
 typedef struct {
     TbGen g[TB_NGEN];
     struct { int id; char name[32]; } balls[16]; int nballs;
@@ -88,11 +88,13 @@ int tb_party_levels(const char* dat_path, int xd, int* lo, int* hi);
  * Numbers are Colosseum's, as the team builder's data has them (XD's are turned into them). species 0: an empty slot. */
 #define TB_BOX 30
 typedef struct {
-    int species, level, item, friendship, ball, ability, hp, max_hp, egg, shiny, shadow, edited;
+    int species, raw, level, item, friendship, ball, ability, hp, max_hp, egg, shiny, shadow, edited;
     int moves[4], ups[4], ivs[6], evs[6];
-    uint32_t rnd, trainer;
+    uint32_t rnd, trainer;   /* (raw: the species as the game numbers it, a form as its row) */
     int variant;   /* the look its save forces on it (0-255), or -1 */
+    int size;      /* the size kept with it (hundredths), or -1: its personality's (tb_size_own) */
     uint16_t nick[TB_NICK]; int nnick;
+    int nature;   /* as the game has it: a mint's, else its personality's */
 } TbMon;
 typedef struct { char name[24]; TbMon mon[TB_BOX]; } TbBox;
 typedef struct {
@@ -101,6 +103,7 @@ typedef struct {
     TbMon party[TB_PARTY];
     TbBox* box;   /* nbox of them (malloc'd): the game's own, then the port's extra ones from the box files beside the save */
     int hero;     /* the hero it plays the story as (tb_hero_stamp) */
+    int randomized;   /* it is a randomizer run */
 } TbSave;
 /* 1 read, 0 no save there (or none with progress), -1 damaged (why) */
 int tb_save_read(const char* dat_path, int xd, TbSave* s, char* why, size_t why_n);
@@ -111,13 +114,21 @@ void tb_save_free(TbSave* s);
 #define TB_HERO_IDS {"wes", "brendan", "may", "red", "leaf", "michael"}
 int tb_hero_stamp(const uint8_t* plain, size_t n, int xd);
 
+/* ---- how big a Pokémon is drawn with Pokémon sizes on, in hundredths (pokemon-size.js) */
+#define TB_SIZE_MIN 30
+#define TB_SIZE_MAX 200
+int tb_size_own(uint32_t rnd);              /* the size a personality gives */
+const char* tb_size_name(int hundredths);   /* "Big" */
+
 /* ---- editing a Pokémon of the save (save-pokemon-edit.js applyEdit). -1 / 0 in a field: as it is. */
 typedef struct {
     int later_species, gen6_species, gen7_species, later_moves, gen6_moves, gen7_moves, fairy_type, hidden_abilities,
-        later_items, gen6_items, mega_items, z_items, gen7_items;   /* what the game takes (the PC's receiver) */
+        later_items, gen6_items, mega_items, z_items, gen7_items, gen6_stats;   /* what the game takes (the PC's receiver) */
 } TbReceiver;
+/* why a Pokémon of the save can't be given the item to hold (save-items.js problem), or NULL */
+const char* tb_hold_problem(const TbData* d, const TbReceiver* r, int item);
 typedef struct {
-    int species, level, nature, ball, friendship, ability, item, shiny;   /* Colosseum's numbers; -1 as it is */
+    int species, level, nature, ball, friendship, ability, item, shiny, size;   /* Colosseum's numbers, the size in hundredths; -1 as it is */
     int clear_item;
     char gender;                                                         /* 'M', 'F' */
     int nick_set, nnick; uint16_t nick[TB_NICK];
@@ -136,7 +147,23 @@ void tb_card_close(TbCard* c);
 /* area 0 the party (slot 0-5), 1 a box (box, slot 0-29). NULL: done (changed: a byte moved), else the reason */
 const char* tb_card_edit(TbCard* c, const TbData* d, const TbReceiver* r, int area, int box, int slot, int species, uint32_t rnd, uint32_t trainer,
                          const TbEdit* e, int* changed, char* err, size_t en);
+/* The forms an item changes this species (or form) into, its base first, and the item (forms.js changerOf): how many, 0 none */
+#define TB_FORMS 8
+int tb_form_choices(int species, const char** by, int out[TB_FORMS]);
+/* the Pokémon made its form `to` (one of those) in every copy that has it (forms.js changeForm): NULL when done */
+const char* tb_card_form(TbCard* c, const TbData* d, int area, int box, int slot, int species, uint32_t rnd, uint32_t trainer, int to);
 int tb_card_commit(TbCard* c, char* why, size_t why_n);   /* the changed copies, their banks' files, the .dat: 1 written */
+/* the randomizer's run in a save (src/randomizer.js runOf, applyRunToSave). options 0: the normal game */
+typedef struct { uint32_t seed; int options, gens; } TbRun;
+int tb_run_read(const char* dat_path, int xd, TbRun* run);   /* 0: no save the game would load */
+/* run into every copy (options 0: taken out), in memory only (tb_card_commit writes it). The Shadow Pokémon snagged under the old
+ * run keep their species: spoiler, the game's log (NULL: none), by_national[n] the game's species of National number n (0:
+ * unknown). How many were kept, or -1 (why): one's species can't be told */
+int tb_card_apply_run(TbCard* c, const TbRun* run, const char* spoiler, const uint16_t* by_national, int nnational, char* why, size_t why_n);
+/* whether the game wrote this spoiler log for exactly this run (spoilerMatches) */
+int tb_spoiler_matches(const char* spoiler, const TbRun* run);
+/* the game's species of each National number (out[0..n-1], 0 none): the first that has it. How many */
+int tb_by_national(const TbData* d, int xd, uint16_t* out, int n);
 int tb_species_in_game(int xd, int colosseum_id);   /* a species' number in the game's own (XD's are two on for the later generations) */
 
 /* ---- trading between the games' saves (trade-convert.js convert): one game's Pokémon bytes (row form) made the other's.
@@ -162,6 +189,9 @@ int tb_import_peek(const TbImport* im, int area, int box, int slot, TbImportInfo
 int tb_import_judge(const TbData* d, const TbImport* im, int area, int box, int slot, const TbReceiver* r, int to_xd, uint8_t* out,
                     char problems[][160], int max, char notes[][160], int* nnotes);   /* problems (0: out has its bytes) */
 void tb_import_save(const TbImport* im, TbSave* s);   /* the file as a save to look through (tb_save_free frees it)  */
+/* WISHMAKER Jirachi for a Colosseum save (wishmaker.js, bonus-disc.js builtIn): the same one for a trainer ID every time. 1: out has
+ * its bytes, shown what the page shows; 0: why */
+int tb_wishmaker(const TbData* d, const TbReceiver* r, uint32_t trainer_id, uint8_t out[0x138], TbMon* shown, char* why, size_t why_n);
 int tb_cap_evs(int evs[6]);   /* save-import.js judge's EV cap: over 510 in all, scaled down to 510 in place; returns the old total, 0 when untouched */
 
 /* ---- e-Reader cards (ecards.js list): the .raw dumps in a folder, in name order, with the levels the save has won */

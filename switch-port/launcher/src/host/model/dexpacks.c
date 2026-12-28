@@ -101,7 +101,9 @@ static void read_spec(DexPacks* p, int* cap, R* r)
         for (int a = 0; a < 6; a++) {
             const DexBlob b = blob(r);
             if (a == 0) m->model = b;
+            else if (a == 1) m->shiny_model = b;
             else if (a == 2) m->sprite = b;
+            else if (a == 3) m->shiny_sprite = b;
         }
     }
     if (r->bad && p->n) p->n--;   /* (the one cut short) */
@@ -114,13 +116,12 @@ static void read_form(DexPacks* p, int* cap, R* r)
     for (uint32_t i = 0; i < count && !r->bad; i++) {
         uint8_t h[4];
         take(r, h, 4);
-        const DexBlob model = blob(r);
-        blob(r);
+        const DexBlob model = blob(r), shiny = blob(r);
         if (r->bad) return;
         DexPackMon* m = add(p, cap);
         if (!m) { r->bad = 1; return; }
         m->id = m->base = be16(h); m->form = be16(h + 2);
-        m->model = model;
+        m->model = model; m->shiny_model = shiny;
     }
 }
 

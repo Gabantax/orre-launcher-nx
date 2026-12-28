@@ -20,10 +20,11 @@
 #include <string.h>
 #include "ws848.h"
 
-/* the screens' windows: the summary's pages; the PC's backdrop (0x18, opened with its menu, "Which would you like to
+/* the screens' windows: the summary's pages, a Shadow Pokemon's info page (0x55) and the page to learn a move (0x56)
+ * among them; the PC's backdrop (0x18, opened with its menu, "Which would you like to
  * access?", and open under the box too); the PC box; the P*DA (0x71: its frame, open under its menu, the Snag List, the
  * Strategy Memo and the e-mail); the world map (0xbd: its picture and markers as ws848_table.py's MAP_* say) */
-static const u32 kScreens[] = {0x53, 0x54, 0x57, 0x58, 0x18, 0x90, 0x8f, 0x71, 0xbd};
+static const u32 kScreens[] = {0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x18, 0x90, 0x8f, 0x71, 0xbd};
 
 static int s_tab, s_cam, s_seen;   /* the layout's values written; the camera's scale written; a screen's window found open since */
 
@@ -58,12 +59,27 @@ static int screen_open(int staying)
 
 #define CAMERA(a) ((a) == 0x80478B10u || (a) == 0x80478B12u)   /* lbl_80478B10, the 2D x scale */
 
+/* The summary's prompts (window 0x53): the B button's picture stands 28 columns before its word, whose item is as wide as
+ * "Back". A longer word is drawn about the same middle, so it ran over the button (user, 2026-12-28, "Zurück"): the button
+ * goes left by half of what the word is wider. From the word's own place, at 4:3 and 16:9. */
+#define PROMPT_B     0x802F0D34u   /* menu item 261: +2 x */
+#define PROMPT_BACK  0x802F8D2Cu   /* menu item 1431: +2 x, +6 width */
+#define MSG_BACK     0x1B5Eu
+extern u32 GSmsgGetRect(u32 key);
+static void place_back_button(void)
+{
+    const s32 word = (s32)(GSmsgGetRect(MSG_BACK) >> 16), room = (s16)rd16(PROMPT_BACK + 6);
+    const s32 over = word > room ? (word - room + 1) / 2 : 0;
+    wr16(PROMPT_B + 2, (u16)((s16)rd16(PROMPT_BACK + 2) - 28 - over));
+}
+
 /* writes the camera's scale (camera) or everything else: the 16:9 values (on) or the game's */
 static void set(int camera, int on)
 {
     int* const state = camera ? &s_cam : &s_tab;
     if (*state == on) return;
     *state = on;
+    if (!camera) wr16(PROMPT_B + 2, on ? 527 : 735);   /* (place_back_button's: the value the table knows) */
     int skipped = 0;
     for (int i = 0; i < WS848_ROWS; i++) {
         if (CAMERA(kWs848[i].addr) != camera) continue;
@@ -82,6 +98,7 @@ void colo_ws848_window_open(u32 id)
         set(0, 1);
         set(1, 1);
     }
+    if (id == 0x53) place_back_button();
 }
 
 /* A screen's last window closing: the layout's values go back at once. Whatever opens next (the party menu coming

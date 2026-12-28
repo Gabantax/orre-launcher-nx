@@ -19,6 +19,7 @@ static int pk_ec_page;
 static int pk_import;              /* import from a GBA save: 0 none, 1 choosing the file, 2 looking through it, 3 asking */
 static TbSave pksi;                /* the file as a save */
 static int pk_ipick[3];            /* the Pokémon picked from it: area (0 party), box, slot */
+static int pk_jirachi;             /* what is asked about (pk_import 3) is WISHMAKER Jirachi, not one of a file */
 static TbSave* pkv(void) { return pk_import >= 2 ? &pksi : pk_trade == 2 ? &pks2 : &pks; }
 static int pkv_state(void) { return pk_import >= 2 ? 1 : pk_trade == 2 ? pk2_state : pk_state; }
 /* pk_sel (declared in launcher.c): the focused slot: 0-5 the party, 100 + n the shown box's */
@@ -143,7 +144,7 @@ static void pk_receiver(TbReceiver* r)
     r->later_species = g4; r->later_moves = g4 || rules >= 4; r->later_items = rules >= 4;
     r->gen6_species = g6; r->gen6_moves = g6 || rules >= 6; r->gen6_items = rules >= 6;
     r->gen7_species = g7; r->gen7_moves = g7 || rules >= 7; r->gen7_items = rules >= 7;
-    r->mega_items = rules >= 6; r->z_items = rules >= 7; r->hidden_abilities = rules >= 6;
+    r->mega_items = rules >= 6; r->z_items = rules >= 7; r->hidden_abilities = r->gen6_stats = rules >= 6;
     r->fairy_type = row_on("fairyType") || rules >= 6;
 }
 
@@ -161,7 +162,7 @@ static void pk_edit_open(int sel)
     tp_vparty.n = 1;
     TbSet* s = &tp_vparty.sets[0];
     memset(s, 0, sizeof *s);
-    s->species = (int16_t)m->species; s->item = (int16_t)m->item; s->ability = (int16_t)m->ability; s->nature = (int16_t)(m->rnd % 25);
+    s->species = (int16_t)m->species; s->item = (int16_t)m->item; s->ability = (int16_t)m->ability; s->nature = (int16_t)m->nature;
     s->friendship = (int16_t)(m->friendship > 255 ? 255 : m->friendship); s->ball = (int16_t)m->ball; s->shiny = (uint8_t)m->shiny;
     for (int i = 0; i < 4; i++) s->moves[i] = (int16_t)m->moves[i];
     for (int i = 0; i < 6; i++) { s->evs[i] = (int16_t)m->evs[i]; s->ivs[i] = (int16_t)m->ivs[i]; }
@@ -173,11 +174,16 @@ static void pk_edit_open(int sel)
     memcpy(s->nick, m->nick, sizeof s->nick);
     tp_vlevel = m->level;
     pk_vmon = *m;
+    tp_vsize = tp_vsize_was = m->size;
+    tp_vsize_own = tb_size_own(m->rnd);
+    tp_form = m->species;
+    tp_nforms = row_on("generation6Pokemon") ? tb_form_choices(m->species, &tp_form_by, tp_forms) : 0;   /* (main.js formChoices) */
     pk_vplace[0] = sel < 100 ? 0 : 1; pk_vplace[1] = sel < 100 ? 0 : pk_box; pk_vplace[2] = sel < 100 ? sel : sel - 100;
     tp_open(1);
 }
 
-static void pk_save_edit(void)
+/* what the editor's Pokémon has other than the save's; 0: nothing */
+static int pk_edit_diff(TbEdit* out)
 {
     const TbSet* s = &tp_vparty.sets[0];
     const TbMon* m = &pk_vmon;
@@ -186,7 +192,7 @@ static void pk_save_edit(void)
     int any = 0;
     if (s->species != m->species) { e.species = s->species; any = 1; }
     if (tp_vlevel != m->level) { e.level = tp_vlevel; any = 1; }
-    if (s->nature != (int)(m->rnd % 25)) { e.nature = s->nature; any = 1; }
+    if (s->nature != m->nature) { e.nature = s->nature; any = 1; }
     const TbSpecies* sp = tb_species_any(&tp, m->species);
     char g[2];
     const int ng = tb_genders(sp ? sp->gender : 255, g);
@@ -204,25 +210,61 @@ static void pk_save_edit(void)
     if (mv_diff) { e.moves_set = 1; for (int i = 0; i < 4; i++) { e.move[i] = s->moves[i]; e.ups[i] = -1; } any = 1; }
     if (ev_diff) { e.evs_set = 1; for (int i = 0; i < 6; i++) e.evs[i] = s->evs[i]; any = 1; }
     if (iv_diff) { e.ivs_set = 1; for (int i = 0; i < 6; i++) e.ivs[i] = s->ivs[i]; any = 1; }
-    if (!any) { say("Nothing changed."); tp_modal = 0; focused_kind = -1; return; }
+    if (tp_vsize != m->size) { e.size = tp_vsize; any = 1; }
+    *out = e;
+    return any;
+}
+
+/* the save written: the dialogs closed, the save read again and the same slot shown, and said so when it can be read */
+static void pk_edited(const char* fmt, const char* a, const char* b)
+{
+    const int box = pk_box, sel = pk_sel;
+    while (tp_modal) tp_close();
+    pk_enter();
+    if (pk_state != 1) { say("Your save can't be read. Restore a backup from the Saves tab."); return; }
+    pk_box = box < pks.nbox ? box : 0; pk_sel = sel;
+    say(fmt, a, b);
+}
+
+static void pk_save_edit(void)
+{
+    const TbMon* m = &pk_vmon;
+    TbEdit e;
+    if (!pk_edit_diff(&e)) { say("Nothing changed."); tp_close(); return; }
     char why[240], err[240] = "";
     TbCard* c = pk_open(gm, why, sizeof why);
     if (!c) { say("%s", why); return; }
     TbReceiver r;
     pk_receiver(&r);
     int changed = 0;
-    const char* bad = tb_card_edit(c, &tp, &r, pk_vplace[0], pk_vplace[1], pk_vplace[2], tb_species_in_game(this_xd(), m->species), m->rnd, m->trainer,
+    const char* bad = tb_card_edit(c, &tp, &r, pk_vplace[0], pk_vplace[1], pk_vplace[2], m->raw, m->rnd, m->trainer,
                                    &e, &changed, err, sizeof err);
     if (bad) { tb_card_close(c); say("%s", bad); return; }   /* (nothing written: the editor stays open) */
     if (backup_saves("before-edit") < 0) { tb_card_close(c); say("The backup of your save failed: nothing was changed."); return; }
     if (!tb_card_commit(c, why, sizeof why)) { tb_card_close(c); say("%s", why); return; }
     tb_card_close(c);
     colo_log("launcher: pokémon page: edited %s box %d slot %d\n", pk_vplace[0] ? "box" : "party", pk_vplace[1], pk_vplace[2]);
-    const int box = pk_box, sel = pk_sel;
-    tp_modal = 0; focused_kind = -1;
-    pk_enter();
-    pk_box = box < pks.nbox ? box : 0; pk_sel = sel;
-    say("Saved to your save.");
+    pk_edited("Saved to your save.", "", "");
+}
+
+/* the editor's Form: the item's change (forms.js changeForm), written at once */
+static void pk_change_form(int to)
+{
+    const TbMon* m = &pk_vmon;
+    TbEdit e;
+    if (to == m->species) return;
+    if (pk_edit_diff(&e)) { say("Save your other changes first, then change its form."); return; }
+    char why[240], name[64];
+    TbCard* c = pk_open(gm, why, sizeof why);
+    if (!c) { say("%s", why); return; }
+    const char* bad = tb_card_form(c, &tp, pk_vplace[0], pk_vplace[1], pk_vplace[2], m->raw, m->rnd, m->trainer, to);
+    if (bad) { tb_card_close(c); say("%s", TR(bad)); return; }
+    if (backup_saves("before-edit") < 0) { tb_card_close(c); say("The backup of your save failed: nothing was changed."); return; }
+    if (!tb_card_commit(c, why, sizeof why)) { tb_card_close(c); say("%s", why); return; }
+    tb_card_close(c);
+    pk_utf8(m, name, sizeof name);
+    colo_log("launcher: pokémon page: form %d of %s box %d slot %d\n", to, pk_vplace[0] ? "box" : "party", pk_vplace[1], pk_vplace[2]);
+    pk_edited("%s is now %s.", name[0] ? name : tp_sname(&tp_vparty, m->species), tp_sname(&tp_vparty, to));
 }
 
 /* ---------------------------------------------------------------- trading between your own games' saves
@@ -252,6 +294,7 @@ static void pk_trade_start(void)
 static int pk_trade_back(void)
 {
     if (pk_ec) { pk_ec = 0; pk_refocus_on(I_PK_TRADE, 40); return 1; }
+    if (pk_import == 3 && pk_jirachi) { pk_jirachi = 0; pk_import = 1; pk_refocus_on(I_PK_TRADE, 25); return 1; }
     if (pk_import == 3) {   /* (on the Pokémon picked: pk_ipick, area box slot) */
         pk_import = 2; pk_box = pk_ipick[1]; pk_sel = pk_ipick[0] ? 100 + pk_ipick[2] : pk_ipick[2];
         pk_refocus_on(I_PK_SLOT, pk_sel);
@@ -463,7 +506,7 @@ static void pk_import_close(void)
 {
     pk_import_free();
     tb_save_free(&pksi);
-    pk_import = 0; pk_goto(pk_trade);
+    pk_import = pk_jirachi = 0; pk_goto(pk_trade);
 }
 
 static void pk_import_list(void)
@@ -521,16 +564,59 @@ static void pk_import_pick(int sel)
     pk_import = 3; pk_refocus();
 }
 
+/* WISHMAKER Jirachi (main.js receive-jirachi-colosseum): the Bonus Disc's gift as the launcher knows it (the disc itself gives the
+ * same one, so it isn't asked for), one for each trainer ID: those given one are kept beside the launcher's settings. */
+#define PK_JIRACHI_GIVEN ORRE_DIR "/jirachi-trainers.txt"
+static TbMon pk_jmon;
+static int pk_jirachi_given(void)
+{
+    char line[24];
+    int given = 0;
+    FILE* f = fopen(PK_JIRACHI_GIVEN, "r");
+    while (f && fgets(line, sizeof line, f)) given |= strtoul(line, NULL, 10) == pks.trainer_id;
+    if (f) fclose(f);
+    if (given) say("This save has already been given WISHMAKER Jirachi. You can only receive one per save.");
+    return given;
+}
+static void pk_jirachi_ask(void)
+{
+    if (!tp_ready()) { say("%s", tp_why); return; }
+    if (pk_jirachi_given()) return;
+    TbReceiver r; pk_receiver(&r);
+    char why[200];
+    if (!tb_wishmaker(&tp, &r, pks.trainer_id, pk_ibytes, &pk_jmon, why, sizeof why)) { say("%s", TR(why)); return; }
+    snprintf(pk_inotes[0], sizeof pk_inotes[0], "%s", TR("The Bonus Disc's gift, made as the disc makes it. One per save."));
+    pk_nnotes = 1;
+    pk_jirachi = 1; pk_import = 3; pk_refocus();
+}
+/* what the import's writing came to (g: tb_card_give's) */
+static void pk_jirachi_done(int g, int area, int box, int slot)
+{
+    if (g == 2) { say("This save has already been given WISHMAKER Jirachi. You can only receive one per save."); return; }
+    if (!g) { say("Your party and PC boxes are full: make room for Jirachi, then try again."); return; }
+    FILE* f = fopen(PK_JIRACHI_GIVEN, "ab");
+    if (f) { fprintf(f, "%u\n", (unsigned)pks.trainer_id); fclose(f); }
+    else colo_log("launcher: can't write %s\n", PK_JIRACHI_GIVEN);
+    char where[64];
+    if (area) snprintf(where, sizeof where, TRF("your PC, box %d"), box + 1); else snprintf(where, sizeof where, "%s", TR("your party"));
+    pk_read_as(1);
+    pk_import_close();   /* (to the page, on Jirachi) */
+    pk_box = box; pk_sel = area ? 100 + slot : slot;
+    pk_refocus_on(I_PK_SLOT, pk_sel);
+    say("JIRACHI is in %s, holding a %s.", where, tp_iname(NULL, pk_jmon.item));
+}
+
 static void pk_import_do(void)
 {
     char why[200];
     TbCard* c = pk_open(gm, why, sizeof why);
     if (!c) { say("%s", why); return; }
     if (backup_saves("before-import") < 0) { tb_card_close(c); say("The backup of your save failed: nothing was imported."); return; }
-    int a, b, s;
+    int a = 0, b = 0, s = 0;
     const int g = tb_card_give(c, pk_ibytes, &a, &b, &s);
     if (g == 1 && !tb_card_commit(c, why, sizeof why)) { tb_card_close(c); say("%s", why); return; }
     tb_card_close(c);
+    if (pk_jirachi) { pk_jirachi_done(g, a, b, s); return; }
     if (g == 2) say("That Pokémon is already in your save.");
     else if (!g) say("Your party and PC boxes are full: make room first.");
     else { say("Imported. It is in %s.", a == 0 ? TR("your party") : TR("a PC box")); pk_read_as(1); }
@@ -638,6 +724,7 @@ static void pk_activate(int kind, int arg, int dir)
         else if (arg >= 50 && arg < 60) pk_ec_pick(pk_ec_page * 7 + arg - 50);
         else if (arg == 20) pk_import_list();
         else if (arg == 23) pk_import_do();
+        else if (arg == 25) pk_jirachi_ask();
         else if (arg >= 30 && arg < 46) pk_import_file(arg - 30);
         else if (arg == 1) pk_trade_confirm();
         else pk_trade_start();
@@ -713,7 +800,7 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
     static const char* const STAT[6] = {"HP", "Attack", "Defense", "Sp. Atk", "Sp. Def", "Speed "};   /* (a space after: its own line in the language file, the stat is Initiative, not the settings' Speed = Tempo) */
     const float half = (w - 24) / 2, sy = y + 112;
     TbSet set; memset(&set, 0, sizeof set);
-    set.species = (int16_t)m->species; set.nature = (int16_t)(m->rnd % 25);
+    set.species = (int16_t)m->species; set.nature = (int16_t)m->nature;
     for (int v = 0; v < 6; v++) { set.ivs[v] = (int16_t)m->ivs[v]; set.evs[v] = (int16_t)m->evs[v]; }
     int have[6] = {0};
     if (sp) tb_stats(sp->stats, &set, m->level, have);
@@ -748,7 +835,7 @@ static void pk_detail(const TbMon* m, float x, float y, float w)
     const TbItem* it = m->item ? tb_item_any(&tp, m->item) : NULL;
     const char* ability = "—";
     for (int a = 0; sp && a < sp->nab; a++) if (sp->ab[a].slot == m->ability) ability = dl_show_as(DL_ABILITY, sp->ab[a].name);
-    char nature[64]; tp_nature((int)(m->rnd % 25), nature, sizeof nature);
+    char nature[64]; tp_nature(m->nature, nature, sizeof nature);
     const char* ball = "—";
     for (int b = 0; b < tp.nballs; b++) if (tp.balls[b].id == m->ball) ball = dl_show_as(DL_ITEM, tp.balls[b].name);
     char fr[16]; snprintf(fr, sizeof fr, "%d", m->friendship);
@@ -787,11 +874,12 @@ static void draw_pokemon(void)
         if (!pk_nfiles) text(F_BODY, x, top + 150, C->muted, 255, LEFT, "No files there yet.");
         for (int k = 0; k < pk_nfiles; k++) button(I_PK_TRADE, 30 + k, x + (k % 2) * 400, top + 150 + (k / 2) * 60, 380, 48, pk_files[k], 1);
         pk_corner(sx, sw, top, 22, "Cancel");
+        if (!this_xd()) button(I_PK_TRADE, 25, sx + sw - 32 - 150 - 20 - 260, top - 4, 260, 38, "WISHMAKER Jirachi", 1);
         return;
     }
     if (pk_import == 3) {
         text(F_BODY, x, top + 50, C->label, 255, LEFT, "Copy this Pokémon into your save? Your save is backed up first.");
-        pk_brief(x, top + 90, (sw - 64 - 40) / 2, "From the file", pk_mon(pk_ipick[0] == 0 ? pk_ipick[2] : 100 + pk_ipick[2]));
+        pk_brief(x, top + 90, (sw - 64 - 40) / 2, pk_jirachi ? "From the Bonus Disc" : "From the file", pk_jirachi ? &pk_jmon : pk_mon(pk_ipick[0] == 0 ? pk_ipick[2] : 100 + pk_ipick[2]));
         for (int k = 0; k < pk_nnotes; k++) text_wrap(F_SMALL, x + (sw - 64) / 2 + 20, top + 100 + k * 56, (sw - 64) / 2 - 20, C->label, 255, pk_inotes[k], 1);
         solid(I_PK_TRADE, 23, x, top + 370, 260, 48, "Import");
         button(I_PK_TRADE, 24, x + 280, top + 370, 140, 48, "Back", 1);

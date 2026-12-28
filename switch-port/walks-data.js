@@ -89,4 +89,49 @@ function walksFile(rom, motionsFile = null, log = () => {}) {
   return { bytes: Buffer.concat([head, ...blobs]), count: rows.length, shared: rows.length - blobs.length, failed };
 }
 
-module.exports = { VERSION, walksFile, clipBytes, walkBytes };
+// ---- The Pokémon that follows the player in the game: its walk and run, orre-launcher/generations/pokemon-walks.bin (the game's
+// COLO_POKEMON_WALKS, host/follower.c), once for both games: a model is found by its skeleton, whichever game or generations
+// file it is in. As the PC launcher makes it (main.js walkModels, src/walk-pool.js) from every model the discs have and, with
+// the 3DS models, every later Pokémon's and form's. The game finds the redrawn models (tools/pkxstrip) too: their joints stay.
+// The newest launcher's (this checkout's src, as makePronouns): the file's format is the game's, the walks get better with it.
+const FOLLOW_SRC = path.join(__dirname, '..', 'src');
+
+// Every model the game may show, as main.js walkModels lists them. `models`: the 3DS models' folder, or null
+function followJobs(discs, models) {
+  const pokedex = require(path.join(FOLLOW_SRC, 'pokedex.js')).create(), packs = require(path.join(FOLLOW_SRC, 'pokemon-packs.js'));
+  const jobs = [];
+  const add = job => { if (fs.existsSync(job.file)) jobs.push(job); };
+  for (const rom of discs) {
+    const archives = new Set();   // (each disc's own: XD has models of its own under Colosseum's file names)
+    for (const { national, forms } of pokedex.list(rom)) for (const { id } of forms || []) {
+      const archive = pokedex.archive(rom, national, id);
+      if (!archives.has(archive)) { archives.add(archive); jobs.push({ rom, archive, national }); }
+    }
+  }
+  for (const name of models ? fs.readdirSync(models).filter(each => /^\d+$/.test(each)) : []) {
+    const folder = path.join(models, name), national = Number(name);
+    add({ file: path.join(folder, packs.FILES.model), national });
+    add({ file: path.join(folder, packs.FILES.femaleModel), national, female: true });
+    add({ file: path.join(folder, packs.FILES.formModel), national, form: 1 });
+    for (const { id } of packs.formLooks(folder))
+      if (!id.endsWith(':shiny')) add({ file: packs.formModelFile(folder, id), national, ...packs.formNumber(folder, id) });
+  }
+  return jobs;
+}
+
+// Writes `out`; { made, problems, kept }: made and not made, and how many skeletons the file has. `motions` as walksFile's motionsFile
+async function followWalks({ discs, models = null, motions = null, out, onProgress = null }) {
+  const { keepParallel } = require(path.join(FOLLOW_SRC, 'walk-pool.js'));
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pokemon-walks-'));
+  try {
+    const made = path.join(folder, 'pokemon-walks.bin');
+    const result = await keepParallel({ jobs: followJobs(discs, models), folder, motions, out: made, onProgress });
+    if (!result.kept) throw new Error('no Pokémon had a walk made');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.copyFileSync(made, `${out}.part`);
+    fs.renameSync(`${out}.part`, out);
+    return result;
+  } finally { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }); }
+}
+
+module.exports = { VERSION, walksFile, clipBytes, walkBytes, followJobs, followWalks };

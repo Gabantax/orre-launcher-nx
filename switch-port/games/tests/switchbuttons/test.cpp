@@ -17,7 +17,13 @@ static std::vector<uint8_t> patch(const SwBtnSpot& sp, bool* exact) {
 }
 
 int main(int argc, char** argv) {
+    // SMS_GX_SWITCH_BUTTONS=0 starts with the games' own buttons; the Settings row turns them either way
     const bool off = argc > 1 && !strcmp(argv[1], "off");
+    CHECK(gx::switchButtonsOriginal() == off, "the start value");
+    colo_original_buttons_set(!off);
+    CHECK(gx::switchButtonsOriginal() == !off && colo_original_buttons() == !off, "turned over while the game runs");
+    colo_original_buttons_set(off);
+    CHECK(gx::switchButtonsOriginal() == off, "and back");
     const int k = kSwBtnScale;
     int nspots = 0;
     std::vector<bool> used(sizeof kSwBtnSpots / sizeof kSwBtnSpots[0]);
@@ -25,12 +31,11 @@ int main(int argc, char** argv) {
         // the game's picture stands in as one opaque colour: what is left of it and what is painted is then plain to see
         std::vector<uint8_t> in(size_t(a.w) * a.h * 4), out;
         for (size_t i = 0; i < in.size(); i += 4) in[i] = 10, in[i + 1] = 200, in[i + 2] = 30, in[i + 3] = 255;
-        CHECK(gx::switchButtonsSize(a.w, a.h) == !off, "size %ux%u known: %d", a.w, a.h, !off);
-        const bool did = gx::switchButtonsPaint(a.hash, a.w, a.h, in.data(), out);
-        CHECK(did == !off, "picture %016llx painted: %d", (unsigned long long)a.hash, did);
+        CHECK(gx::switchButtonsSize(a.w, a.h) , "size %ux%u known", a.w, a.h);
+        // (painted whether they are shown or not: the Settings row changes that while the picture stays uploaded)
+        CHECK(gx::switchButtonsPaint(a.hash, a.w, a.h, in.data(), out), "picture %016llx painted", (unsigned long long)a.hash);
         CHECK(!gx::switchButtonsPaint(a.hash + 1, a.w, a.h, in.data(), out), "another hash is left alone");
         CHECK(!gx::switchButtonsPaint(a.hash, a.w + 1, a.h, in.data(), out), "another size is left alone");
-        if (off) continue;
         gx::switchButtonsPaint(a.hash, a.w, a.h, in.data(), out);
         const int W = a.w * k, H = a.h * k;
         CHECK(out.size() == size_t(W) * H * 4, "output size");
@@ -71,14 +76,14 @@ int main(int argc, char** argv) {
     {   // a see-through texel's colour must not darken its neighbour's edge
         const SwBtnAtlas& a = kSwBtnAtlases[0];
         std::vector<uint8_t> in(size_t(a.w) * a.h * 4, 0), out;
-        if (!off) {
+        {
             in[0] = 255, in[1] = 255, in[2] = 255, in[3] = 255;
             gx::switchButtonsPaint(a.hash, a.w, a.h, in.data(), out);
             const uint8_t* o = &out[(size_t(1) * a.w * k + 2) * 4];   // between the white texel and a clear one
             CHECK(o[3] > 0 && o[3] < 255 && o[0] == 255, "edge keeps its colour (got %d %d %d %d)", o[0], o[1], o[2], o[3]);
         }
     }
-    if (!off) for (size_t s = 0; s < used.size(); s++) CHECK(used[s], "spot %zu belongs to a picture", s);
+    for (size_t s = 0; s < used.size(); s++) CHECK(used[s], "spot %zu belongs to a picture", s);
     // the PC box (L and R beside the box's name) on the US disc and in the language packs, whose picture is another
     // (German: the GameCube's L and R stayed, 2026-12-27): the same buttons at the same places
     const SwBtnAtlas* us = nullptr;
@@ -89,6 +94,24 @@ int main(int argc, char** argv) {
         if (!us) us = found;
         CHECK(found && us && found->first == us->first, "the PC box's picture %016llx has the US disc's buttons", (unsigned long long)box);
     }
-    printf("%s: %zu pictures, %d buttons%s\n", fails ? "FAIL" : "PASS", sizeof kSwBtnAtlases / sizeof kSwBtnAtlases[0], nspots, off ? " (switched off)" : "");
+    // which parts of a picture are drawn with the painted copy (port patch 233): the PC box's buttons, and not its grass
+    // and water tiles, whose neighbours in the picture came through at their edges (blue lines in the grid, 2026-12-28)
+    const int box = gx::switchButtonsPicture(0x473dd8e84cb9d101ull, 558, 601);
+    CHECK(box > 0 && !gx::switchButtonsPicture(1, 558, 601) && !gx::switchButtonsPicture(0x473dd8e84cb9d101ull, 558, 600), "the PC box's picture has a number");
+    if (box > 0) {
+        auto shown = [&](float x, float y, float w, float h) { return gx::switchButtonsShown(box, x / 558, y / 601, (x + w) / 558, (y + h) / 601); };
+        CHECK(!shown(226, 190, 64, 64) && !shown(226, 254, 64, 64) && !shown(226, 318, 64, 64), "the box's ground tiles show no button");
+        CHECK(!shown(250, 132, 24, 28) && !shown(267, 160, 24, 28), "the box's arrows show no button");
+        CHECK(!shown(-1, -1, 0, 0) && !shown(600, 700, 20, 20), "nothing outside the picture");
+        CHECK(shown(0, 0, 558, 601), "the whole picture shows its buttons");
+        const SwBtnAtlas& a = kSwBtnAtlases[box - 1];
+        for (int s = a.first; s < a.first + a.count; s++) {
+            const SwBtnSpot& p = kSwBtnSpots[s];
+            const float x = p.x / 2.f, y = p.y / 2.f, w = p.w / 2.f, h = p.h / 2.f;
+            CHECK(shown(x, y, w, h) && shown(x + 1, y + 1, w - 2, h - 2) && shown(x - 4, y - 4, w + 8, h + 8), "spot %d shows a button", s);
+            CHECK(!shown(x - 7, y, 8, h), "a part that only touches spot %d does not", s);
+        }
+    }
+    printf("%s: %zu pictures, %d buttons%s\n", fails ? "FAIL" : "PASS", sizeof kSwBtnAtlases / sizeof kSwBtnAtlases[0], nspots, off ? " (started with the GameCube's)" : "");
     return fails != 0;
 }

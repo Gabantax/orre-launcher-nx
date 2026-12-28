@@ -640,8 +640,12 @@ __attribute__((weak)) const char* colo_pad_button_label(const char* game_button)
     return NULL;
 }
 
+/* the Settings row "GameCube buttons" (gx_switchbuttons.cpp) */
+__attribute__((weak)) int colo_original_buttons(void) { return 0; }
+
 const char* orre_button(const char* game_button)
 {
+    if (colo_original_buttons()) return game_button;
     static const char* const game[] = {"A", "B", "X", "Y", "Z", "L", "R", "START"};
     for (size_t i = 0; i < sizeof game / sizeof game[0]; i++)
         if (!strcmp(game_button, game[i])) {

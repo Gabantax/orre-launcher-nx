@@ -1,0 +1,150 @@
+# why: Michael's hair is tucked under the Santa hat by moving his model's vertices round each draw. On the Switch the GX thread reads them after the draw has returned, so it saw them moved back and the hair stood through the hat. There it stays tucked while the hats are on, and a file's vertices are put back with its last hat. The clock, asked for every model drawn, is read once a second.
+diff --git a/host/santahat.cpp b/host/santahat.cpp
+--- a/host/santahat.cpp
++++ b/host/santahat.cpp
+@@ -15,6 +15,9 @@
+ extern "C" {
+ void HSD_JObjSetupMatrixSub(gptr joint);
+ gptr HSD_CObjGetCurrent(void);
++#ifdef __SWITCH__
++u32 VIGetRetraceCount(void);
++#endif
+ gptr HSD_CObjGetViewingMtxPtr(gptr camera);
+ void HSD_StateInvalidate(u32 flags);
+ void __real_HSD_JObjDispAll(gptr root, gptr view, u32 pass, u32 mode);
+@@ -35,7 +38,15 @@ namespace {
+ bool christmas()
+ {
+     static SantaHatCalendar calendar(getenv("COLO_SANTA_HATS"));
++#ifdef __SWITCH__   /* (asked for each model drawn: the clock is a call to the system there, so once a second is enough) */
++    static u32 asked;
++    static bool on;
++    const u32 now = VIGetRetraceCount() / 60 + 1;
++    if (now != asked) { asked = now; on = calendar.enabled(time(nullptr)); }
++    return on;
++#else
+     return calendar.enabled(time(nullptr));
++#endif
+ }
+ 
+ struct Vec {
+@@ -91,6 +102,35 @@ struct Hat {
+ std::unordered_multimap<gptr, Hat> hats;
+ bool drawingAfterimage;
+ 
++#ifdef __SWITCH__
++// sms_gx's GX thread reads the vertices after the draw has returned here, so tucking the hair only round a draw
++// would be undone before it is read: it stays tucked while the hats are on.
++bool s_tucked;
++void keepHair(bool want)
++{
++    if (s_tucked == want) return;
++    s_tucked = want;
++    for (const auto& entry : hats) entry.second.tuck(want);
++}
++// The model's file may be drawn by another model, now or later: with its last hat the hair is as it was.
++void drop(gptr root)
++{
++    auto range = hats.equal_range(root);
++    std::vector<Hat> gone;
++    for (auto it = range.first; it != range.second; ++it) gone.push_back(std::move(it->second));
++    hats.erase(range.first, range.second);
++    if (!s_tucked) return;
++    for (const Hat& hat : gone) {
++        bool shared = hat.hair.empty();
++        for (const auto& entry : hats)
++            shared = shared || (!entry.second.hair.empty() && entry.second.hair.front().address == hat.hair.front().address);
++        if (!shared) hat.tuck(false);
++    }
++}
++#else
++void drop(gptr root) { hats.erase(root); }
++#endif
++
+ // FNV over each HSD_Joint's nine rotation, scale and translation words, in
+ // GSmodelGetPart order. Texture swaps and shiny recolours preserve this key.
+ u32 signature(gptr desc, u32 hash = 2166136261u)
+@@ -143,6 +183,12 @@ void fit_hair(gptr root, Hat& hat)
+         rd16(attr+18) != 12 || rd32(attr+24) != GX_VA_NRM) return;
+     gptr pos = rd32(attr+20), end = rd32(attr+44);
+     if (!pos || end <= pos || end-pos > 2048*12) return;
++#ifdef __SWITCH__   /* (the same vertices as another model's, tucked already: its originals) */
++    for (const auto& entry : hats) {
++        const auto& hair = entry.second.hair;
++        if (!hair.empty() && hair.front().address >= pos && hair.front().address < end) { hat.hair = hair; return; }
++    }
++#endif
+     for (gptr v = pos; v+12 <= end; v += 12) {
+         Vec p{rdf32(v), rdf32(v+4), rdf32(v+8)};
+         Vec original = p;
+@@ -153,12 +199,15 @@ void fit_hair(gptr root, Hat& hat)
+         else continue;
+         hat.hair.push_back({v, original, p});
+     }
++#ifdef __SWITCH__
++    if (s_tucked) hat.tuck(true);
++#endif
+ }
+ 
+ void attach(gptr root, u32 key)
+ {
+     if (!root) return;
+-    hats.erase(root);
++    drop(root);
+     auto fit = std::lower_bound(std::begin(fits), std::end(fits), key,
+                                 [](const Fit& f, u32 k) { return f.signature < k; });
+     for (; fit != std::end(fits) && fit->signature == key; ++fit) {
+@@ -267,7 +316,7 @@ void __wrap_GSmodelEnableAnimBlend(gptr model)
+ #if COLO_XD
+ void __wrap_GSmodelDisableAnimBlend(gptr model)
+ {
+-    hats.erase(blend_root(model));
++    drop(blend_root(model));
+     __real_GSmodelDisableAnimBlend(model);
+ }
+ 
+@@ -277,8 +326,8 @@ gptr __wrap_GSmodelFree(gptr model)
+ #endif
+ {
+     if (model && !hats.empty()) {
+-        hats.erase(model_root(model));
+-        hats.erase(blend_root(model));
++        drop(model_root(model));
++        drop(blend_root(model));
+     }
+     return __real_GSmodelFree(model);
+ }
+@@ -289,6 +338,9 @@ gptr __wrap_GSmodelFree(gptr model)
+ // returning to the game. The original and blend skeletons share the array.
+ u32 colo_xd_run_fifo(const void* data, u32 size)
+ {
++#ifdef __SWITCH__   /* (keepHair) */
++    return GXPC_FifoRun(data, size);
++#endif
+     if (hats.empty() || !christmas()) return GXPC_FifoRun(data, size);
+     for (const auto& entry : hats) entry.second.tuck(true);
+     u32 used = GXPC_FifoRun(data, size);
+@@ -317,6 +369,9 @@ void colo_draw_afterimage(gptr model, u32 flags)
+ 
+ void __wrap_HSD_JObjDispAll(gptr root, gptr view, u32 pass, u32 mode)
+ {
++#ifdef __SWITCH__
++    if (!hats.empty()) keepHair(christmas());
++#endif
+     if (!root || hats.empty() || !christmas())
+         return __real_HSD_JObjDispAll(root, view, pass, mode);
+     auto range = hats.equal_range(root);
+@@ -324,9 +379,13 @@ void __wrap_HSD_JObjDispAll(gptr root, gptr view, u32 pass, u32 mode)
+     if (range.first == range.second || (rd32(root+0x14) & 0x10))
+         return __real_HSD_JObjDispAll(root, view, pass, mode);
+     // Colosseum draws directly. XD also has unbuffered draws.
++#ifdef __SWITCH__   /* (keepHair) */
++    __real_HSD_JObjDispAll(root, view, pass, mode);
++#else
+     range.first->second.tuck(true);
+     __real_HSD_JObjDispAll(root, view, pass, mode);
+     range.first->second.tuck(false);
++#endif
+     if (drawingAfterimage || pass != 1 || view || mode) return;
+     gptr camera = HSD_CObjGetCurrent();
+     if (!camera) return;

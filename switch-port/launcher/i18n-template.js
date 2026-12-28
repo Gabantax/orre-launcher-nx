@@ -40,7 +40,7 @@ const hasWord = s => /\p{L}{2}/u.test(s.replace(/%[-+ #0]*[\d*]*(\.[\d*]+)?[hljz
 // calls whose strings are never shown
 const HIDDEN = new Set(['colo_log', 'fopen', 'strcmp', 'strncmp', 'strcasecmp', 'strncasecmp', 'strstr', 'strchr', 'getenv', 'setenv', 'gpath', 'se_path',
   'row_on', 'row_value', 'sscanf', 'strtok', 'opendir', 'mkdir', 'remove', 'printf', 'fprintf', 'sizeof', '__asm__', 'logmsg', 'SDL_SetHint',
-  'PKNAME', 'game_name', '_Static_assert', 'bake_fnv', 'jb_disc_has']);   // (jb_disc_has: words the Jukebox looks for in a song's name)   // (a game's names: the player's language pack has them, model/words.h)
+  'PKNAME', 'game_name', '_Static_assert', 'bake_fnv', 'jb_disc_has', 'apply_pair']);   // (jb_disc_has: words the Jukebox looks for in a song's name; apply_pair: host/cheats.c's log)   // (a game's names: the player's language pack has them, model/words.h)
 function looksLikeText(s) {
   if (!/\p{L}{2}/u.test(s.replace(/%[-+ #0]*[\d*]*(\.[\d*]+)?[hljztL]*[a-zA-Z]/g, ''))) return false;
   if (/COLO_|SMS_|^\/|^--|\\|\{"|":|^#|<\/|^\.\w+$/.test(s)) return false;
