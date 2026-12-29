@@ -48,6 +48,7 @@ void colo_horizon_io_end(void);
 
 /* the console's state, polled by the game's retrace: docked or handheld, focus, exit request */
 int colo_horizon_docked(void);
+int colo_horizon_tap_on(void);   /* Switch Frame Tap is on (frametap.h), a viewer there or not */
 int colo_horizon_poll(void);   /* 0: the system asks the game to close */
 /* the log file (written by a thread of its own, not by whoever logs) and the playing clock's keeper; main, first */
 void colo_horizon_background(int log_to_sd);

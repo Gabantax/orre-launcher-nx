@@ -960,18 +960,14 @@ void colo_horizon_io_begin(void)
     }
 }
 static int console_docked(void);   /* (below) */
-/* The clocks follow the console: the dock's clocks (GPU 768 MHz, memory 1600 MHz) only in the dock on a power supply that carries
- * them, as the system itself decides; handheld always the handheld ones, also with docked drawing chosen (the user,
- * 2026-12-07; until then docked drawing in the hand had the dock's clocks, as asked 2026-11-25). */
-static int console_powered(void);
-/* (the user, 2026-12-23: the dock's clocks also while Switch Frame Tap has a viewer, in the hand: the game then draws the
- * dock's picture, 1080p at 2x, frametap.h. tap_now: colo_horizon_poll. With a viewer the dock's clocks come on the
- * battery too (the user, the same day: 460.8 MHz without a power supply was "no change", 1080p needs the 768); in the
- * dock itself the power rule stays.) */
+/* The clocks (the user, 2026-12-29): in the dock, or with Switch Frame Tap on (frametap.h colo_frame_tap_on: with the
+ * launcher's row on, also before a viewer is there; the game then draws the dock's picture, 1080p at 2x), the GPU at the
+ * dock's 768 MHz, on the battery too; else 384. The memory's clock is the system's own, never set here (it was put to
+ * 1600 MHz with a viewer, which the user didn't want). tap_now: colo_horizon_poll. */
 static volatile int tap_now;
 static int dock_wanted(void) { return console_docked() || tap_now; }
-static int clock_docked(void) { return console_docked(); }
-static int dock_clocks(void) { return tap_now || (console_docked() && console_powered()); }
+#define GPU_DOCK 768000000u
+#define GPU_HAND 384000000u
 /* ---------------------------------------------------------------- the clocks while the shader screen is up
  * The shader screen (sms_gx's preparation, nothing else drawn) wants other clocks for loading programs from the
  * driver's cache (a few ms each) than for compiling them (hundreds of ms). Which one it is doing shows in how long
@@ -997,20 +993,38 @@ static int ck_parse(const char* e, int def)
     return def;
 }
 
+/* One clock read or set, the clock service (clkrst, the system's pcv) opened for it and closed again.
+ * why: the sessions were kept open. pcv has few of them for everybody (sys-clk, the overlays, the launcher before the game in
+ * the same process) and aborts when they are used up: result 2011-0102, and the whole console with it (HW, 2026-12-29). A
+ * clock that was set stays after its session. */
 static int clk_ok = -1;
-static ClkrstSession clk_cpu, clk_gpu;
-static ClkrstSession clk_mem;   /* (the memory clock: the dock's 1600 MHz while playing docked) */
-static int clk_mem_ok, mem_raised;
-static u32 mem_orig;
-static int clk_open(void)
+static Result clk_do(PcvModuleId module, u32 set, u32* get)
+{
+    static Mutex mu;
+    ClkrstSession c;
+    mutexLock(&mu);
+    Result rc = clkrstInitialize();
+    if (R_SUCCEEDED(rc)) {
+        rc = clkrstOpenSession(&c, module, 3);
+        if (R_SUCCEEDED(rc)) {
+            if (set) rc = clkrstSetClockRate(&c, set);
+            if (get && R_SUCCEEDED(rc)) rc = clkrstGetClockRate(&c, get);
+            clkrstCloseSession(&c);
+        }
+        clkrstExit();
+    }
+    mutexUnlock(&mu);
+    return rc;
+}
+static Result clk_set(PcvModuleId module, u32 hz) { return clk_do(module, hz, NULL); }
+static Result clk_get(PcvModuleId module, u32* hz) { return clk_do(module, 0, hz); }
+static int clk_open(void)   /* (whether there is a clock service) */
 {
     if (clk_ok >= 0) return clk_ok;
     clk_ok = 0;
     if (hosversionBefore(8, 0, 0)) { colo_log("horizon: no clock service before system 8.0: only the boost mode\n"); return 0; }
-    Result rc = clkrstInitialize();
-    if (R_SUCCEEDED(rc)) rc = clkrstOpenSession(&clk_cpu, PcvModuleId_CpuBus, 3);
-    if (R_SUCCEEDED(rc)) rc = clkrstOpenSession(&clk_gpu, PcvModuleId_GPU, 3);
-    if (R_SUCCEEDED(rc) && R_SUCCEEDED(clkrstOpenSession(&clk_mem, PcvModuleId_EMC, 3))) clk_mem_ok = 1;
+    u32 hz = 0;
+    const Result rc = clk_get(PcvModuleId_GPU, &hz);
     if (R_FAILED(rc)) { colo_log("horizon: no clock service (clkrst rc %#x): only the boost mode\n", rc); return 0; }
     return clk_ok = 1;
 }
@@ -1023,10 +1037,8 @@ static int ck_now = CK_OFF;
  * (the boost mode a game just left is not over at once; a clock sys-clk set stays after it is turned off), and set
  * outright it stayed: XD played at CPU 1785 / GPU 614.4 MHz docked with sys-clk off, each game passing it on to the
  * next. CPU 1020 MHz (every mode's), GPU the mode's highest stock clock (as COLO_CLOCK_PLAY's). */
-static int console_docked(void);
-static int console_powered(void);
 static u32 stock_cpu(void) { return 1020000000; }
-static u32 stock_gpu(void) { return dock_clocks() ? 768000000 : 307200000; }
+static u32 stock_gpu(void) { return dock_wanted() ? GPU_DOCK : 307200000; }
 static void ck_set(int m)
 {
     if (m == ck_now) return;
@@ -1036,78 +1048,59 @@ static void ck_set(int m)
         if (appletGetAppletType() == AppletType_Application && R_SUCCEEDED(appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad))) ck_now = m;
     } else if (clk_ok == 1) {   /* (an emulator answers 0 for a clock it does not keep: that one is left alone) */
         const u32 cpu = m == CK_CPU || m == CK_CPUGPU ? 1785000000 : stock_cpu();
-        const u32 gpu = m == CK_GPU || m == CK_CPUGPU ? (clock_docked() ? 768000000 : 460800000) : stock_gpu();
-        if (cpu) clkrstSetClockRate(&clk_cpu, cpu);
-        if (gpu) clkrstSetClockRate(&clk_gpu, gpu);
+        const u32 gpu = m == CK_GPU || m == CK_CPUGPU ? (console_docked() ? GPU_DOCK : 460800000) : stock_gpu();
+        if (cpu) clk_set(PcvModuleId_CpuBus, cpu);
+        if (gpu) clk_set(PcvModuleId_GPU, gpu);
         ck_now = m;
     }
     if (ck_now == CK_BOOST) colo_log("horizon: clocks boost (the system's: CPU 1785 MHz, GPU 76.8 MHz, memory 1600 MHz)\n");
     else if (clk_ok == 1) colo_log("horizon: clocks %s: CPU %u MHz, GPU %.1f MHz set\n", ck_name[ck_now],
                                    (m == CK_CPU || m == CK_CPUGPU ? 1785000000 : stock_cpu()) / 1000000,
-                                   (m == CK_GPU || m == CK_CPUGPU ? (clock_docked() ? 768000000 : 460800000) : stock_gpu()) / 1e6);
+                                   (m == CK_GPU || m == CK_CPUGPU ? (console_docked() ? GPU_DOCK : 460800000) : stock_gpu()) / 1e6);
     else colo_log("horizon: clocks %s\n", ck_name[ck_now]);
 }
 
-/* COLO_CLOCK_PLAY=gpu (the default; off: the console's own clock): while playing, the GPU at a higher stock clock (384 MHz handheld: the user, 2026-12-29, 460.8 until then; 768 MHz docked;
- * the console's own handheld clock is 307.2 MHz, which Phenac's frame does not fit in: 29.7 ms a frame against 24.1 at
- * 768 MHz, measured). Only ever raised, never lowered (a clock another program set higher stays), looked at again
- * every 2 s by the background thread below (the system sets its own back on docking, sleep and the boost mode's
- * end; not from the retrace thread: the clock service's answer held the retrace, which the sound is timed by, and
- * a mix came late every 2 s), and given back at exit. */
+/* COLO_CLOCK_PLAY=gpu (the default; off: the console's own clock, the dock's still with Switch Frame Tap): while playing, the
+ * GPU at GPU_HAND or GPU_DOCK (above). The console's own handheld clock is 307.2 MHz, which Phenac's frame does not fit in:
+ * 29.7 ms a frame against 24.1 at 768 MHz, measured. Raised only (a clock another program set higher stays), but for our own
+ * dock clock once the dock or Frame Tap is gone; looked at again every 2 s by the background thread below (the system sets
+ * its own back on docking, sleep and the boost mode's end; not from the retrace thread: the clock service's answer held the
+ * retrace, which the sound is timed by, and a mix came late every 2 s), and given back at exit. */
 static int ck_play = -1, play_raised, play_sets;
 static u32 play_orig;
-static int console_powered(void)
-{
-    static int psm = 0;
-    if (!psm) psm = R_SUCCEEDED(psmInitialize()) ? 1 : -1;
-    PsmChargerType t = PsmChargerType_Unconnected;
-    return psm == 1 && R_SUCCEEDED(psmGetChargerType(&t)) && t == PsmChargerType_EnoughPower;
-}
 static void ck_play_exit(void)
 {
-    if (play_raised && play_orig && clk_ok == 1) clkrstSetClockRate(&clk_gpu, play_orig);
-    if (mem_raised && mem_orig && clk_mem_ok) clkrstSetClockRate(&clk_mem, mem_orig);
+    if (play_raised && play_orig && clk_ok == 1) clk_set(PcvModuleId_GPU, play_orig);
 }
 static int shbg_on;   /* (port_boost_bg, below) */
 static void ck_play_apply(void)
 {
-    /* the dock's picture (the dock, or Switch Frame Tap's viewer) gets the dock's clocks whatever COLO_CLOCK_PLAY says;
-     * when it ends, what was raised for it goes back to what it was (COLO_CLOCK_PLAY=gpu keeps its own) */
-    const int dock = dock_wanted();
-    if (ck_play != CK_GPU && !dock) {
-        if ((play_raised || mem_raised) && clk_ok == 1) {
-            if (play_raised && play_orig) clkrstSetClockRate(&clk_gpu, play_orig);
-            if (mem_raised && mem_orig && clk_mem_ok) clkrstSetClockRate(&clk_mem, mem_orig);
-            colo_log("horizon: the dock's picture ended: GPU clock back to %.1f MHz\n", play_orig / 1e6);
-            play_raised = mem_raised = 0;
-            play_sets = 0;
-        }
-        return;
-    }
-    if (clk_ok != 1 || play_sets >= 100) return;
-    if (__atomic_load_n(&shbg_on, __ATOMIC_RELAXED)) return;   /* (the background shader load keeps the GPU at its stock clock) */
-    /* (the docked clock only in the dock and on a power supply that carries it, as the system itself decides:
-     * 460.8 MHz was too little for 1080p, Phenac 37 fps against 41 at 768; started from the album the console
-     * keeps the handheld 307.2 MHz in the dock too) */
-    const u32 want = dock_clocks() ? 768000000 : dock ? 460800000 : 384000000;
-    if (want == 768000000 && clk_mem_ok) {   /* (the dock's memory clock with its GPU clock: only ever raised) */
-        u32 mem = 0;
-        if (R_SUCCEEDED(clkrstGetClockRate(&clk_mem, &mem)) && mem && mem < 1600000000) {
-            if (!mem_raised) { mem_raised = 1; mem_orig = mem; }
-            clkrstSetClockRate(&clk_mem, 1600000000);
-            if (play_sets < 8) colo_log("horizon: memory clock for playing docked: 1600 MHz (it was %u)\n", mem / 1000000);
-        }
-    }
     static Mutex ck_play_lock;
+    static int was_dock;
+    if (clk_ok != 1) return;
+    if (__atomic_load_n(&shbg_on, __ATOMIC_RELAXED)) return;   /* (the background shader load has its own GPU clock) */
     mutexLock(&ck_play_lock);
+    const int dock = dock_wanted(), playing = ck_play == CK_GPU;
     u32 now = 0, got = 0;
-    if (R_FAILED(clkrstGetClockRate(&clk_gpu, &now)) || !now || now >= want) { mutexUnlock(&ck_play_lock); return; }
-    if (!play_raised) { static int at_exit; play_raised = 1; play_orig = now; if (!at_exit) { at_exit = 1; atexit(ck_play_exit); } }
-    clkrstSetClockRate(&clk_gpu, want);
-    clkrstGetClockRate(&clk_gpu, &got);
-    if (play_sets++ < 8) colo_log("horizon: GPU clock for playing%s: %.1f MHz (it was %.1f)%s\n", dock ? (console_docked() ? " docked" : " with Switch Frame Tap") : "",
-                                  got / 1e6, now / 1e6, dock && want != 768000000 ? " (no power supply for the dock's 768 MHz)" : "");
-    if (play_sets == 100) colo_log("horizon: the GPU clock keeps being set back, left alone from here\n");
+    if (R_FAILED(clk_get(PcvModuleId_GPU, &now)) || !now) { mutexUnlock(&ck_play_lock); return; }
+    if (dock != was_dock) {
+        was_dock = dock; play_sets = 0;
+        if (!dock && play_raised && now == GPU_DOCK) {
+            const u32 to = playing || !play_orig ? GPU_HAND : play_orig;
+            clk_set(PcvModuleId_GPU, to);
+            colo_log("horizon: the dock's picture ended: GPU clock back to %.1f MHz\n", to / 1e6);
+            now = to;
+        }
+        if (!dock && !playing) play_raised = 0;
+    }
+    const u32 want = dock ? GPU_DOCK : GPU_HAND;
+    if ((dock || playing) && now < want && play_sets < 100) {
+        if (!play_raised) { static int at_exit; play_raised = 1; play_orig = now; if (!at_exit) { at_exit = 1; atexit(ck_play_exit); } }
+        clk_set(PcvModuleId_GPU, want);
+        clk_get(PcvModuleId_GPU, &got);
+        if (play_sets++ < 8) colo_log("horizon: GPU clock for playing%s: %.1f MHz (it was %.1f)\n", dock ? (console_docked() ? " docked" : " with Switch Frame Tap") : "", got / 1e6, now / 1e6);
+        if (play_sets == 100) colo_log("horizon: the GPU clock keeps being set back, left alone from here\n");
+    }
     mutexUnlock(&ck_play_lock);
 }
 
@@ -1133,8 +1126,8 @@ static void port_boost_locked(int on)
         static int orig_read;
         if (!orig_read && ck_now == CK_OFF && clk_open()) {   /* the clocks to go back to, once, before any change */
             orig_read = 1;
-            if (R_FAILED(clkrstGetClockRate(&clk_cpu, &cpu_orig))) cpu_orig = 0;
-            if (R_FAILED(clkrstGetClockRate(&clk_gpu, &gpu_orig))) gpu_orig = 0;
+            if (R_FAILED(clk_get(PcvModuleId_CpuBus, &cpu_orig))) cpu_orig = 0;
+            if (R_FAILED(clk_get(PcvModuleId_GPU, &gpu_orig))) gpu_orig = 0;
             colo_log("horizon: clocks before the shader screen: CPU %u MHz, GPU %.1f MHz\n", cpu_orig / 1000000, gpu_orig / 1e6);
         }
         prep_on = 1; compiling = 0; nrecent = 0;
@@ -1156,22 +1149,23 @@ static void port_boost_locked(int on)
 }
 
 /* While sms_gx loads the known shaders behind the running game (deko3d, port patch
- * 194-sms-gx-switch-dk-shaders-background), not behind a screen: the CPU at 1785 MHz, the GPU at its stock clock.
+ * 194-sms-gx-switch-dk-shaders-background), not behind a screen: the CPU at 1785 MHz, the GPU at GPU_HAND.
  * Not the boost mode: that takes the GPU to 76.8 MHz, under frames the game draws meanwhile. COLO_CLOCK_BG: off|cpu
  * (default cpu; cpu needs the clock service, without it the clocks stay). Loading from the cache, ms a program:
  * cpu 9.7 against boost 10.2 (Mesa, the numbers above). Game thread. */
-/* (the user, 2026-12-22: until the shaders are loaded the CPU up, the GPU at its stock clock, 307.2 MHz handheld: the
+/* (the user, 2026-12-22 and 29: until the shaders are loaded the CPU up, the GPU at 384 MHz, docked and with Frame Tap too: the
  * load goes faster and the start screens need no more GPU; ck_play_apply leaves the GPU alone meanwhile and raises it to
  * the playing clock at the end) */
 static void bg_cpu(int on)
 {
     if (ck_bg != CK_CPU || clk_ok != 1) return;
     if (on) {
-        clkrstSetClockRate(&clk_cpu, 1785000000);
-        clkrstSetClockRate(&clk_gpu, stock_gpu());
-        colo_log("horizon: CPU 1785 MHz, GPU %.1f MHz while the shaders load in the background\n", stock_gpu() / 1e6);
+        clk_set(PcvModuleId_CpuBus, 1785000000);
+        const u32 gpu = ck_play == CK_GPU ? GPU_HAND : stock_gpu();
+        clk_set(PcvModuleId_GPU, gpu);
+        colo_log("horizon: CPU 1785 MHz, GPU %.1f MHz while the shaders load in the background\n", gpu / 1e6);
     } else {
-        clkrstSetClockRate(&clk_cpu, stock_cpu());
+        clk_set(PcvModuleId_CpuBus, stock_cpu());
         colo_log("horizon: CPU %u MHz set\n", stock_cpu() / 1000000);
         ck_play_apply();
     }
@@ -1258,6 +1252,7 @@ int colo_horizon_docked(void)
 {
     return colo_output_1080();   /* (docked, or Switch Frame Tap running: frametap.h; the clocks go by console_docked) */
 }
+int colo_horizon_tap_on(void) { return colo_frame_tap_on(); }
 /* sms_gx's present (gx_platform.cpp, patch 29): the mode to draw for now, -1 before the first poll */
 int port_display_docked(void) { return mode_now; }
 
@@ -1268,7 +1263,7 @@ int colo_horizon_poll(void)
     int mode = colo_horizon_docked();
     if (mode != last_mode) { colo_log("horizon: %s\n", mode ? "docked" : "handheld"); last_mode = mode; }
     mode_now = mode;
-    tap_now = !console_docked() && colo_frame_tap_running();   /* (asks the sysmodule once a second at most; 0 with COLO_FRAME_TAP=0) */
+    tap_now = !console_docked() && colo_frame_tap_on();   /* (asks the sysmodule once a second at most; 0 with COLO_FRAME_TAP=0) */
     {   /* the process's memory, every 10 s: what the console's limit leaves (an application
          * gets about 3.2 GB in title takeover, an applet such as the album about 440 MB) */
         static u64 last_mem; static u64 peak;
@@ -1421,8 +1416,8 @@ void colo_horizon_perf(char* out, size_t n)
     const char* mode = colo_horizon_docked() ? "docked" : "handheld";
     u32 c = 0, g = 0, m = 0;
     if (clk_ok == 1) {
-        clkrstGetClockRate(&clk_cpu, &c); clkrstGetClockRate(&clk_gpu, &g);
-        if (clk_mem_ok) clkrstGetClockRate(&clk_mem, &m);
+        clk_get(PcvModuleId_CpuBus, &c); clk_get(PcvModuleId_GPU, &g);
+        clk_get(PcvModuleId_EMC, &m);
         snprintf(out, n, "CPU %u  GPU %u  RAM %u MHz  %s", c / 1000000, g / 1000000, m / 1000000, mode);
     } else snprintf(out, n, "%s", mode);
 }
@@ -1435,11 +1430,11 @@ static void* bg_thread(void* p)
     for (unsigned n = 1; bg_on; n++) {
         svcSleepThread(100000000);
         lg_drain(1);
-        if (n % 20 == 0 && !prep_on && (ck_play == CK_GPU || ((dock_wanted() || play_raised || mem_raised) && clk_open()))) ck_play_apply();
+        if (n % 20 == 0 && !prep_on && (ck_play == CK_GPU || ((dock_wanted() || play_raised) && clk_open()))) ck_play_apply();
         if (n % 300 == 0 && clk_ok == 1) {   /* (every 30 s: the clocks a measurement ran at, whoever set them) */
             u32 c = 0, g = 0, m = 0;
-            clkrstGetClockRate(&clk_cpu, &c); clkrstGetClockRate(&clk_gpu, &g);
-            if (clk_mem_ok) clkrstGetClockRate(&clk_mem, &m);   /* (99zq: the memory clock too, for A/B runs) */
+            clk_get(PcvModuleId_CpuBus, &c); clk_get(PcvModuleId_GPU, &g);
+            clk_get(PcvModuleId_EMC, &m);   /* (99zq: the memory clock too, for A/B runs) */
             colo_log("horizon: clocks now: CPU %u MHz, GPU %.1f MHz, memory %.1f MHz, %s\n", c / 1000000, g / 1e6, m / 1e6, colo_horizon_docked() ? "docked" : "handheld");
         }
     }
@@ -1696,7 +1691,6 @@ static void* close_main(void* arg)
     if (!free_stacks()) close_give_up("thread stacks");
     close_step("clocks back");
     ck_play_exit();
-    if (clk_ok == 1) { clkrstCloseSession(&clk_cpu); clkrstCloseSession(&clk_gpu); if (clk_mem_ok) clkrstCloseSession(&clk_mem); clkrstExit(); clk_ok = clk_mem_ok = 0; }
     close_step("network closing");
     fflush(stdout); fflush(stderr);
     if (__nxlink_host.s_addr) { close(1); close(2); }   /* (the live log is a socket: a line written after socketExit crashed Close Game) */

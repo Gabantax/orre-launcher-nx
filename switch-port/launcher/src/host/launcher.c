@@ -2493,16 +2493,30 @@ static double gsw_clock(void) { return armTicksToNs(armGetSystemTick()) / 1e9; }
 
 /* The start's CPU boost: the stock top clock (1785 MHz) from the launcher's start until its title is up and the other game's is made, then the console's own 1020 MHz again. Also back before a game starts (a clock set stays
  * after the NRO ends). An emulator answering no rate is left alone. */
-static struct { int state; ClkrstSession s; double since, t0; } cpu_boost;   /* state: 0 not yet, 1 raised, 2 done */
+static struct { int state; double since, t0; } cpu_boost;   /* state: 0 not yet, 1 raised, 2 done */
+/* One clock read (*hz) or set (set, not 0): the clock service opened for it and closed again. A session left open stays with the
+ * process, the game after us included, and the system's pcv has few of them for everybody: used up, it takes the console down
+ * (horizon.c clk_do, 2026-12-29). A clock that was set stays. */
+static int launcher_clock(PcvModuleId module, u32 set, u32* hz)
+{
+    ClkrstSession c;
+    int ok = 0;
+    if (hosversionBefore(8, 0, 0) || R_FAILED(clkrstInitialize())) return 0;
+    if (R_SUCCEEDED(clkrstOpenSession(&c, module, 3))) {
+        ok = R_SUCCEEDED(set ? clkrstSetClockRate(&c, set) : clkrstGetClockRate(&c, hz));
+        clkrstCloseSession(&c);
+    }
+    clkrstExit();
+    return ok;
+}
 static void cpu_boost_tick(double now, int revealed)
 {
     if (cpu_boost.state == 2) return;
     if (cpu_boost.state == 0) {
         u32 hz = 0;
         cpu_boost.state = 2;
-        if (hosversionBefore(8, 0, 0) || R_FAILED(clkrstInitialize()) || R_FAILED(clkrstOpenSession(&cpu_boost.s, PcvModuleId_CpuBus, 3))) return;
-        if (R_FAILED(clkrstGetClockRate(&cpu_boost.s, &hz)) || !hz) { clkrstCloseSession(&cpu_boost.s); return; }
-        clkrstSetClockRate(&cpu_boost.s, 1785000000);
+        if (!launcher_clock(PcvModuleId_CpuBus, 0, &hz) || !hz) return;
+        launcher_clock(PcvModuleId_CpuBus, 1785000000, NULL);
         cpu_boost.state = 1; cpu_boost.since = -1;
         colo_log("launcher: start clocks: CPU %u MHz up to 1785\n", hz / 1000000);
         return;
@@ -2510,15 +2524,39 @@ static void cpu_boost_tick(double now, int revealed)
     if (revealed && cpu_boost.since < 0) cpu_boost.since = now;
     if (cpu_boost.t0 == 0) cpu_boost.t0 = now;
     if (now - cpu_boost.t0 < 20 && (!revealed || now - cpu_boost.since < 0.5)) return;   /* (revealed: the title and the other game's up; 20 s at most) */
-    clkrstSetClockRate(&cpu_boost.s, 1020000000); clkrstCloseSession(&cpu_boost.s); clkrstExit();
+    launcher_clock(PcvModuleId_CpuBus, 1020000000, NULL);
     cpu_boost.state = 2;
     colo_log("launcher: start clocks: CPU back to 1020 MHz\n");
 }
 static void cpu_boost_end(void)   /* (any exit: the clock goes back before a game or Homebrew starts) */
 {
     if (cpu_boost.state != 1) return;
-    clkrstSetClockRate(&cpu_boost.s, 1020000000); clkrstCloseSession(&cpu_boost.s); clkrstExit();
+    launcher_clock(PcvModuleId_CpuBus, 1020000000, NULL);
     cpu_boost.state = 2;
+}
+
+/* The GPU at the dock's 768 MHz in the dock or with Switch Frame Tap on, as the games have it (horizon.c), looked at every
+ * 2 s; not while the CPU is up at the start. What it was comes back when that ends and at any exit. */
+static struct { u32 orig; double at; } gpu_dock;   /* orig: 0 not raised */
+static void gpu_dock_end(void)
+{
+    u32 hz = 0;
+    if (gpu_dock.orig && launcher_clock(PcvModuleId_GPU, 0, &hz) && hz == 768000000) {
+        launcher_clock(PcvModuleId_GPU, gpu_dock.orig, NULL);
+        colo_log("launcher: GPU back to %.1f MHz\n", gpu_dock.orig / 1e6);
+    }
+    gpu_dock.orig = 0;
+}
+static void gpu_dock_tick(double now)
+{
+    if (cpu_boost.state != 2 || now - gpu_dock.at < 2) return;
+    gpu_dock.at = now;
+    const int tap = colo_horizon_tap_on();
+    if (!tap && appletGetOperationMode() != AppletOperationMode_Console) { gpu_dock_end(); return; }
+    u32 hz = 0;
+    if (!launcher_clock(PcvModuleId_GPU, 0, &hz) || !hz || hz >= 768000000) return;
+    if (!gpu_dock.orig) { gpu_dock.orig = hz; colo_log("launcher: GPU 768 MHz%s (it was %.1f)\n", tap ? " with Switch Frame Tap" : " docked", hz / 1e6); }
+    launcher_clock(PcvModuleId_GPU, 768000000, NULL);
 }
 
 /* the dividing line goes to 30 (second game chosen) or 70 (first) percent, over 0.5 s (game_split_now) */
@@ -5439,11 +5477,12 @@ int colo_switch_launcher(void)
             }
 #endif
             cpu_boost_tick(gsw_clock(), mapbg_revealed() && (gsw_other_ready || ngctx < 2));
+            gpu_dock_tick(gsw_clock());
             if (result < 0 && pf_tick()) result = 1;   /* (Play's fade is over: playfade.h) */
             if (result < 0) { title_music_frame(); draw(); resolve_focus(); }
             if (shot_now) result = 0;
         }
-        cpu_boost_end();
+        cpu_boost_end(); gpu_dock_end();
         pf_exit_lean();   /* (playfade.h: gldk's lean exit, this last teardown only) */
         video_down();
         pf_step("the screen taken down");

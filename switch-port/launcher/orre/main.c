@@ -76,6 +76,7 @@ static void log_end(void)
     threadWaitForExit(&lg_th); threadClose(&lg_th);
     lg_on = 0;
 }
+int colo_horizon_tap_on(void) { return colo_frame_tap_on(); }
 int colo_horizon_docked(void) { return colo_output_1080(); }   /* (docked, or Switch Frame Tap running) */
 
 int colo_switch_launcher(void);
