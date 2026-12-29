@@ -5375,7 +5375,7 @@ int colo_switch_launcher(void)
             /* Touch: a drag scrolls a list, turns a model or swipes the main menu (direction(), as the d-pad: its steps and
              * their sound), a short press-and-release is a tap (touch.h); tx0 is set to -1000 once a drag has taken over so
              * the release isn't a tap. Before the sound below, which a tap's and a swipe's step have as the buttons' do. */
-            int tapped = -1;
+            int tapped = -1, listed = 0;   /* listed: a finger drags a list */
             HidTouchScreenState ts = {0};
             if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
                 tx = ts.touches[0].x; ty = ts.touches[0].y;   /* (1280x720, as the layout) */
@@ -5386,8 +5386,8 @@ int colo_switch_launcher(void)
                     const int was = focus[P_PLAY];
                     if (k) { direction(k > 0 ? D_RIGHT : D_LEFT); if (focus[P_PLAY] == was) swipe_refused(&swipe, k); }
                 }
-                else if (page == P_SETTINGS && tx > 280 && fabsf(ty - ty0) > TOUCH_SLOP) { settings_scroll = fmaxf(0, settings_scroll - (ty - ty0)); ty0 = ty; tx0 = -1000; }
-                else if (page == P_JUKEBOX && jb_touch(tx0, ty0, tx, ty)) { tx0 = -1000; }
+                else if (page == P_SETTINGS && tx > 280 && fabsf(ty - ty0) > TOUCH_SLOP) { settings_scroll = fmaxf(0, settings_scroll - (ty - ty0)); ty0 = ty; tx0 = -1000; listed = 1; }
+                else if (page == P_JUKEBOX && jb_touch(tx0, ty0, tx, ty)) { tx0 = -1000; listed = 1; }
                 else if (page == P_POKEDEX && dex_pinch(ts.count, tx, ty, ts.touches[1].x, ts.touches[1].y)) { tx0 = -1000; }
                 else if (page == P_POKEDEX && stage_touch(&dx_stage, tx0, ty0, tx, ty)) { tx0 = -1000; }
                 else if (page == P_CUSTOMIZE && !imp_open_ && (hc_touch(tx0, ty0, tx, ty) || stage_touch(&hero_stage, tx0, ty0, tx, ty))) { tx0 = -1000; }
@@ -5400,12 +5400,14 @@ int colo_switch_launcher(void)
             }
 
             frame_step("touch");
+            static ScrollTick scrolled;
+            const int ticked = scroll_tick(&scrolled, page == P_JUKEBOX ? jb_first : page == P_SETTINGS ? focus[page] : 0, listed, SDL_GetTicks64());
             if (result < 0) {
                 const int moved = page != at_page || focus[page] != at_focus || subtab != at_subtab || nui.menu != at_menu;
                 const int se = tapped >= 0 ? tapped
                     : down & HidNpadButton_B && (moved || at_asking) ? UI_SE_BACK
                     : down & HidNpadButton_A ? UI_SE_OK
-                    : moved || (step && (step == D_LEFT || step == D_RIGHT) && (focused_kind == I_ROW || focused_kind == I_PICK)) ? UI_SE_MOVE : -1;
+                    : moved || ticked || (step && (step == D_LEFT || step == D_RIGHT) && (focused_kind == I_ROW || focused_kind == I_PICK)) ? UI_SE_MOVE : -1;
                 if (se >= 0) {
                     const int volume = atoi(row_value("volumeMaster")) * atoi(row_value("volumeEffects")) / 100;
                     ui_sound_load(ld, disc, gm->id[0] == 'x', *row_value("volumeMaster") ? volume : 100);

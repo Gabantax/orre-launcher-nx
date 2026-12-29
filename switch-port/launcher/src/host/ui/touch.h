@@ -27,3 +27,21 @@ static int swipe_step(Swipe* s, float x0, float y0, float x, float y, float step
 }
 /* the step k swipe_step gave didn't move (the row's end) */
 static void swipe_refused(Swipe* s, int k) { s->done -= k; s->shift += k; }
+
+/* The cursor's sound while a finger drags a list (the Settings', the Jukebox's), as the d-pad's steps have it: one as rows go
+ * by, at most every TOUCH_TICK_MS (the sound lasts 64 ms: closer together it is a buzz), the last row's always, also just
+ * after the finger left. at: the list's place; dragged: a finger drags it in this frame. A place that changes otherwise is
+ * silent here. The Settings move their place a frame after the finger did, so the frame after a drag still counts.
+ * why: a drag moved the lists without their sound (the user, 2026-12-29). */
+#define TOUCH_TICK_MS 50
+typedef struct { int at, left, owed; unsigned long long last; } ScrollTick;
+static int scroll_tick(ScrollTick* t, int at, int dragged, unsigned long long ms)
+{
+    if (dragged) t->left = 2;
+    if (t->left > 0 && at != t->at) t->owed = 1;
+    if (t->left > 0) t->left--;
+    t->at = at;
+    if (!t->owed || ms - t->last < TOUCH_TICK_MS) return 0;
+    t->owed = 0; t->last = ms;
+    return 1;
+}
