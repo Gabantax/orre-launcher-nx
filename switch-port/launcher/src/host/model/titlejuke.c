@@ -7,4 +7,5 @@ int title_juke_quit;   /* set: a render in progress stops at its next note */
 #define jb_tracks title_jb_tracks
 #define jb_render title_jb_render
 #define jb_unload title_jb_unload
+#define jb_cache_dir title_jb_cache_dir
 #include "jukebox.c"

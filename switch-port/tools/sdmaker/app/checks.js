@@ -28,6 +28,14 @@ function disc(file, game) {
 }
 const colosseumDisc = file => disc(file, 'colosseum'), xdDisc = file => disc(file, 'xd');
 
+// pbr-disc.js's own check: its English messages are shown as they are
+function wiiDisc(file, pbrDisc) {
+  try {
+    const disc = pbrDisc.validate(file);
+    return { name: `Pokémon Battle Revolution (${disc.gameId})`, gameId: disc.gameId, ...(disc.warning && { warning: disc.warning }) };
+  } catch (error) { return { problem: error.message }; }
+}
+
 // usum-rom.js's own check, its English messages as the keys of texts.js
 const ROM_PROBLEMS = [
   [/can't be found|can't open|That's a folder|No file was chosen/, 'cantOpen'], [/Extract the \.3ds file/, 'archive'], [/still encrypted|encrypted or damaged/, 'romEncrypted'],
@@ -60,4 +68,4 @@ function freeSpace(dir) {
   }
 }
 
-module.exports = { colosseumDisc, xdDisc, pokemonRom, folderSize, freeSpace };
+module.exports = { colosseumDisc, xdDisc, wiiDisc, pokemonRom, folderSize, freeSpace };

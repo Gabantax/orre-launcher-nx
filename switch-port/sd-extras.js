@@ -7,6 +7,7 @@
 //                                 [--models [<the launcher's usum-models/models>] [--only <generations file>] [--no-strips]] [--walks <the launcher's usum-models/walks.bin>]
 //                                 [--pbr [<the launcher's battle-revolution/models>]] [--packs <the launcher's mods/pokemon>]
 //                                 [--rom <your Pokémon Ultra Sun / Ultra Moon / Sun / Moon ROM .3ds>]   (--names <ROM>: the same)
+//                                 [--bake <orre-bake>]   (launcher/export/build.sh builds it: what the console otherwise makes at its first start)
 // (the launcher's files are found in its data folder on Linux, macOS and Windows when not given: launcherData below)
 //
 // Writes into <folder> (default switch-sd/switch in the current folder; its switch/ goes onto the SD card's root):
@@ -25,7 +26,7 @@
 //                                 the launcher's models folder is only read. --no-strips: the models as the launcher made them.
 //                                 --only without --models makes that one file alone.
 //                                 --generations-only: these files, and with --rom the walks, item pictures and names below, and nothing else; --strips <folder>: where the redrawn
-//                                 models go (both for tools/sdmaker, the program players use instead of this one). --discs-only: the rest without the
+//                                 models go; --looks-only: own-3ds.bin, own-pbr.bin and gen4-pbr.bin below alone, with their walks (all for tools/sdmaker, the program players use instead of this one). --discs-only: the rest without the
 //                                 downloads: what the discs alone give (story, battle, pronouns, heroes, walks.bin) and, with --rom, the names.
 //   orre-launcher/generations/own-3ds.bin, own-pbr.bin, gen4-pbr.bin   the models of Settings → Later generations → Pokémon models,
 //                                 one file of each for every choice of generations (COLO_POKEMON_LOOKS, games/src/host/packsd.c
@@ -102,11 +103,12 @@ for (let i = 2; i < process.argv.length; i++) {
   if (k === '-h' || k === '--help') usage();
   if (k === '--no-strips') { args.noStrips = true; continue; }
   if (k === '--generations-only') { args.generationsOnly = true; continue; }
+  if (k === '--looks-only') { args.looksOnly = true; continue; }
   if (k === '--discs-only') { args.discsOnly = true; continue; }
   if (k === '--models' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.models = path.join(DATA, 'usum-models', 'models'); continue; }
   if (k === '--pbr' && (i + 1 >= process.argv.length || process.argv[i + 1].startsWith('--'))) { args.pbr = path.join(DATA, 'battle-revolution', 'models'); continue; }
   if (k === '--rom') { args.names = process.argv[++i] || usage('--rom needs a file'); continue; }
-  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names', '--strips', '--pbr', '--packs'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
+  if (!['--colosseum', '--xd', '--sd', '--languages', '--story', '--models', '--only', '--walks', '--names', '--strips', '--pbr', '--packs', '--bake'].includes(k) || i + 1 >= process.argv.length) usage(`unknown or incomplete option ${k}`);
   args[k.slice(2)] = process.argv[++i];
 }
 if (!args.colosseum) usage('give your own Pokémon Colosseum disc with --colosseum');
@@ -115,7 +117,7 @@ const numbered = dir => fs.existsSync(dir) && fs.readdirSync(dir).some(name => /
 if (args.pbr && !numbered(args.pbr)) usage(`no Battle Revolution models in ${args.pbr}: make them in the PC launcher first (Settings → Later generations → Pokémon models → Battle Revolution disc), or give their folder after --pbr`);
 if (args.packs && !fs.existsSync(args.packs)) usage(`no folder of Pokémon packs ${args.packs}`);
 if (args.names && !fs.existsSync(args.names)) usage(`no 3DS ROM ${args.names}`);
-if (args.models && !args.only) args.only = 'rules7-pokemon4-pokemon6-pokemon7.bin';
+if (args.models && !args.only && !args.looksOnly) args.only = 'rules7-pokemon4-pokemon6-pokemon7.bin';
 
 // the disc: the North American one (GC6E01, revision 0), as the game needs
 const head = Buffer.alloc(8);
@@ -214,7 +216,7 @@ function makeGenerations() {
   const choices = new Map();   // (file name -> its choice)
   const drawn = args.models && stripped(args.models);   // (the models folder the file's models are read from)
   for (const dir of Object.values(dirs)) fs.rmSync(path.join(dir, 'generations'), { recursive: true, force: true });   // (each game's own before 2026-12-13)
-  if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices)
+  if ((!args.only || args.models) && fs.existsSync(GENERATIONS))   // (none left from an earlier run's choices; room-*: the online rooms', which this version doesn't have)
     for (const f of fs.readdirSync(GENERATIONS)) if (/^(rules|pokemon)\d.*\.bin$|^room-.*\.bin$/.test(f)) fs.rmSync(path.join(GENERATIONS, f));
   const packs = fs.existsSync(PACKS) && fs.readdirSync(PACKS, { withFileTypes: true }).some(each => each.isDirectory());
   let registry = packs ? packRegistry() : null;
@@ -284,32 +286,6 @@ function makeGenerations() {
       pokemonPacks.writeRegistry(GENERATIONS, loaded.registry);
       console.log(`  ${file} (${loaded.pokemon.map(each => each.key).join(', ')})`);
     }
-  }
-  // A room whose mechanics are changed from its rules' (the room's `mechanics`, formats.js) plays by what main.js prepareBattleRules makes
-  // for it on a PC. Of the mechanics only these change what is in the file: the Gen 6 and Gen 7 base stats, hidden abilities and Gen 6
-  // types (the rest are bits of the game's features, which the Switch gives the game as COLO_MECHANICS_FEATURES: host/mechanics.c, patch
-  // patch 108), so a file for each of their choices is enough: room-r<rules>-s<stats 0|6|7>-h<hidden>-f<Gen 6 types>.bin
-  // (teampage.h tp_packs_file). Colosseum's own rules (3) have the rules chunk with the moves' categories, as a room that turns on the split has it.
-  if (!args.only || args.models) {
-    const statsOf = [0, ...[6, 7].filter(g => generations.available().some(each => each.generation === g))];
-    let rooms = 0;
-    for (const battleRules of [generations.COLOSSEUM_RULES, ...rulesOf])
-      for (const stats of statsOf) for (const hidden of battleRules >= 4 ? [0, 1] : [0]) for (const fairy of [0, 1]) {
-        const mechanicChanges = { gen6Stats: stats >= 6, gen7Stats: stats === 7, hiddenAbilities: Boolean(hidden), gen6Types: Boolean(fairy),
-          ...(battleRules === generations.COLOSSEUM_RULES ? { physicalSpecialSplit: true } : {}) };
-        const chosen = generations.normalize({ battleRules, generationPokemon: battleRules > generations.COLOSSEUM_RULES ? generations.pokemonGenerations(battleRules).filter(g => species.includes(g)) : [], mechanicChanges });
-        const built = generations.build(tables, chosen);
-        const { pokemon } = pokemonPacks.generationPokemon(tables, built, {});
-        const own = pokemonPacks.ownRows(tables, built, pokemon, []);
-        const { bytes } = pokemonPacks.compileWithin({ pokemon, moves: built.moves, rules: built.rules, ownRows: own.rows, relearner: false,
-          looks: [], types: built.types, speciesChanges: built.speciesChanges, forms: [] }, limit);
-        const file = `room-r${battleRules}-s${stats}-h${hidden}-f${fairy}.bin`;
-        if (bytes.length > limit) { console.log(`  ${file}: ${bytes.length} bytes, more than the game reads (${limit}): left out`); continue; }
-        fs.mkdirSync(GENERATIONS, { recursive: true });
-        fs.writeFileSync(path.join(GENERATIONS, file), bytes);
-        rooms++;
-      }
-    console.log(`  ${rooms} files for rooms that change their rules' mechanics (room-r*.bin)`);
   }
   // (the effect the game plays as a Pokémon Mega Evolves: launcher.c COLO_MEGA_EFFECT)
   const to = path.join(GENERATIONS, 'mega-evolution.bin');
@@ -408,7 +384,9 @@ async function makeFollowWalks() {
   const motions = walkMotions(), out = path.join(GENERATIONS, 'pokemon-walks.bin');
   console.log(`== the following Pokémon's walks and runs into ${out}`);
   let told = 0;
-  const { made, problems, kept } = await require('./walks-data.js').followWalks({ discs: [args.colosseum, args.xd].filter(Boolean), models: args.models, motions, out,
+  const { made, problems, kept } = await require('./walks-data.js').followWalks({ discs: [args.colosseum, args.xd].filter(Boolean), models: [args.models, args.pbr].filter(Boolean), motions, out,
+    keep: Boolean(args.generationsOnly || args.looksOnly),   // (tools/sdmaker makes the kinds of models one after another)
+   
     onProgress: ({ done, total }) => { if (done === total || Date.now() - told > 1000) { told = Date.now(); console.log(`  made ${done} of ${total} walks`); } } });
   console.log(`  ${made} walks for ${kept} skeletons${problems ? `, ${problems} not made` : ''}, ${(fs.statSync(out).size / 1048576).toFixed(1)} MiB, ${motions ? "from the 3DS games' motions" : 'made up (no 3DS ROM given)'}${args.xd ? '' : ' (no --xd: a few of XD\'s own models have none)'}`);
 }
@@ -487,7 +465,43 @@ function makeNames() {
   if (run.status !== 0) throw new Error(`rom-names.py failed (${run.error ? run.error.message : `exit ${run.status}`})`);
 }
 
+// --looks-only: the choices' own files are there from a run before, or are made without models (gen4-pbr.bin is laid over one)
+async function makeLooksAlone() {
+  if (!fs.existsSync(path.join(GENERATIONS, 'pokemon4.bin'))) {
+    const { models, pbr } = args;
+    args.models = args.pbr = undefined;
+    makeGenerations();
+    Object.assign(args, { models, pbr });
+  }
+  makeLooks(pokemonPacks.readGameTables(args.colosseum), args.models && stripped(args.models), portFacts().limit);
+  await makeFollowWalks();
+  bakePacks();
+}
+
+// ---- what the console otherwise makes at its first start, by its own code built for the PC (--bake <orre-bake>,
+// launcher/export): the start screen's models and music, the logos, the Jukebox's lengths, and the indexes of the files
+// with models. One that can't be made isn't fatal: the console then makes it, as it does without --bake.
+function bake(...what) {
+  const run = require('node:child_process').spawnSync(args.bake, what, { stdio: 'inherit', windowsHide: true });
+  if (run.status !== 0) console.log(`  orre-bake ${what[0]}: not everything could be made (${run.error ? run.error.message : `exit ${run.status}`}): the Switch makes the rest itself`);
+}
+const gameFolders = () => [dirs.colosseum, args.xd && dirs.xd].filter(Boolean).map(dir => { fs.mkdirSync(dir, { recursive: true }); return dir; });
+function bakeDiscs() {
+  const [colosseum, xd] = gameFolders();
+  bake('disc', 'colosseum', args.colosseum, colosseum);
+  if (!xd) return;
+  bake('disc', 'xd', args.xd, xd);
+  bake('shadow', args.xd, colosseum);
+}
+function bakePacks() {
+  if (!args.bake || !fs.existsSync(GENERATIONS)) return;
+  for (const f of fs.readdirSync(GENERATIONS)) if (f.endsWith('.bin.index') && !fs.existsSync(path.join(GENERATIONS, f.slice(0, -6)))) fs.rmSync(path.join(GENERATIONS, f));
+  console.log('== the indexes of the files with models');
+  bake('packs', GENERATIONS, ...gameFolders());
+}
+
 (async () => {
+  if (args.looksOnly) { await makeLooksAlone(); return console.log('Done.'); }
   if (!args.discsOnly) {
     makeGenerations();
     if (!args.generationsOnly || args.names) {
@@ -495,6 +509,7 @@ function makeNames() {
       await makeFollowWalks();
     }
   }
+  if (!args.discsOnly) bakePacks();
   if (args.generationsOnly) { makeNames(); return console.log('Done.'); }
   const discExtras = [
     ["the Story editor's data", makeStory],
@@ -506,6 +521,7 @@ function makeNames() {
     ["the Pokédex's walks for Colosseum", () => makeWalks('colosseum', args.colosseum)],
     args.xd && ["the Pokédex's walks for XD", () => makeWalks('xd', args.xd)],
     ['the dialogue for She and They', makePronouns],
+    args.bake && ['the start screen, its music and the logos', bakeDiscs],
     args.names && ['the names in the menu languages', makeNames]
   ].filter(Boolean);
   for (const [at, [what, make]] of discExtras.entries()) {

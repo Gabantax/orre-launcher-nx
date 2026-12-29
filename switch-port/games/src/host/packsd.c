@@ -11,7 +11,7 @@
  * COLO_POKEMON_LOOKS=<file>[;<file>...] (the launcher's Pokemon models rows, sd-extras.js): files of the same kind whose
  * models, pictures and cries are laid over that file's as it is read (merge, below), so one file of them serves every
  * choice of rules and generations. */
-#if defined(__SWITCH__) || defined(COLO_PACKSD_TEST)
+#if defined(__SWITCH__) || defined(COLO_PACKSD_TEST) || defined(COLO_PACKSD_EXPORT)
 #include "packsd.h"
 #include <malloc.h>
 #include <pthread.h>
@@ -19,6 +19,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 int colo_disc_swap(int entry, const u8* head, u32 head_n);   /* host/dvd.c (port patch 197) */
 
@@ -161,7 +162,9 @@ static int entries(Win* w, Out* o, u32 tag, u64 at, u64 end)
 
 /* ---- the index beside the file (<file>.index): the image as made above, once, so a start reads it in one go ----
  * "PKSI", version, the file's size, mtime and FNV-64 of its first 64 KiB, the image's size and FNV-64, then the image.
- * Made at the first start with that file (and again when the file changed or the index doesn't check out). */
+ * Made at the first start with that file (and again when the file changed or the index doesn't check out), or on the PC
+ * by the SD Maker (launcher/export): a copy's time is whatever the copying left, so that one has the FNV-64 of the
+ * file's last 64 KiB in the time's place. */
 enum { IDX_MAGIC = 0x504B5349 /* PKSI */, IDX_VERSION = 1, IDX_HEAD = 48, IDX_PROBE = 64 << 10 };
 static u64 fnv64(u64 h, const u8* p, size_t n) { for (size_t i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; } return h; }
 static void put64(u8* p, u64 v) { put32(p, (u32)(v >> 32)); put32(p + 4, (u32)v); }
@@ -178,6 +181,16 @@ static int index_key(const char* path, u8* o)
         put32(o, IDX_MAGIC); put32(o + 4, IDX_VERSION); put64(o + 8, sd_n); put64(o + 16, (u64)st.st_mtime);
         put64(o + 24, fnv64(1469598103934665603ull, b, probe));
     }
+    free(b);
+    return ok;
+}
+/* the PC's key: the last bytes' hash for the time */
+static int index_key_tail(u8* key)
+{
+    const u32 probe = sd_n < IDX_PROBE ? (u32)sd_n : IDX_PROBE;
+    u8* b = page_alloc(IDX_PROBE);
+    const int ok = b && sd_pread(b, sd_n - probe, probe);
+    if (ok) put64(key + 16, fnv64(1469598103934665603ull, b, probe));
     free(b);
     return ok;
 }
@@ -231,6 +244,11 @@ static u8* read_one(const char* path, FILE* f, long long n, u32* out_n)
     u8 key[IDX_HEAD];
     const int keyed = index_key(path, key);
     u8* img = keyed ? index_read(ipath, key, out_n) : NULL;
+    if (keyed && !img && access(ipath, F_OK) == 0) {   /* (one made on the PC?) */
+        u8 tail[IDX_HEAD];
+        memcpy(tail, key, IDX_HEAD);
+        if (index_key_tail(tail)) img = index_read(ipath, tail, out_n);
+    }
     if (img) {
         colo_log("pokemon packs: %.1f MiB read from the index %s in %.0f ms; the models stay on the SD card\n", *out_n / 1048576.0, ipath, now_ms() - t0);
         return img;
@@ -520,7 +538,6 @@ static u8* scan(FILE* f, long long n, u32* out_n)
              o.n / 1048576.0, sd_n / 1048576.0, now_ms() - t0, (unsigned long long)w.reads, (unsigned long long)stubs, stub_bytes / 1048576.0);
     return img;
 }
-
 int colo_packsd_is_stub(const u8* b, u32 n) { return b && n == PACKSD_STUB && be32(b) == STUB_MAGIC; }
 u32 colo_packsd_size(const u8* b, u32 n) { return colo_packsd_is_stub(b, n) ? be32(b + 4) : n; }
 const u8* colo_packsd_head(const u8* b, u32 n) { return colo_packsd_is_stub(b, n) ? b + 16 : b; }
@@ -539,6 +556,34 @@ static u8* read_blob(const u8* b, u32 n, u32* out_n)
 }
 
 u8* colo_packsd_fetch(const u8* b, u32 n, u32* out_n) { return read_blob(b, n, out_n); }
+
+#ifdef COLO_PACKSD_EXPORT
+/* (launcher/export, which has nothing of this file below) <path>.index as the console takes it, whatever its copy's time: 1 made, or there for this file */
+int colo_packsd_export(const char* path)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    fseeko(f, 0, SEEK_END);
+    sd = f; sd_n = (u64)ftello(f);
+    setvbuf(f, NULL, _IONBF, 0);
+    char ipath[600];
+    snprintf(ipath, sizeof ipath, "%s.index", path);
+    u8 key[IDX_HEAD];
+    u32 n = 0;
+    int ok = index_key(path, key) && index_key_tail(key);
+    u8* img = ok ? index_read(ipath, key, &n) : NULL;
+    if (ok && !img && (img = scan(f, (long long)sd_n, &n))) {
+        index_write(ipath, key, img, n);
+        free(img);
+        img = index_read(ipath, key, &n);   /* (read back whole) */
+    }
+    ok = img != NULL;
+    free(img);
+    fclose(f);
+    sd = NULL; sd_n = 0;
+    return ok;
+}
+#else
 
 /* ---- the models made when they're opened ---- */
 typedef struct {
@@ -750,5 +795,6 @@ void __wrap_fightTrainerCreate(gptr trainer, gptr hero, u16 id, u16 device, u32 
     __real_fightTrainerCreate(trainer, hero, id, device, sequence);
     colo_packsd_battle_trainer(hero);
 }
+#endif
 #endif
 #endif

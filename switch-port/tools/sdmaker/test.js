@@ -45,7 +45,7 @@ test('the tools still print them', () => {
     ['../scripts/3ds2pkx/make_pack.py', "'Made %d of %d Pokémon'", "'#%d %s: base %s'", "'#%d %s: its forms'", "Pokémon couldn\\'t be made (%s)"],
     ['tools/texpak/texpak.cpp', '"texpak: %zu images, ', '"texpak: %zu done, %.0f MB, %s\\n"', '"texpak: cannot read %s\\n"'],
     ['tools/pkxstrip/pkxstrip.py', "'pkxstrip: %d/%d'"],
-    ['sd-extras.js', '`  making ${name} (${++at} of ${choices.size})`', '== the 3DS models as longer triangle strips', "`== ${what} from ${", "\"the 3DS games' walks\"", "'the item pictures'", '`== names in the menu languages from ${', '`Extra ${at + 1} of ${discExtras.length}: ${what}`', '`  made ${done} of ${total} walks`'],
+    ['sd-extras.js', '`  making ${name} (${++at} of ${choices.size})`', '== the 3DS models as longer triangle strips', "`== ${what} from ${", "\"the 3DS games' walks\"", "'the item pictures'", '`== names in the menu languages from ${', "'== the indexes of the files with models'", '`Extra ${at + 1} of ${discExtras.length}: ${what}`', '`  made ${done} of ${total} walks`'],
     ['../scripts/3ds2pkx/walks.py', "'Read %d of %d walks'"]
   ]) for (const part of parts) assert.ok(source(file).includes(part), `${file}: ${part}`);
 });
@@ -209,4 +209,41 @@ test('the extras, with and without XD and the 3DS game', async t => {
   assert.deepEqual([made(), made({ xdiso: 'x.iso' })], [true, true]);
   fs.rmSync(path.join(out, 'switch', 'orre-launcher', 'colosseum', 'walks.bin'));
   assert.equal(made(), false);
+  await jobs.run(options, () => {}, undefined, { ...use, bake: 'orre-bake' });
+  assert.deepEqual(args().slice(4, 6), ['--bake', 'orre-bake'], 'the program for the first start\'s files goes along');
+});
+
+test('the walks of two kinds of models in one file', () => {
+  const { joined } = require('../../walks-data.js'), { fileOf } = require('../../../src/walk-file.js');
+  const a = fileOf(new Map([['00000000000000aa', Buffer.from('new')], ['f0000000000000bb', Buffer.from('mine')]])), b = fileOf(new Map([['00000000000000aa', Buffer.from('old')], ['00000000000000cc', Buffer.from('other')]]));
+  assert.ok(joined(a, b).equals(fileOf(new Map([['00000000000000aa', Buffer.from('new')], ['00000000000000cc', Buffer.from('other')], ['f0000000000000bb', Buffer.from('mine')]]))));
+});
+
+// converters and a sd-extras.js that only write the files: which games and Pokémon each gets, and what is left behind
+test('the models of a 3DS game and of Battle Revolution', async t => {
+  const { events, out, jobs, app } = await setup(t), engine = path.join(app, 'engine');
+  const calls = () => fs.readFileSync(path.join(out, 'calls.txt'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  for (const script of ['3ds2pkx', 'pbr2pkx']) {
+    fs.mkdirSync(path.join(engine, 'scripts', script), { recursive: true });
+    fs.writeFileSync(path.join(engine, 'scripts', script, 'remade.json'), '{"version":7}');
+    fs.writeFileSync(path.join(engine, 'scripts', script, 'make_models.py'), `const fs = require('node:fs'), path = require('node:path'), a = process.argv.slice(2);
+      fs.appendFileSync(path.join(process.cwd(), '..', 'calls.txt'), JSON.stringify(['${script}', a[0], a[2], a.at(-1)]) + '\\n');
+      fs.mkdirSync(path.join(a[1], 'models'), { recursive: true }); fs.writeFileSync(path.join(a[1], 'models', 'mega-evolution.bin'), ''); console.log('Made 2 of 2 Pokémon');`);
+  }
+  fs.writeFileSync(path.join(engine, 'switch-port', 'sd-extras.js'), `const fs = require('node:fs'), path = require('node:path'), a = process.argv.slice(2), on = k => a.includes(k);
+    fs.appendFileSync(path.join(process.cwd(), '..', 'calls.txt'), JSON.stringify(['sd-extras', ...a.filter(k => /^--(models|pbr|only|rom|looks|gen)/.test(k))]) + '\\n');
+    const { MODELS, LOOKS } = require(${JSON.stringify(path.join(app, 'jobs.js'))}), to = path.join(a[a.indexOf('--sd') + 1], 'orre-launcher', 'generations');
+    if (on('--models')) console.log('pkxstrip: 1/1'); if (on('--models') && !fs.existsSync(path.join(a[a.indexOf('--models') + 1], 'mega-evolution.bin'))) process.exit(1);
+    for (const f of on('--pbr') ? LOOKS.pbr.files : on('--looks-only') ? LOOKS.own3ds.files : [MODELS.file, ...MODELS.more]) { fs.mkdirSync(path.dirname(path.join(to, f)), { recursive: true }); fs.writeFileSync(path.join(to, f), ''); console.log('  making ' + f + ' (1 of 1)'); }`);
+  const own = require(path.join(app, 'checks.js'));
+  own.pokemonRom = file => ({ productCode: 'CTR-P-A2BA', last: 807, name: file });
+  own.wiiDisc = file => file === 'bad.iso' ? { problem: 'no' } : { gameId: 'RPBE01', name: file };
+  const options = { models: true, own3ds: true, pbr: true, iso: 'c.iso', xdiso: '', rom: 'u.3ds', wii: 'w.iso', out };
+  await jobs.run(options, event => events.push(event), undefined, { python: process.execPath, texpak: 'texpak', node: process.execPath });
+  assert.deepEqual(calls(), [['3ds2pkx', 'u.3ds', '387', '807'], ['sd-extras', '--models', '--rom', '--only', '--generations-only'], ['3ds2pkx', 'u.3ds', '1', '386'],
+    ['sd-extras', '--models', '--rom', '--looks-only'], ['pbr2pkx', 'w.iso', '1', '493'], ['sd-extras', '--pbr', '--rom', '--looks-only']]);
+  assert.deepEqual(events.filter(e => e.state === 'done').map(e => e.id), ['models-make', 'models-strip', 'models-file', 'own3ds-make', 'own3ds-strip', 'own3ds-file', 'pbr-make', 'pbr-file']);
+  assert.deepEqual(jobs.plan(options).parts.map(part => part.made), [true, true, true]);
+  assert.deepEqual(jobs.plan({ ...options, wii: 'bad.iso' }).parts.map(part => part.made), [true, true, false]);
+  assert.ok(!fs.existsSync(path.join(out, 'work-files')), 'no work files are left');
 });

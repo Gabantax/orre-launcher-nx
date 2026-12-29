@@ -2056,11 +2056,12 @@ static SDL_Texture* image(const unsigned char* px_, int w, int h)
 }
 
 /* ---------------------------------------------------------------- each game's pictures, from the player's disc
- * Nothing of the games is in the NRO: each game's logo and a frame of its movie (title_logo.cpp) are read from the
- * disc in its folder, once, and kept in <folder>/cache/launcher-art.bin until that disc file changes (size, time).
+ * Nothing of the games is in the NRO: each game's logo (title_logo.cpp) is read from the
+ * disc in its folder, once, and kept in <folder>/cache/launcher-art.bin until that disc changes (model/logobake.c).
  * The launcher's CSS fades the game not chosen with filters (grayscale, brightness) and shadows the logos
  * (drop-shadow), which SDL has not: faded copies and the shadow are made here, and crossfaded as the line moves. */
 #include "title_logo.h"
+#include "logobake.h"
 typedef struct { SDL_Texture *logo, *logo_dim, *logo_shadow, *bg, *bg_dim; float aspect; int logo_w, bg_w, bg_h; } Art;
 static Art art[2];
 
@@ -2112,39 +2113,6 @@ static unsigned char* art_shadow(const unsigned char* px_, int w, int h, int* sw
     return out;
 }
 
-/* the cache: "LART" 2, the disc's size and time, then the ISO logo and launcher background (width, height, RGBA) */
-static int art_cache_read(const char* file, const struct stat* st, unsigned char** pic, int* w, int* h)
-{
-    FILE* f = fopen(file, "rb");
-    if (!f) return 0;
-    char magic[4]; uint32_t version; int64_t size, time;
-    int ok = fread(magic, 4, 1, f) == 1 && !memcmp(magic, "LART", 4) && fread(&version, 4, 1, f) == 1 && version == 2 &&
-             fread(&size, 8, 1, f) == 1 && fread(&time, 8, 1, f) == 1 && size == (int64_t)st->st_size && time == (int64_t)st->st_mtime;
-    for (int i = 0; ok && i < 2; i++) {
-        ok = fread(&w[i], 4, 1, f) == 1 && fread(&h[i], 4, 1, f) == 1 && w[i] >= 0 && h[i] >= 0 && w[i] <= 2048 && h[i] <= 2048;
-        if (ok && w[i] && h[i]) ok = (pic[i] = malloc((size_t)w[i] * h[i] * 4)) && fread(pic[i], (size_t)w[i] * h[i] * 4, 1, f) == 1;
-    }
-    fclose(f);
-    if (!ok) for (int i = 0; i < 2; i++) { free(pic[i]); pic[i] = NULL; w[i] = h[i] = 0; }
-    return ok;
-}
-
-static void art_cache_write(const char* dir, const char* file, const struct stat* st, unsigned char** pic, const int* w, const int* h)
-{
-    char cache[320];
-    snprintf(cache, sizeof cache, "%s/cache", dir);
-    mkdir(cache, 0755);
-    FILE* f = fopen(file, "wb");
-    if (!f) return;
-    const uint32_t version = 2; const int64_t size = st->st_size, time = st->st_mtime;
-    int ok = fwrite("LART", 4, 1, f) == 1 && fwrite(&version, 4, 1, f) == 1 && fwrite(&size, 8, 1, f) == 1 && fwrite(&time, 8, 1, f) == 1;
-    for (int i = 0; ok && i < 2; i++) {
-        ok = fwrite(&w[i], 4, 1, f) == 1 && fwrite(&h[i], 4, 1, f) == 1;
-        if (ok && pic[i]) ok = fwrite(pic[i], (size_t)w[i] * h[i] * 4, 1, f) == 1;
-    }
-    if (fclose(f) != 0 || !ok) remove(file);   /* (half a cache is read again next time, not shown wrong) */
-}
-
 /* The launcher's own backdrop picture, built in by gen.js as zlib'd RGBA; sizes are checked and capped at 32 MiB. */
 static int launcher_backdrop(int xd, unsigned char** pixels, int* width, int* height)
 {
@@ -2174,32 +2142,22 @@ static void art_load(int i)
     Art* a = &art[i];
     memset(a, 0, sizeof *a);
     const LGame* g = &ld->games[i];
-    char dir[320], iso[512], file[400];
+    char dir[320], iso[512];
     snprintf(dir, sizeof dir, "%s", g->nro);
     char* slash = strrchr(dir, '/');
     if (!slash) return;
     *slash = 0;
-    struct stat st;
-    const int have_disc = disc_in(dir, iso, sizeof iso) && stat(iso, &st) == 0;
-    if (have_disc) snprintf(file, sizeof file, "%s/cache/launcher-art.bin", dir);
     const int xd = !strcmp(g->id, "xd");
     unsigned char* pic[2] = {NULL, NULL}; int w[2] = {0, 0}, h[2] = {0, 0};
     const u64 t0 = armGetSystemTick();
-    const int cached = have_disc && art_cache_read(file, &st, pic, w, h);
-    if (!cached) {
-        if (have_disc) {
-            char why[160];
-            if (!title_logo_extract(iso, g->disc_id, xd, &pic[0], &w[0], &h[0], why, sizeof why))
-                colo_log("launcher: %s logo: %s\n", g->id, why);
-        }
-        if (!launcher_backdrop(xd, &pic[1], &w[1], &h[1]))
-            colo_log("launcher: %s launcher background could not be loaded\n", g->id);
-        if (have_disc && pic[1]) {
-            art_cache_write(dir, file, &st, pic, w, h);
-            colo_log("launcher: %s logo and launcher background ready in %d ms (%dx%d, %dx%d)\n", g->id,
-                     (int)(armTicksToNs(armGetSystemTick() - t0) / 1000000), w[0], h[0], w[1], h[1]);
-        }
-    }
+    int made = 0;
+    char why[160] = "";
+    if (disc_in(dir, iso, sizeof iso) && !logo_load(iso, g->disc_id, xd, dir, &pic[0], &w[0], &h[0], &made, why, sizeof why))
+        colo_log("launcher: %s logo: %s\n", g->id, why);
+    if (!launcher_backdrop(xd, &pic[1], &w[1], &h[1]))
+        colo_log("launcher: %s launcher background could not be loaded\n", g->id);
+    colo_log("launcher: %s logo %s and launcher background ready in %d ms (%dx%d, %dx%d)\n", g->id, made ? "made" : "read",
+             (int)(armTicksToNs(armGetSystemTick() - t0) / 1000000), w[0], h[0], w[1], h[1]);
     if (pic[0]) {
         int sw, sh;
         unsigned char* shadow = art_shadow(pic[0], w[0], h[0], &sw, &sh);

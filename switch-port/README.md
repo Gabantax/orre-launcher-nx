@@ -74,7 +74,9 @@ What else it puts on the card, or the launcher makes there, for the games to use
 | `generations/item-pictures.bin` (260 KB) | Item pictures in the bag and shops, both games (port patch 219) | `sd-extras.js --rom <your 3DS game>` |
 | `colosseum/hero-snag/` | Brendan, May, Red and Leaf throw a Snag Ball with Wes's Snag Machine motions | `sd-extras.js` |
 | `<game>/cache/miror-icon.rgba` | Miror B.'s face on the Game Corner's slots | the launcher, once, a few seconds after it shows the game (`launcher/src/host/ui/mirorface.h`) |
-| `colosseum/cache/xd-shadow-animations.bin` (7 MB) | XD's Shadow moves in Colosseum with their own animations; needs the XD ISO in `pokemon-xd/` | the launcher, once, at Play with both rows on (`launcher/src/host/model/shadowanim.c`) |
+| `colosseum/cache/xd-shadow-animations.bin` (7 MB) | XD's Shadow moves in Colosseum with their own animations; needs the XD ISO in `pokemon-xd/` | the launcher, once, at Play with both rows on (`launcher/src/host/model/shadowanim.c`), or the SD Maker |
+| `<game>/cache/`: `title-models.bin`, `pokedex.bin`, `launcher-art.bin`, `jukebox-lengths.txt`, `packs-index.bin`, `title-music-30.bin` (Colosseum, 14 MB) | The start screen, its music, the logos, the Jukebox's list: kept so only the first start makes them | the launcher, once, or the SD Maker (`orre-bake`: `launcher/export`, the launcher's own code on the PC; `sh launcher/export/orre-export.sh` for developers) |
+| `generations/<file>.bin.index` (73 MB for the file with the 3DS models) | What the game reads of a models file at a start (`games/src/host/packsd.c`) | the game, at the first start with that file, or the SD Maker |
 
 Each of those model files is there once, for every choice of battle rules and generations: the game reads the choice's small
 file and lays the models' files over it (`COLO_POKEMON_LOOKS`, `games/src/host/packsd.c`). The generations file with the 3DS
@@ -88,7 +90,7 @@ Players don't need any of that for the HD textures and the 3DS models: the **Orr
 program for Windows, Linux and the Mac with a window, downloads the texture packs and makes `textures.pak`, makes the generations files
 with the models, the followers' walks, the item pictures and the names in the other languages from the player's own ISO and 3DS game
 (XD's 99 own skeletons only when the player gives the XD ISO too), and makes the discs' extras (story, battle, heroes, `walks.bin`,
-pronouns; `sd-extras.js --discs-only`).
+pronouns; `sd-extras.js --discs-only`) and the models to choose (`own-3ds.bin`, `own-pbr.bin`, `gen4-pbr.bin`; `--looks-only`).
 
 **Story editor files:** Export writes the shown version to `switch/orre-launcher/story/` in the PC launcher's own file format
 (both games in one folder, never over a file that is there); Import lists that folder's `.json` files, so versions go both

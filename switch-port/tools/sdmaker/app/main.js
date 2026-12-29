@@ -13,19 +13,20 @@ const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 function settings() {
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) || {}; } catch { /* the first start */ }
-  return { colosseum: true, xd: true, models: true, extras: true, iso: '', xdiso: '', rom: '', out: path.join(app.getPath('home'), 'Orre-SD'), ...saved };
+  return { colosseum: true, xd: true, models: true, own3ds: false, pbr: false, extras: true, iso: '', xdiso: '', rom: '', wii: '', out: path.join(app.getPath('home'), 'Orre-SD'), ...saved };
 }
 
 // The choices as the window sends them, nothing else
-const clean = o => ({ colosseum: Boolean(o?.colosseum), xd: Boolean(o?.xd), models: Boolean(o?.models), extras: Boolean(o?.extras),
-  iso: String(o?.iso || '').trim(), xdiso: String(o?.xdiso || '').trim(), rom: String(o?.rom || '').trim(), out: String(o?.out || '').trim() });
+const clean = o => ({ colosseum: Boolean(o?.colosseum), xd: Boolean(o?.xd), models: Boolean(o?.models), own3ds: Boolean(o?.own3ds), pbr: Boolean(o?.pbr), extras: Boolean(o?.extras),
+  iso: String(o?.iso || '').trim(), xdiso: String(o?.xdiso || '').trim(), rom: String(o?.rom || '').trim(), wii: String(o?.wii || '').trim(), out: String(o?.out || '').trim() });
 
 // What the window shows beside each choice, and whether the run can start
 function look(options) {
-  const seen = { iso: null, xdiso: null, rom: null, out: null, parts: {}, need: 0, free: null, ready: false };
+  const seen = { iso: null, xdiso: null, rom: null, wii: null, out: null, parts: {}, need: 0, free: null, ready: false };
   if (options.iso) seen.iso = checks.colosseumDisc(options.iso);
   if (options.xdiso) seen.xdiso = checks.xdDisc(options.xdiso);
   if (options.rom) seen.rom = checks.pokemonRom(options.rom, jobs.usumRom());
+  if (options.wii) seen.wii = checks.wiiDisc(options.wii, jobs.pbrDisc());
   if (!options.out) seen.out = { problem: 'outMissing' };
   else if (!path.isAbsolute(options.out)) seen.out = { problem: 'outWrong' };
   else {
@@ -35,10 +36,11 @@ function look(options) {
     seen.free = checks.freeSpace(options.out);
     if (seen.free !== null && seen.free < need) seen.out = { problem: 'outFull' };
   }
-  seen.chosen = options.colosseum || options.xd || options.models || options.extras;
+  seen.chosen = options.colosseum || options.xd || options.models || options.own3ds || options.pbr || options.extras;
   // (a file that is given must be right; the 3DS game may be missing for the extras, XD always)
   const right = (one, needed) => one ? !one.problem : !needed;
-  const files = !(options.models || options.extras) || (right(seen.iso, true) && right(seen.xdiso, false) && right(seen.rom, options.models));
+  const files = !(options.models || options.own3ds || options.pbr || options.extras)
+    || (right(seen.iso, true) && right(seen.xdiso, false) && right(seen.rom, options.models || options.own3ds) && right(seen.wii, options.pbr));
   seen.ready = Boolean(seen.chosen && files && !seen.out?.problem);
   return seen;
 }
@@ -91,7 +93,7 @@ ipcMain.handle('first', () => ({ settings: settings(), version: app.getVersion()
 ipcMain.handle('look', (_event, options) => look(clean(options)));
 ipcMain.handle('pick', async (_event, kind, now) => {
   const disc = [{ name: 'GameCube', extensions: ['iso', 'gcm'] }];
-  const filters = { iso: disc, xdiso: disc, rom: [{ name: 'Nintendo 3DS', extensions: ['3ds', 'cci'] }] }[kind];
+  const filters = { iso: disc, xdiso: disc, rom: [{ name: 'Nintendo 3DS', extensions: ['3ds', 'cci'] }], wii: [{ name: 'Wii', extensions: ['iso', 'rvz', 'wbfs', 'wia', 'ciso', 'gcz'] }] }[kind];
   const at = typeof now === 'string' && path.isAbsolute(now) ? now : undefined;
   const { canceled, filePaths } = await dialog.showOpenDialog(win, kind === 'out' ? { title: t('outTitle'), defaultPath: at, properties: ['openDirectory', 'createDirectory'] }
     : { title: t(`${kind}Title`), defaultPath: at, properties: ['openFile'], filters: [...filters, { name: t('allFiles'), extensions: ['*'] }] });

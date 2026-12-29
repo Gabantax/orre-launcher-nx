@@ -1,6 +1,6 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const CHOICES = ['colosseum', 'xd', 'models', 'extras'], PATHS = ['iso', 'xdiso', 'rom', 'out'];
+const CHOICES = ['colosseum', 'xd', 'models', 'own3ds', 'pbr', 'extras'], PATHS = ['iso', 'xdiso', 'rom', 'wii', 'out'];
 const t = (key, vars) => texts.text(key, vars);
 const number = (n, digits = 0) => n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 const size = bytes => bytes >= 1e9 ? `${number(bytes / 1e9, 1)} GB` : `${number(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB`;
@@ -16,13 +16,13 @@ const options = () => Object.fromEntries([...CHOICES.map(id => [id, $(id).checke
 let asked = 0;
 async function look() {
   const mine = ++asked, chosen = options();
-  const files = chosen.models || chosen.extras;
+  const files = chosen.models || chosen.own3ds || chosen.pbr || chosen.extras;
   $('files').classList.toggle('off', !files);
   for (const el of $('files').querySelectorAll('input, button')) el.disabled = !files;
   const seen = await maker.look(chosen);
   if (mine !== asked) return;   // (typed on meanwhile)
   const space = { need: size(seen.need), free: seen.free === null ? '?' : size(seen.free) };
-  for (const id of ['iso', 'xdiso', 'rom']) {
+  for (const id of ['iso', 'xdiso', 'rom', 'wii']) {
     const one = seen[id];
     note(id, !one ? '' : one.problem ? t(one.problem) : one.warning ? `${one.name}. ${t(one.warning)}` : one.name, one && (one.problem ? 'bad' : 'good'));
   }
@@ -115,6 +115,7 @@ function end(event) {
   if (event.state === 'done') {
     text = t('copy');
     if (steps.some(one => one.id === 'models-file')) lines.push(t('copyModels'));
+    if (steps.some(one => /^(own3ds|pbr)-file$/.test(one.id))) lines.push(t('copyLooks'));
     for (const each of event.warnings) lines.push(t(each.key, each.vars));
   } else if (event.state === 'stopped') text = t('goesOnLater');
   else {

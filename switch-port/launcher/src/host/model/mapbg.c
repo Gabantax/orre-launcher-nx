@@ -96,6 +96,7 @@ typedef struct {
     int warm;       /* frames drawn off the screen since it was revealed (mapbg_prepare) */
     int seen;       /* drawn on the screen once: a place made off the screen starts its clock then, half a second in */
     float title, title_to;   /* 1 the title shot, 0 the menus' (eased between) */
+    int arrives; double left;   /* the game was just switched to (mapbg_park), and when it was last on the screen (0 never) */
     int want_title;
     double cost; int costs;  /* the place's draw (the main thread's ms), summed over `costs` frames, for the log */
 } Scene;
@@ -155,12 +156,6 @@ static float pull_[2][2] = {{1, 1}, {1, 1}};   /* how much further off the title
 /* What is kept in <game folder>/cache/ (bake.h; launcher/export makes the same files on a PC). Raise a version when what
  * it holds changes: BAKE_MODELS_V for dexhsd.c's payload. The place itself is not kept: made from the disc in 200-370 ms
  * on the console (beside the drawing), it would be 19-25 MB of RGBA to read back from the SD card instead. */
-#define BAKE_MODELS_V 1
-#define POKEDEX_FILE "pokedex.bin"   /* species to National numbers, and each one's height */
-#define POKEDEX_V 1
-#define POKEMON_V (BAKE_MODELS_V * 100 + 1)   /* cache/pokemon/<national>.bin: dexdisc_model's payload */
-enum { DEX_IDS = 2048 };
-
 static int mapbg_make_place(int xd, const char* iso, BakeSet* out, const int* quit, char* why, size_t ws)
 {
     memset(out, 0, sizeof *out);
@@ -202,36 +197,6 @@ static int mapbg_make_place(int xd, const char* iso, BakeSet* out, const int* qu
     if (quit && __atomic_load_n(quit, __ATOMIC_ACQUIRE)) { bake_free(out); snprintf(why, ws, "stopped"); return 0; }
     if (!out->n) { snprintf(why, ws, "the place has nothing to draw"); return 0; }
     return 1;
-}
-
-/* what the background keeps of the disc, into dir's cache (launcher/export on a PC): the title's own cast (titlemodels.c), the Pokédex's index and every Pokémon's model of 1 to `last`. What is there already for this
- * disc is kept. Returns how many files are now there for it; why: the first that failed. */
-int mapbg_export(int xd, const char* iso, const char* dir, int last, char* why, size_t ws)
-{
-    xd = xd != 0;
-    why[0] = 0;
-    const uint64_t disc = bake_disc_key(iso);
-    if (!disc) { snprintf(why, ws, "can't read %s", iso); return 0; }
-    int files = 0;
-    BakeSet set;
-    TitleSet ts;
-    char w[160];
-    if (titlemodels_load(xd, iso, dir, &ts, NULL, w, sizeof w)) files++;
-    else if (!why[0]) snprintf(why, ws, "the title's models: %s", w);
-    titlemodels_free(&ts);
-    DexDisc* dx = NULL;
-    if (mapbg_pokedex_index(iso, dir, disc, &dx, &set, w, sizeof w)) files++;
-    else if (!why[0]) snprintf(why, ws, "the Pokédex: %s", w);
-    bake_free(&set);
-    for (int n = 1; n <= last; n++) {
-        size_t size = 0;
-        unsigned char* p = mapbg_pokemon_model(iso, dir, disc, &dx, n, &size, w, sizeof w);
-        if (p) files++;
-        else colo_log("export: #%d: %s\n", n, w);
-        free(p);
-    }
-    if (dx) dexdisc_close(dx);
-    return files;
 }
 
 static void* reader(void* arg)
@@ -286,58 +251,6 @@ static int party_of(const char* save, int xd, const int32_t* national_of, int* o
     }
     tb_save_free(&sv);
     return n;
-}
-/* each Pokémon's height in metres from the Pokédex text (dexdisc_text: its sixth field, feet and inches, or metres) */
-static void heights_of(const char* text, float* tall, int n)
-{
-    for (const char* l = text; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
-        if (strncmp(l, "P\t", 2)) continue;
-        const int national = atoi(l + 2);
-        if (national <= 0 || national >= n) continue;
-        const char* f = l;
-        for (int i = 0; i < 5 && f; i++) { f = strchr(f, '\t'); if (f) f++; }
-        if (!f) continue;
-        int ft = 0, in = 0;
-        tall[national] = sscanf(f, "%d'%d", &ft, &in) == 2 ? (ft * 12 + in) * 0.0254f : (float)atof(f);
-    }
-}
-
-/* The Pokédex's index (species number to National number, National number to height): from the cache, else from the
- * opened disc (*dx opened when it isn't, kept for the caller) and then kept. Parts: int32[DEX_IDS], float[DEX_IDS]. */
-int mapbg_pokedex_index(const char* iso, const char* dir, uint64_t disc, DexDisc** dx, BakeSet* out, char* why, size_t ws)
-{
-    if (bake_read(dir, POKEDEX_FILE, POKEDEX_V, disc, out) && out->n == 2 && out->size[0] == DEX_IDS * 4 && out->size[1] == DEX_IDS * 4) return 1;
-    bake_free(out);
-    if (!*dx && !(*dx = dexdisc_open(iso, why, ws))) return 0;
-    int32_t* nat = calloc(DEX_IDS, 4);
-    float* tall = calloc(DEX_IDS, 4);
-    char* text = dexdisc_text(*dx);
-    if (!nat || !tall) { free(nat); free(tall); free(text); snprintf(why, ws, "out of memory"); return 0; }
-    for (int i = 1; i < DEX_IDS; i++) nat[i] = dexdisc_national(*dx, i);
-    heights_of(text, tall, DEX_IDS);
-    free(text);
-    out->data[0] = (unsigned char*)nat; out->size[0] = DEX_IDS * 4;
-    out->data[1] = (unsigned char*)tall; out->size[1] = DEX_IDS * 4;
-    out->n = 2;
-    bake_write(dir, POKEDEX_FILE, POKEDEX_V, disc, out);
-    return 1;
-}
-/* A Pokémon's model (dexdisc_model's payload), from cache/pokemon/<national>.bin, else made (*dx opened when it isn't)
- * and kept there. NULL with why. */
-unsigned char* mapbg_pokemon_model(const char* iso, const char* dir, uint64_t disc, DexDisc** dx, int national, size_t* size, char* why, size_t ws)
-{
-    char name[40];
-    snprintf(name, sizeof name, "pokemon/%d.bin", national);
-    BakeSet b;
-    if (bake_read(dir, name, POKEMON_V, disc, &b) && b.n == 1) { *size = b.size[0]; return b.data[0]; }
-    bake_free(&b);
-    if (!*dx && !(*dx = dexdisc_open(iso, why, ws))) return NULL;
-    unsigned char* p = dexdisc_model(*dx, national, size, why, ws);
-    if (p) {
-        b.data[0] = p; b.size[0] = *size; b.n = 1;
-        bake_write(dir, name, POKEMON_V, disc, &b);
-    }
-    return p;
 }
 /* A Pokémon's model for the title: cache/title/<national>.bin, else launcher/export's cache/pokemon/<national>.bin, else
  * made from the disc (*dx opened when it isn't) and kept in title/ (title_cache_clean removes it when it leaves the
@@ -399,59 +312,20 @@ static const char* file_name(const char* path) { const char* b = strrchr(path, '
 /* The fullest generations file in `folder` (the Pokédex's rule, ui/dexpage.h dp_files: the one with the 3D models when
  * any has them). A species keeps its number in every file (sd-extras.js: Turtwig 413, Victini 520, whichever generations
  * a file holds), so the save's number finds its model in it whatever the game's settings chose. 1, or 0 with why. */
-/* The file's Pokémon as the title needs them (dexpacks_species), kept in cache/packs-index.bin: on the console's SD card
- * indexing the 3DS file with dexpacks_open (its forms, faces, cries too) is ~4150 small reads, up to ~4 s;
- * dexpacks_species is 951 reads (25 MB: an estimated 1-2 s there, the log's "indexed in" line says); read back from the
- * cache it is one small read. Keyed by the file's name, size and time (bake.h's "disc" key: another file, or
- * this one made again, is indexed again). */
-#define PACKS_INDEX_FILE "packs-index.bin"
-#define PACKS_INDEX_V 1
 typedef struct { DexPacks file; DexPackSpec* s; int n; } PackIdx;   /* (file: only its path, for dexpacks_blob) */
-static int packs_index(PackIdx* pk, const char* path, const struct stat* st, char* why, size_t ws)
-{
-    const Uint64 at = SDL_GetTicks64();
-    const char* name = file_name(path);
-    const long long size = (long long)st->st_size, time = (long long)st->st_mtime;
-    uint64_t key = bake_fnv(BAKE_FNV, name, strlen(name));
-    key = bake_fnv(key, &size, sizeof size);
-    key = bake_fnv(key, &time, sizeof time);
-    if (!key) key = 1;
-    if (strlen(path) >= sizeof pk->file.path) { snprintf(why, ws, "%.80s: its path is too long", name); return 0; }
-    memcpy(pk->file.path, path, strlen(path) + 1);
-    BakeSet b;
-    if (bake_read(bg.dir, PACKS_INDEX_FILE, PACKS_INDEX_V, key, &b) && b.n == 1 && b.size[0] % sizeof *pk->s == 0) {
-        pk->s = (DexPackSpec*)b.data[0]; pk->n = (int)(b.size[0] / sizeof *pk->s);
-        colo_log("mapbg: %s's index from the cache (%d Pokémon, %d ms)\n", name, pk->n, (int)(SDL_GetTicks64() - at));
-        return 1;
-    }
-    bake_free(&b);
-    char w[160];
-    int reads = 0;
-    if (!dexpacks_species(path, &cast.quit, &pk->s, &pk->n, &reads, w, sizeof w)) { snprintf(why, ws, "%.80s: %.60s", name, w); return 0; }
-    b.data[0] = (unsigned char*)pk->s; b.size[0] = (size_t)pk->n * sizeof *pk->s; b.n = 1;
-    const int kept = bake_write(bg.dir, PACKS_INDEX_FILE, PACKS_INDEX_V, key, &b);
-    colo_log("mapbg: %s indexed in %d ms (%d Pokémon, %d reads)%s\n", name, (int)(SDL_GetTicks64() - at), pk->n, reads, kept ? "" : ", not kept (the SD card?)");
-    return 1;
-}
 static int packs_open(PackIdx* pk, const char* folder, char* why, size_t ws)
 {
-    char best[600] = "", f[600];
-    struct stat best_st;
-    off_t most = 0;
-    DIR* d = folder[0] ? opendir(folder) : NULL;
-    for (struct dirent* e; d && (e = readdir(d));) {
-        const size_t l = strlen(e->d_name);
-        if (l < 5 || strcmp(e->d_name + l - 4, ".bin") || (strncmp(e->d_name, "rules", 5) && strncmp(e->d_name, "pokemon", 7))) continue;
-        snprintf(f, sizeof f, "%s/%s", folder, e->d_name);
-        struct stat st;
-        if (stat(f, &st) || st.st_size < most || (st.st_size == most && best[0] && strcmp(f, best) > 0)) continue;
-        most = st.st_size;
-        best_st = st;
-        snprintf(best, sizeof best, "%s", f);
-    }
-    if (d) closedir(d);
-    if (!best[0]) { snprintf(why, ws, "no generations file in %.120s", folder[0] ? folder : "(none set)"); return 0; }
-    return packs_index(pk, best, &best_st, why, ws);
+    const Uint64 at = SDL_GetTicks64();
+    char best[600], w[160];
+    int reads = 0, kept = 1;
+    if (!mapbg_packs_pick(folder, best, sizeof best)) { snprintf(why, ws, "no generations file in %.120s", folder[0] ? folder : "(none set)"); return 0; }
+    const char* name = file_name(best);
+    if (strlen(best) >= sizeof pk->file.path) { snprintf(why, ws, "%.80s: its path is too long", name); return 0; }
+    memcpy(pk->file.path, best, strlen(best) + 1);
+    if (!mapbg_packs_index(best, bg.dir, &cast.quit, &pk->s, &pk->n, &reads, &kept, w, sizeof w)) { snprintf(why, ws, "%.80s: %.60s", name, w); return 0; }
+    if (!reads) colo_log("mapbg: %s's index from the cache (%d Pokémon, %d ms)\n", name, pk->n, (int)(SDL_GetTicks64() - at));
+    else colo_log("mapbg: %s indexed in %d ms (%d Pokémon, %d reads)%s\n", name, (int)(SDL_GetTicks64() - at), pk->n, reads, kept ? "" : ", not kept (the SD card?)");
+    return 1;
 }
 /* species s's model of the generations file (a dexmodel payload, malloc'd) and its Pokédex height (*metres, 0 unknown):
  * NULL with why. *state: 0 the file not opened yet, 1 open (pk), -1 none (*fail says why). */
@@ -700,6 +574,7 @@ void mapbg_park(void)
     }
     other_slot_ready();
     shown_slot ^= 1;
+    bg.arrives = 1; bg.left = bg.seen ? bg.last : 0;
     bg.last = 0;   /* (the time away isn't a late frame) */
 }
 /* The other game's place made beside the shown one (in its slot), drawn off the screen each frame so its programs
@@ -726,6 +601,7 @@ int mapbg_prepare(SDL_Renderer* ren, int xd, const char* iso, const char* dir, c
     shown_slot ^= 1;
     return ready;
 }
+float mapbg_shot(void) { return bg.title; }
 double mapbg_seconds(double now) { return bg.state == S_UP ? now - bg.since : -1; }
 
 void mapbg_free(void)
@@ -1163,6 +1039,16 @@ int mapbg_draw(SDL_Renderer* ren, int xd, const char* iso, const char* dir, doub
     /* ---- the camera: eased over to the title's shot or back */
     const Place* pl = &PLACES[xd];
     if (!offscreen && !bg.seen) { bg.seen = 1; bg.since = now - 0.5; }   /* (first on the screen: moving, but from its start) */
+    /* why: a game switched to (Y) in the menus came up in its title shot and only then moved up to the menus', each time the
+     * shown one had been taken there first: restless (the user, 2026-12-29). It stands in the shot asked for at once, and
+     * its clock stood still while it was away: its camera goes on from where it was left. */
+    if (!offscreen && bg.arrives) {
+        if (bg.left > 0) bg.since += now - bg.left;
+        bg.title = title ? 1.0f : 0.0f;
+        title_pulled = title_pull;
+        bg.still_made = 0; bg.drawn30 = -1;
+        bg.arrives = 0;
+    }
     const float dt = bg.last > 0 ? (float)fmin(0.1, now - bg.last) : 0;
     bg.last = now;
     if (!offscreen) {   /* the screen's real rate with the place up, and where a frame's time went, every 600 frames */

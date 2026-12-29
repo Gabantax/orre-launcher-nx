@@ -5,8 +5,10 @@
 //   3DS models    scripts/3ds2pkx/make_models.py makes them from the player's ROM, sd-extras.js has tools/pkxstrip redraw
 //                 them as longer strips and puts them into the generations files; with the ROM it also makes the walks of the
 //                 Pokémon that follows the player, the items' pictures and the names in the other languages
+//   Own models    for the games' own Pokémon, from the same 3DS game, or with generation 4's from Battle Revolution (pbr2pkx/make_models.py)
 //   Extras        sd-extras.js --discs-only makes what the discs alone give: the Story editor's and the Pokémon editor's
-//                 data, the heroes' models, the Pokédex's walks, the pronouns' dialogue; with the ROM the names too
+//                 data, the heroes' models, the Pokédex's walks, the pronouns' dialogue; with the ROM the names too.
+//                 bin/orre-bake (launcher/export) makes what the console otherwise does at its first start
 //
 // <folder>/switch/orre-launcher/...   what goes onto the SD card, laid out as it is there
 // <folder>/work-files/                downloads and half-made files. A stopped run goes on from them; each is deleted
@@ -30,16 +32,24 @@ const PACKS = {
   xd: { json: 'xd-texture-pack.json', to: 'pokemon-xd', result: 0.83 * GB }
 };
 // Room for the models: the converter's, the redrawn ones and the generations files
-const MODELS = { peak: 2.7 * GB, result: 0.9 * GB, file: 'rules7-pokemon4-pokemon6-pokemon7.bin', more: ['pokemon-walks.bin', 'item-pictures.bin', 'names/de.txt'] };
-const EXTRAS = { peak: 0.2 * GB, result: 0.07 * GB,
-  files: ['colosseum/story/data.txt', 'battle/data.txt', 'colosseum/hero-snag/made.json', 'colosseum/hero-vehicles/made.json', 'colosseum/walks.bin', 'pronouns/colosseum/she/text.txt'],
-  xd: ['pokemon-xd/story/data.txt', 'pokemon-xd/hero-field/made.json', 'pokemon-xd/hero-vehicles/made.json', 'pokemon-xd/walks.bin', 'pronouns/xd/she/text.txt'],
+const MODELS = { peak: 2.8 * GB, result: 1 * GB, file: 'rules7-pokemon4-pokemon6-pokemon7.bin', more: ['pokemon-walks.bin', 'item-pictures.bin', 'names/de.txt'] };
+// The models to choose for the games' own Pokémon: the 3DS ones, and Battle Revolution's (with generation 4's), each a file
+const OWN = 386;   // (generation 3's last)
+const LOOKS = {
+  own3ds: { peak: 2.5 * GB, result: 0.45 * GB, files: ['own-3ds.bin'] },
+  pbr: { peak: 9 * GB, result: 0.6 * GB, files: ['own-pbr.bin', 'gen4-pbr.bin'] }   // (the whole disc is unpacked for a while)
+};
+const EXTRAS = { peak: 0.25 * GB, result: 0.1 * GB,
+  files: ['colosseum/story/data.txt', 'battle/data.txt', 'colosseum/hero-snag/made.json', 'colosseum/hero-vehicles/made.json', 'colosseum/walks.bin', 'pronouns/colosseum/she/text.txt',
+    'colosseum/cache/title-models.bin', 'colosseum/cache/title-music-30.bin', 'colosseum/cache/launcher-art.bin'],
+  xd: ['pokemon-xd/story/data.txt', 'pokemon-xd/hero-field/made.json', 'pokemon-xd/hero-vehicles/made.json', 'pokemon-xd/walks.bin', 'pronouns/xd/she/text.txt', 'pokemon-xd/cache/title-models.bin', 'pokemon-xd/cache/launcher-art.bin'],
   rom: ['generations/names/de.txt'] };
 const FIRST_LATER = 387;   // (generation 4's first; the earlier ones' other forms come by themselves: make_models.py)
 
 const windows = process.platform === 'win32';
 const download = game => { const p = pack(game); return p.size + (p.patch?.size || 0); };   // bytes
 const usumRom = () => require(path.join(SRC, 'usum-rom.js'));
+const pbrDisc = () => require(path.join(SRC, 'pbr-disc.js'));
 const pack = game => JSON.parse(fs.readFileSync(path.join(SRC, PACKS[game].json), 'utf8'));
 const cardFolder = out => path.join(out, 'switch', 'orre-launcher');
 const workFolder = out => path.join(out, 'work-files');
@@ -54,6 +64,8 @@ function writeState(out, change) {
 const packTag = game => { const p = pack(game); return `${p.version} ${p.sha256.slice(0, 12)} ${p.patch ? p.patch.sha256.slice(0, 12) : ''}`.trim(); };
 const modelsTag = rom => `${rom.productCode} ${JSON.parse(fs.readFileSync(path.join(ENGINE, 'scripts', '3ds2pkx', 'remade.json'), 'utf8')).version}`;
 
+const pbrTag = disc => `${disc.gameId} ${JSON.parse(fs.readFileSync(path.join(ENGINE, 'scripts', 'pbr2pkx', 'remade.json'), 'utf8')).version ?? ''}`.trim();
+
 // The extras take minutes, so another version of what makes them makes them again
 let extrasVersion = null;
 function extrasTag() {
@@ -61,6 +73,8 @@ function extrasTag() {
   const hash = crypto.createHash('sha256');
   for (const dir of [path.join(ENGINE, 'switch-port'), SRC, path.join(SRC, 'generations')])
     for (const name of fs.readdirSync(dir).sort()) if (/\.(js|json|py)$/.test(name)) hash.update(name).update(fs.readFileSync(path.join(dir, name)));
+  const { bake } = programs();
+  if (fs.existsSync(bake)) hash.update(fs.readFileSync(bake));
   return (extrasVersion = hash.digest('hex').slice(0, 16));
 }
 const extrasFiles = options => [...EXTRAS.files, ...(options.xdiso ? EXTRAS.xd : []), ...(options.rom ? EXTRAS.rom : [])];
@@ -72,19 +86,25 @@ function made(out, what, rom, options = {}) {
     const e = state.extras;
     return Boolean(e && e.version === extrasTag() && (!options.xdiso || e.xd) && (!options.rom || (rom && !rom.problem && e.rom === rom.productCode)) && extrasFiles(options).every(file => fs.existsSync(path.join(cardFolder(out), file))));
   }
+  if (LOOKS[what]) {
+    if (!LOOKS[what].files.every(file => fs.existsSync(path.join(cardFolder(out), 'generations', file)))) return false;
+    if (what === 'own3ds') return Boolean(rom && !rom.problem && state.own3ds === modelsTag(rom));
+    const disc = options.wii ? checks.wiiDisc(options.wii, pbrDisc()) : { problem: true };
+    return !disc.problem && state.pbr === pbrTag(disc);
+  }
   if (what === 'models') return Boolean(rom && !rom.problem && state.models === modelsTag(rom) && [MODELS.file, ...MODELS.more].every(file => fs.existsSync(path.join(cardFolder(out), 'generations', file))));
   return state[what] === packTag(what) && fs.existsSync(pakFile(out, what));
 }
 
 // What a run is: { parts: [{ what, made }], steps: [{ id, what, step }], need: bytes that must be free }
 function plan(options) {
-  const rom = (options.models || options.extras) && options.rom ? checks.pokemonRom(options.rom, usumRom()) : null;
-  const parts = ['colosseum', 'xd', 'models', 'extras'].filter(what => options[what]).map(what => ({ what, made: made(options.out, what, rom, options) }));
-  const steps = parts.flatMap(({ what }) => ({ models: ['make', 'strip', 'file'], extras: ['discs'] }[what] || ['download', 'unpack', 'pak']).map(step => ({ id: `${what}-${step}`, what, step })));
+  const rom = (options.models || options.own3ds || options.extras) && options.rom ? checks.pokemonRom(options.rom, usumRom()) : null;
+  const parts = ['colosseum', 'xd', 'models', 'own3ds', 'pbr', 'extras'].filter(what => options[what]).map(what => ({ what, made: made(options.out, what, rom, options) }));
+  const steps = parts.flatMap(({ what }) => ({ models: ['make', 'strip', 'file'], own3ds: ['make', 'strip', 'file'], pbr: ['make', 'file'], extras: ['discs'] }[what] || ['download', 'unpack', 'pak']).map(step => ({ id: `${what}-${step}`, what, step })));
   let need = 0, results = 0;
   for (const { what, made: there } of parts) {
     if (there) continue;
-    const p = PACKS[what] ? pack(what) : null, own = what === 'extras' ? EXTRAS : MODELS, fixes = p?.patch?.size || 0;
+    const p = PACKS[what] ? pack(what) : null, own = LOOKS[what] || (what === 'extras' ? EXTRAS : MODELS), fixes = p?.patch?.size || 0;
     need = Math.max(need, results + (p ? p.size + fixes + p.unpacked : own.peak));
     results += p ? PACKS[what].result : own.result;
   }
@@ -96,7 +116,7 @@ function plan(options) {
 // The programs that come with the app (build.py puts them there); the tests may give their own
 function programs() {
   const at = path.join(__dirname, 'bin'), exe = windows ? '.exe' : '';
-  return { python: windows ? path.join(at, 'python', 'python.exe') : path.join(at, 'python', 'bin', 'python3'), texpak: path.join(at, 'texpak' + exe), node: process.execPath };
+  return { python: windows ? path.join(at, 'python', 'python.exe') : path.join(at, 'python', 'bin', 'python3'), texpak: path.join(at, 'texpak' + exe), bake: path.join(at, 'orre-bake' + exe), node: process.execPath };
 }
 
 class Stopped extends Error { constructor() { super('stopped'); this.stopped = true; } }
@@ -149,7 +169,7 @@ function tool(file, args, { cwd, env, signal, onLine }) {
   });
 }
 
-// options: { colosseum, xd, models, extras: what to make; iso, xdiso (may be ''), rom, out; numbers: the Pokémon (all later ones when not given) }
+// options: { colosseum, xd, models, own3ds, pbr, extras: what to make; iso, xdiso (may be ''), rom, wii (Battle Revolution), out; numbers: the Pokémon (all later ones when not given) }
 // report(event): { type: 'step', id, state: 'run'|'done'|'there'|'warn'|'failed', key, vars, item, done, total, bytes, rate, left }
 //                { type: 'log', text }
 // Resolves with { warnings }, rejects with Stopped or the failure ({ step: its id }).
@@ -165,6 +185,7 @@ async function run(options, report, signal, use = programs()) {
   for (const name of ['PYTHONHOME', 'PYTHONPATH', 'NODE_OPTIONS', 'GAMECUBE_ADDON', 'KEEP_MODELS']) delete env[name];
   // as many Pokémon at once as the launcher makes (port.js converterJobs): by cores and by the memory free now
   env.USUM2PKX_JOBS = String(Math.max(1, Math.min(os.cpus().length || 1, 16, Math.floor(freeMemory() * 0.8 / (600 * 1024 ** 2)))));
+  env.PBR2PKX_JOBS = env.USUM2PKX_JOBS;
   env.WALKS_JOBS = env.USUM2PKX_JOBS;   // (walks.py, walk-pool.js)
 
   const warnings = [];
@@ -220,42 +241,62 @@ async function run(options, report, signal, use = programs()) {
     fs.rmSync(path.join(work, names), { force: true });
   }
 
-  async function models() {
-    const rom = checks.pokemonRom(options.rom, usumRom());
-    const numbers = options.numbers || Array.from({ length: rom.last - FIRST_LATER + 1 }, (_, i) => FIRST_LATER + i);
-    // a folder of its own for each ROM: Sun and Moon have fewer
-    const making = path.join(work, 'models', rom.productCode), strips = path.join(work, 'strips');
-    begin('models-make');
+  // The launcher's converter: `script` makes `numbers`' models from the player's game into `making`
+  async function convert(what, script, game, making, numbers, whole) {
+    begin(`${what}-make`);
     say({ key: 'toolsPrepare' });
     try {
-      await tool(use.python, [path.join(ENGINE, 'scripts', '3ds2pkx', 'make_models.py'), options.rom, making, ...numbers.map(String)],
-        { cwd: work, env, signal, onLine: follow('models', ['make']) });
-      if (!fs.existsSync(path.join(making, 'models', 'mega-evolution.bin'))) throw new ToolFailed('make_models.py', 0, 'mega-evolution.bin is missing');
+      await tool(use.python, [path.join(ENGINE, 'scripts', script, 'make_models.py'), game, making, ...numbers.map(String)], { cwd: work, env, signal, onLine: follow(what, ['make']) });
+      if (!whole()) throw new ToolFailed('make_models.py', 0, 'models are missing');
       end();
     } catch (error) {
       // a few Pokémon it couldn't make (a damaged place in the ROM) play as their stand-ins; anything else ends the run
       const few = /^(\d+) Pokémon couldn't be made \((.*?)\)/.exec(error.message || '');
-      if (error.stopped || !few || Number(few[1]) >= numbers.length / 2 || !fs.existsSync(path.join(making, 'models', 'mega-evolution.bin'))) throw error;
+      if (error.stopped || !few || Number(few[1]) >= numbers.length / 2 || !whole()) throw error;
       warnings.push({ key: 'pokemonMissing', vars: { count: Number(few[1]), list: few[2] } });
       end('warn');
     }
-    begin('models-strip');
+  }
+  const sdExtras = (what, order, ...args) => tool(use.node, [path.join(ENGINE, 'switch-port', 'sd-extras.js'), '--colosseum', options.iso, ...(options.xdiso ? ['--xd', options.xdiso] : []), '--sd', path.join(out, 'switch'),
+    ...(use.bake ? ['--bake', use.bake] : []), ...args], { cwd: work, env, signal, onLine: follow(what, order) });
+  const written = files => { for (const file of files) if (!fs.existsSync(path.join(cardFolder(out), 'generations', file))) throw new ToolFailed('sd-extras.js', 0, `${file} is missing`); };
+  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const gone = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+
+  // The later Pokémon's (`models`) or the games' own ones' (`own3ds`). Both have the forms: the folder stays for the second.
+  async function models3ds(what) {
+    const rom = checks.pokemonRom(options.rom, usumRom()), later = what === 'models';
+    // a folder of its own for each ROM: Sun and Moon have fewer
+    const making = path.join(work, 'models', rom.productCode), strips = path.join(work, 'strips'), folder = path.join(making, 'models');
+    await convert(what, '3ds2pkx', options.rom, making, options.numbers || (later ? range(FIRST_LATER, rom.last) : range(1, OWN)), () => fs.existsSync(path.join(folder, 'mega-evolution.bin')));
+    begin(`${what}-strip`);
     say({ key: 'readingDisc' });
-    await tool(use.node, [path.join(ENGINE, 'switch-port', 'sd-extras.js'), '--colosseum', options.iso, '--sd', path.join(out, 'switch'), '--models', path.join(making, 'models'),
-      '--only', MODELS.file, '--strips', strips, '--rom', options.rom, ...(options.xdiso ? ['--xd', options.xdiso] : []), '--generations-only'], { cwd: work, env, signal, onLine: follow('models', ['strip', 'file']) });
-    for (const file of [MODELS.file, ...MODELS.more]) if (!fs.existsSync(path.join(cardFolder(out), 'generations', file))) throw new ToolFailed('sd-extras.js', 0, `${file} is missing`);
-    writeState(out, { models: modelsTag(rom) });
+    await sdExtras(what, ['strip', 'file'], '--models', folder, '--strips', strips, '--rom', options.rom, ...(later ? ['--only', MODELS.file, '--generations-only'] : ['--looks-only']));
+    written(later ? [MODELS.file, ...MODELS.more] : LOOKS.own3ds.files);
+    writeState(out, { [what]: modelsTag(rom) });
     end();
-    fs.rmSync(path.join(work, 'models'), { recursive: true, force: true, maxRetries: 5 });
-    fs.rmSync(strips, { recursive: true, force: true, maxRetries: 5 });
+    if (later && parts.some(one => one.what === 'own3ds' && !one.made)) return;
+    gone(path.join(work, 'models'));
+    gone(strips);
+  }
+
+  async function pbr() {
+    const disc = checks.wiiDisc(options.wii, pbrDisc()), making = path.join(work, 'battle-revolution'), folder = path.join(making, 'models');
+    await convert('pbr', 'pbr2pkx', options.wii, making, options.numbers || range(1, 493), () => fs.existsSync(folder));
+    begin('pbr-file');
+    say({ key: 'readingDisc' });
+    await sdExtras('pbr', ['file'], '--pbr', folder, ...(options.rom ? ['--rom', options.rom] : []), '--looks-only');
+    written(LOOKS.pbr.files);
+    writeState(out, { pbr: pbrTag(disc) });
+    end();
+    gone(making);
   }
 
   async function extras() {
     begin('extras-discs');
     say({ key: 'readingDisc' });
     const rom = options.rom ? checks.pokemonRom(options.rom, usumRom()) : null;
-    await tool(use.node, [path.join(ENGINE, 'switch-port', 'sd-extras.js'), '--colosseum', options.iso, ...(options.xdiso ? ['--xd', options.xdiso] : []), '--sd', path.join(out, 'switch'),
-      ...(rom ? ['--rom', options.rom] : []), '--discs-only'], { cwd: work, env, signal, onLine: follow('extras', ['discs']) });
+    await sdExtras('extras', ['discs'], ...(rom ? ['--rom', options.rom] : []), '--discs-only');
     for (const file of extrasFiles(options)) if (!fs.existsSync(path.join(cardFolder(out), file))) throw new ToolFailed('sd-extras.js', 0, `${file} is missing`);
     writeState(out, { extras: { version: extrasTag(), xd: Boolean(options.xdiso), rom: rom?.productCode || '' } });
     end();
@@ -263,8 +304,8 @@ async function run(options, report, signal, use = programs()) {
 
   try {
     for (const { what, made: there } of parts) {
-      if (there) { for (const step of plan({ ...options, colosseum: false, xd: false, models: false, extras: false, [what]: true }).steps) report({ type: 'step', id: step.id, state: 'there' }); continue; }
-      await ({ models, extras }[what]?.() ?? textures(what));
+      if (there) { for (const step of plan({ ...options, colosseum: false, xd: false, models: false, own3ds: false, pbr: false, extras: false, [what]: true }).steps) report({ type: 'step', id: step.id, state: 'there' }); continue; }
+      await (PACKS[what] ? textures(what) : { models: models3ds, own3ds: models3ds, pbr, extras }[what](what));
     }
   } catch (error) {
     if (now) error.step = now.id;
@@ -276,4 +317,4 @@ async function run(options, report, signal, use = programs()) {
   return { warnings };
 }
 
-module.exports = { run, plan, made, download, programs, cardFolder, workFolder, freeMemory, PACKS, MODELS, EXTRAS, ENGINE, usumRom, Stopped };
+module.exports = { run, plan, made, download, programs, cardFolder, workFolder, freeMemory, PACKS, MODELS, LOOKS, EXTRAS, ENGINE, usumRom, pbrDisc, Stopped };

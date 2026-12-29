@@ -1,6 +1,6 @@
 // The title logos and Play-page backdrops of the two games, made from the player's own disc (title_logo.h), so the Switch ships
-// no pictures. Used by launcher.c's art loader, whose result it caches in <game dir>/cache/launcher-art.bin (keyed by the ISO's
-// size and mtime), so this runs once per disc; there are no globals, and every call opens and closes its own Disc (disc.c).
+// no pictures. Used by logobake.c, which keeps the result in <game dir>/cache/launcher-art.bin (told apart by
+// the disc's fingerprint), so this runs once per disc; there are no globals, and every call opens and closes its own Disc (disc.c).
 //   Colosseum's logo: the biggest wide RGBA8 picture of title.fsys' "logo_demo" scene whose four corners are transparent.
 //   XD's logo: title.fsys' "title_start_00" is a Flash-like scene (tags, shapes with bitmap fills, a timeline with the label
 //     "back"). xd_logo plays that frame's display list into a 640x480 canvas (the PC launcher's src/title-logo.js maths)

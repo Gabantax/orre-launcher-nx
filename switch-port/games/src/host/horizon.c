@@ -1048,7 +1048,7 @@ static void ck_set(int m)
     else colo_log("horizon: clocks %s\n", ck_name[ck_now]);
 }
 
-/* COLO_CLOCK_PLAY=gpu (a test setting; off, the default: the console's own clock): while playing, the GPU at the mode's highest stock clock (460.8 MHz handheld, 768 MHz docked;
+/* COLO_CLOCK_PLAY=gpu (the default; off: the console's own clock): while playing, the GPU at a higher stock clock (384 MHz handheld: the user, 2026-12-29, 460.8 until then; 768 MHz docked;
  * the console's own handheld clock is 307.2 MHz, which Phenac's frame does not fit in: 29.7 ms a frame against 24.1 at
  * 768 MHz, measured). Only ever raised, never lowered (a clock another program set higher stays), looked at again
  * every 2 s by the background thread below (the system sets its own back on docking, sleep and the boost mode's
@@ -1089,7 +1089,7 @@ static void ck_play_apply(void)
     /* (the docked clock only in the dock and on a power supply that carries it, as the system itself decides:
      * 460.8 MHz was too little for 1080p, Phenac 37 fps against 41 at 768; started from the album the console
      * keeps the handheld 307.2 MHz in the dock too) */
-    const u32 want = dock_clocks() ? 768000000 : 460800000;
+    const u32 want = dock_clocks() ? 768000000 : dock ? 460800000 : 384000000;
     if (want == 768000000 && clk_mem_ok) {   /* (the dock's memory clock with its GPU clock: only ever raised) */
         u32 mem = 0;
         if (R_SUCCEEDED(clkrstGetClockRate(&clk_mem, &mem)) && mem && mem < 1600000000) {
@@ -1127,7 +1127,7 @@ static void port_boost_locked(int on)
         ck_load = ck_parse(getenv("COLO_CLOCK_LOAD"), CK_BOOST);
         ck_compile = ck_parse(getenv("COLO_CLOCK_COMPILE"), CK_BOOST);
         ck_bench = getenv("COLO_CLOCK_BENCH") != NULL;
-        ck_play = ck_parse(getenv("COLO_CLOCK_PLAY"), CK_OFF);   /* (in the game every clock stays the console's own: players overclock with their own tool) */
+        ck_play = ck_parse(getenv("COLO_CLOCK_PLAY"), CK_GPU);   /* (for every player: the user, 2026-12-29; a stock clock, and one a player's own tool set higher stays) */
     }
     if (on) {
         static int orig_read;

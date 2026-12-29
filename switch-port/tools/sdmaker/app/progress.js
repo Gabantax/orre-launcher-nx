@@ -20,6 +20,7 @@ const RULES = [
 
   [/^Downloading the model tools/, () => ({ step: 'make', key: 'toolsDownload' })],
   [/^Preparing the model tools/, () => ({ step: 'make', key: 'toolsPrepare' })],
+  [/^Reading your Battle Revolution disc$/, () => ({ step: 'make', key: 'readingWii' })],
   [/^Reading your 3DS Pokémon ROM$/, () => ({ step: 'make', key: 'readingRom' })],
   [/^Made the Mega Evolution effect$/, () => ({ step: 'make', key: 'readingRom' })],
   [/^Making models for (\d+) Pokémon$/, m => ({ step: 'make', key: 'makingFirst', done: 0, total: +m[1] })],
@@ -30,11 +31,12 @@ const RULES = [
   [/^== the 3DS models as longer triangle strips/, () => ({ step: 'strip', key: 'stripping' })],
   [/^pkxstrip: (\d+)\/(\d+)$/, m => ({ step: 'strip', key: 'stripping', done: +m[1], total: +m[2] })],
   [/^\s*making (\S+) \((\d+) of (\d+)\)$/, m => ({ step: 'file', key: 'filing', item: m[1], done: +m[2] - 1, total: +m[3] })],
-  [/^\s*\d+ files for rooms/, () => ({ step: 'file', key: 'filing' })],
+  [/^\s*((?:own-3ds|own-pbr|gen4-pbr)\.bin) \(/, m => ({ step: 'file', key: 'filing', item: m[1] })],
   [/^== the item pictures from /, () => ({ step: 'file', key: 'itemPictures', item: '' })],
   [/^== the 3DS games' walks from /, () => ({ step: 'file', key: 'readingWalks', item: '' })],
   [/^Read (\d+) of (\d+) walks$/, m => ({ step: 'file', key: 'readingWalks', done: +m[1], total: +m[2] })],
   [/^\s*made (\d+) of (\d+) walks$/, m => ({ step: 'file', key: 'makingWalks', done: +m[1], total: +m[2] })],
+  [/^== the indexes of the files with models$/, () => ({ step: 'file', key: 'makingIndexes', item: '' })],
   [/^== names in the menu languages/, () => ({ step: 'file', key: 'makingNames', item: '' })],
 
   [/^Extra (\d+) of (\d+): (.+)$/, m => ({ step: 'discs', key: 'makingExtras', item: m[3], done: +m[1] - 1, total: +m[2] })]

@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "bytes.h"
+#include "bake.h"
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -204,24 +205,25 @@ static double song_seconds(const Song* s, double* region_start, double* region_e
 
 /* ------------------------------------------------------------------ song lengths, kept
  * A song's length costs a decode (Colosseum: ~90 songs, megabytes of disc reads) or its archive's head (XD: ~100 archives).
- * They are kept in <disc folder>/cache/jukebox-lengths.txt, valid for the disc file's size and time, so only the first open
- * of a disc pays. A file without its "end" line (a write that was cut short) counts as missing. */
+ * They are kept in <disc folder>/cache/jukebox-lengths.txt, valid for that disc (its fingerprint, bake.h: a
+ * PC's file from launcher/export is taken), so only the first open of a disc pays. A file without its "end" line (a write that was cut short) counts as missing. */
 typedef struct { u32 key; float seconds; } Len;
 static Len* lens; static int nlens, caplens, lens_new;
 static char lens_path[640];
 
-/* The cache's first line names the disc file (size and mtime), so a different disc or a re-dumped one invalidates it. */
+const char* jb_cache_dir;   /* (launcher/export: the folder whose cache/ it is; NULL: the disc's) */
 static void lens_stamp(const char* iso, char* out, size_t n)
 {
-    struct stat st;
-    if (stat(iso, &st)) { out[0] = 0; return; }
-    snprintf(out, n, "jukebox-lengths 1 %lld %lld", (long long)st.st_size, (long long)st.st_mtime);
+    const uint64_t disc = bake_disc_key(iso);
+    if (disc) snprintf(out, n, "jukebox-lengths 2 %016llx", (unsigned long long)disc);
+    else out[0] = 0;
 }
 static void lens_open(const char* iso)
 {
     free(lens); lens = NULL; nlens = caplens = lens_new = 0;
     const char* slash = strrchr(iso, '/');
-    snprintf(lens_path, sizeof lens_path, "%.*s/cache/jukebox-lengths.txt", slash ? (int)(slash - iso) : 1, slash ? iso : ".");
+    if (jb_cache_dir) snprintf(lens_path, sizeof lens_path, "%s/cache/jukebox-lengths.txt", jb_cache_dir);
+    else snprintf(lens_path, sizeof lens_path, "%.*s/cache/jukebox-lengths.txt", slash ? (int)(slash - iso) : 1, slash ? iso : ".");
     char stamp[96], line[96];
     lens_stamp(iso, stamp, sizeof stamp);
     FILE* f = stamp[0] ? fopen(lens_path, "r") : NULL;

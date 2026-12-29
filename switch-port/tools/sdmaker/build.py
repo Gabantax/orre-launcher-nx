@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Builds the Orre SD Maker for Windows, Linux and the Mac: work/sdmaker/dist/Orre-SD-Maker-{windows.zip,linux.tar.gz,mac.tar.gz}.
 
-usage: tools/sdmaker/build.py [windows] [linux] [mac]     (all when none is named; needs ./setup.sh fetch, and podman but for the Mac's)
+usage: tools/sdmaker/build.py [windows] [linux] [mac]     (all when none is named; needs ./setup.sh build once, and podman but for the Mac's)
 
 Each package holds everything it runs, so a player installs nothing: Electron (the window, and Node for sd-extras.js), a
-standalone Python (the port's and the launcher's scripts), texpak, and those scripts themselves. No game data is in it, and
+standalone Python (the port's and the launcher's scripts), texpak, orre-bake, and those scripts themselves. No game data is in it, and
 not the model tools' GPL add-on nor the texture packs: the program downloads those on the player's PC, as the launcher does.
 """
 import hashlib, json, os, plistlib, re, shutil, stat, subprocess, sys, tarfile, urllib.request, zipfile
@@ -71,21 +71,23 @@ def host(args, **more):   # podman lives on the host when this runs in the edito
 
 
 def programs():
-    """texpak for both systems and Linux's start program, all without libraries of their own"""
+    """texpak and orre-bake for both systems and Linux's start program, all without libraries of their own"""
     out = os.path.join(WORK, 'programs')
     os.makedirs(out, exist_ok=True)
     try: host(['podman', 'image', 'exists', IMAGE])
     except subprocess.CalledProcessError: host(['podman', 'build', '-t', IMAGE, '-'], input=CONTAINERFILE.encode())
     sources = '/texpak/texpak.cpp /bc7/bc7enc.cpp /bc7/rgbcx.cpp -I/stb -I/bc7 -O2 -std=c++17 -static -s'
     host(['podman', 'run', '--rm', '--security-opt', 'label=disable', '-v', PORT + '/tools/texpak:/texpak:ro', '-v', ENCODERS + ':/bc7:ro',
-          '-v', STB + ':/stb:ro', '-v', HERE + ':/here:ro', '-v', out + ':/out', IMAGE, 'sh', '-ec',
+          '-v', STB + ':/stb:ro', '-v', HERE + ':/here:ro', '-v', PORT + ':/port:ro', '-v', out + ':/out', IMAGE, 'sh', '-ec',
           'g++ -pthread %s -o /out/texpak & a=$!; x86_64-w64-mingw32-g++-posix -D__USE_MINGW_ANSI_STDIO=1 %s -o /out/texpak.exe & b=$!; '
-          'gcc -O2 -Wall -static -no-pie -s /here/start.c -o /out/start; wait $a; wait $b' % (sources, sources)])
+          'CC=gcc CXX=g++ LDFLAGS="-static -s" sh /port/launcher/export/build.sh /out/orre-bake & c=$!; '
+          'SYSTEM=windows CC=x86_64-w64-mingw32-gcc-posix CXX=x86_64-w64-mingw32-g++-posix WINDRES=x86_64-w64-mingw32-windres LDFLAGS="-static -s" sh /port/launcher/export/build.sh /out/orre-bake.exe & d=$!; '
+          'gcc -O2 -Wall -static -no-pie -s /here/start.c -o /out/start; wait $a; wait $b; wait $c; wait $d' % (sources, sources)])
     return out
 
 
 def mac_programs():
-    """texpak for the Mac, and the signer"""
+    """texpak and orre-bake for the Mac, and the signer"""
     tools, out = os.path.join(WORK, 'mac-tools'), os.path.join(WORK, 'programs', 'mac')
     zig, signer = os.path.join(tools, 'ziglang', 'zig'), os.path.join(tools, 'rcodesign')
     os.makedirs(out, exist_ok=True)
@@ -97,10 +99,13 @@ def mac_programs():
             member = next(m for m in tar.getmembers() if os.path.basename(m.name) == 'rcodesign')
             member.name = 'rcodesign'
             tar.extract(member, tools, filter='data')
-    say('mac: texpak')
+    say('mac: texpak and orre-bake')
+    env = {**os.environ, 'ZIG_GLOBAL_CACHE_DIR': os.path.join(tools, 'cache'), 'ZIG_LOCAL_CACHE_DIR': os.path.join(tools, 'cache')}
     subprocess.run([zig, 'c++', '-target', 'aarch64-macos.13.0', '-O2', '-std=c++17', '-s', '-I' + STB, '-I' + ENCODERS, os.path.join(PORT, 'tools', 'texpak', 'texpak.cpp'),
-                    os.path.join(ENCODERS, 'bc7enc.cpp'), os.path.join(ENCODERS, 'rgbcx.cpp'), '-o', os.path.join(out, 'texpak')], check=True,
-                   env={**os.environ, 'ZIG_GLOBAL_CACHE_DIR': os.path.join(tools, 'cache'), 'ZIG_LOCAL_CACHE_DIR': os.path.join(tools, 'cache')})
+                    os.path.join(ENCODERS, 'bc7enc.cpp'), os.path.join(ENCODERS, 'rgbcx.cpp'), '-o', os.path.join(out, 'texpak')], check=True, env=env)
+    target = ' -target aarch64-macos.13.0'
+    subprocess.run(['sh', os.path.join(PORT, 'launcher', 'export', 'build.sh'), os.path.join(out, 'orre-bake')], check=True,
+                   env={**env, 'SYSTEM': 'mac', 'CC': zig + ' cc' + target, 'CXX': zig + ' c++' + target, 'LDFLAGS': '-s'})
     return out, signer
 
 
@@ -137,7 +142,7 @@ def engine(to):
     """The port's and the launcher's own scripts, laid out as in the repository"""
     src = os.path.join(to, 'src')
     os.makedirs(src)
-    names = launcher_files(['generations.js', 'pokemon-packs.js', 'language-packs.js', 'games.js', 'mechanics.js', 'story-edits.js', 'usum-rom.js',
+    names = launcher_files(['generations.js', 'pokemon-packs.js', 'language-packs.js', 'games.js', 'mechanics.js', 'story-edits.js', 'usum-rom.js', 'pbr-disc.js',
                             'texture-pack.json', 'xd-texture-pack.json', 'pokedex.js', 'walks.js', 'walk-motions.js', 'walk-pool.js', 'walk-worker.js',
                             # sd-extras.js --discs-only and its *-data.js files
                             'trade-convert.js', 'battle-data.js', 'save-pokemon-edit.js', 'team-sets.js', 'gen6-learnsets.js', 'gba-text.js', 'save-import.js',
@@ -147,6 +152,8 @@ def engine(to):
     # (the packs as the launcher here pins them: the game's pin may name an older one)
     for name in ('texture-pack.json', 'xd-texture-pack.json'): shutil.copy2(os.path.join(REPO, 'src', name), src)
     shutil.copytree(os.path.join(REPO, 'scripts', '3ds2pkx'), os.path.join(to, 'scripts', '3ds2pkx'), ignore=shutil.ignore_patterns('__pycache__'))
+    # (Battle Revolution's converter is the game's own tool, GPL-3.0 with its licence beside it)
+    shutil.copytree(os.path.join(GAME, 'tools', 'pbr2pkx'), os.path.join(to, 'scripts', 'pbr2pkx'), ignore=shutil.ignore_patterns('__pycache__'))
     shutil.copy2(os.path.join(REPO, 'scripts', 'install-textures.py'), os.path.join(to, 'scripts'))
     port = os.path.join(to, 'switch-port')
     os.makedirs(os.path.join(port, 'lib'))
@@ -195,15 +202,15 @@ def package(system, made, signer=None):
     with tarfile.open(python) as tar:
         tar.extractall(binaries, [m for m in tar.getmembers() if not PYTHON_LEFT_OUT.search(m.name)], filter='data')
     if system == 'windows':
-        shutil.copy2(os.path.join(made, 'texpak.exe'), binaries)
+        for name in ('texpak.exe', 'orre-bake.exe'): shutil.copy2(os.path.join(made, name), binaries)
         os.rename(os.path.join(program, 'electron.exe'), os.path.join(program, 'Orre SD Maker.exe'))
     elif system == 'mac':
-        shutil.copy2(os.path.join(made, 'texpak'), binaries)
+        for name in ('texpak', 'orre-bake'): shutil.copy2(os.path.join(made, name), binaries)
         with open(os.path.join(to, 'package.json'), encoding='utf-8') as f: mac_bundle(os.path.join(program, MAC_APP), json.load(f)['version'])
         say('mac: signing')   # (without a certificate: macOS still asks before the first start)
         subprocess.run([signer, 'sign', os.path.join(program, MAC_APP)], check=True)
     else:
-        shutil.copy2(os.path.join(made, 'texpak'), binaries)
+        for name in ('texpak', 'orre-bake'): shutil.copy2(os.path.join(made, name), binaries)
         os.rename(os.path.join(program, 'electron'), os.path.join(program, 'orre-sd-maker'))
         shutil.copy2(os.path.join(made, 'start'), os.path.join(root, 'Orre SD Maker'))
     shutil.copy2(os.path.join(HERE, 'README.md'), os.path.join(root, 'README.md'))

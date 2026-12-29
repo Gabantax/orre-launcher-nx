@@ -96,7 +96,7 @@ function walksFile(rom, motionsFile = null, log = () => {}) {
 // The newest launcher's (this checkout's src, as makePronouns): the file's format is the game's, the walks get better with it.
 const FOLLOW_SRC = path.join(__dirname, '..', 'src');
 
-// Every model the game may show, as main.js walkModels lists them. `models`: the 3DS models' folder, or null
+// Every model the game may show, as main.js walkModels lists them. `models`: the models' folders (3DS, Battle Revolution)
 function followJobs(discs, models) {
   const pokedex = require(path.join(FOLLOW_SRC, 'pokedex.js')).create(), packs = require(path.join(FOLLOW_SRC, 'pokemon-packs.js'));
   const jobs = [];
@@ -108,8 +108,8 @@ function followJobs(discs, models) {
       if (!archives.has(archive)) { archives.add(archive); jobs.push({ rom, archive, national }); }
     }
   }
-  for (const name of models ? fs.readdirSync(models).filter(each => /^\d+$/.test(each)) : []) {
-    const folder = path.join(models, name), national = Number(name);
+  for (const [from, name] of models.flatMap(from => fs.readdirSync(from).filter(each => /^\d+$/.test(each)).map(name => [from, name]))) {
+    const folder = path.join(from, name), national = Number(name);
     add({ file: path.join(folder, packs.FILES.model), national });
     add({ file: path.join(folder, packs.FILES.femaleModel), national, female: true });
     add({ file: path.join(folder, packs.FILES.formModel), national, form: 1 });
@@ -119,8 +119,20 @@ function followJobs(discs, models) {
   return jobs;
 }
 
-// Writes `out`; { made, problems, kept }: made and not made, and how many skeletons the file has. `motions` as walksFile's motionsFile
-async function followWalks({ discs, models = null, motions = null, out, onProgress = null }) {
+// The walks two files have, by their skeletons (src/walk-file.js fileOf); the first's where both have one
+function joined(first, second) {
+  const { fileOf } = require(path.join(FOLLOW_SRC, 'walk-file.js')), walks = new Map();
+  for (const bytes of [second, first]) {
+    for (let i = 0, row = 16; i < bytes.readUInt32BE(8); i++, row += 16) {
+      const at = bytes.readUInt32BE(row + 8);
+      walks.set(bytes.toString('hex', row, row + 8), bytes.subarray(at, at + bytes.readUInt32BE(row + 12)));
+    }
+  }
+  return fileOf(walks);
+}
+
+// Writes `out`, with `keep` beside the walks it has already; { made, problems, kept }: made and not made, and how many skeletons the file has. `motions` as walksFile's motionsFile
+async function followWalks({ discs, models = [], motions = null, out, keep = false, onProgress = null }) {
   const { keepParallel } = require(path.join(FOLLOW_SRC, 'walk-pool.js'));
   const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'pokemon-walks-'));
   try {
@@ -128,10 +140,13 @@ async function followWalks({ discs, models = null, motions = null, out, onProgre
     const result = await keepParallel({ jobs: followJobs(discs, models), folder, motions, out: made, onProgress });
     if (!result.kept) throw new Error('no Pokémon had a walk made');
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.copyFileSync(made, `${out}.part`);
+    const now = fs.readFileSync(made), before = keep && fs.existsSync(out) ? fs.readFileSync(out) : null;
+    const same = before && before.length >= 16 && before.subarray(0, 8).equals(now.subarray(0, 8));   // (the file's name and version)
+    // (made up, without the 3DS games' motions, they replace none that is there)
+    fs.writeFileSync(`${out}.part`, !same ? now : motions ? joined(now, before) : joined(before, now));
     fs.renameSync(`${out}.part`, out);
     return result;
   } finally { fs.rmSync(folder, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-module.exports = { VERSION, walksFile, clipBytes, walkBytes, followJobs, followWalks };
+module.exports = { VERSION, walksFile, clipBytes, walkBytes, followJobs, followWalks, joined };

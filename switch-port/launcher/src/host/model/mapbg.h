@@ -55,7 +55,7 @@ void mapbg_title(void);
 int mapbg_up(int xd);
 /* whether it is on its way (on, not failed): until it is up the menus keep to their plain shade, no stand-in of their own */
 int mapbg_cast(void);   /* the title's cast is loaded (it comes a moment after the place) */
-void mapbg_park(void);   /* before another game is shown: this one's place is kept, the other's comes back */
+void mapbg_park(void);   /* before another game is shown: this one's place is kept, its clock standing still; the other's comes back, its camera at once in the shot asked for */
 /* The other game's place and title cast made beside the shown one (the Orre Launcher, after the first is up; and before
  * a switch), call it each frame after mapbg_draw: it is drawn off the screen so its programs compile; save: its save
  * (the party), title: its title shot; hero, spec, n: its title hero, as mapbg_hero. 1 when it is ready to be shown (mapbg_park then shows it at once), or when it can't
@@ -65,20 +65,12 @@ int mapbg_prepare(SDL_Renderer* ren, int xd, const char* iso, const char* dir, c
                  const void* spec, size_t n, double now, float px);
 /* the shown place's clock at `now`: seconds since it was up (its camera, its Pokémon), -1 when none is up (tests) */
 double mapbg_seconds(double now);
+float mapbg_shot(void);   /* (tests: where its camera is, 1 the title's shot, 0 the menus') */
 void mapbg_hold(int on);   /* the shown place waits (black) for the other game's, which is made beside it at full speed; 9 s at most */
 int mapbg_revealed(void);   /* the fade-in has begun (the Pokémon are ready), or there will be no place */
 int mapbg_coming(void);
 /* the reader joined, every model and texture freed (before the renderer goes, or the NRO ends) */
 void mapbg_free(void);
 
-/* What the background keeps of the disc in <dir>/cache/ (bake.h), made the same way by launcher/export on a PC: the
- * Pokédex's index (species to National number, heights) and one Pokémon's model; both open *dx only when the cache lacks
- * them. mapbg_export makes all of it (and the title's own cast, titlemodels.c) for Pokémon 1 to `last`: how many files
- * are there for the disc now; why: the first that failed. */
-#include "bake.h"
-struct DexDisc;
-int mapbg_pokedex_index(const char* iso, const char* dir, uint64_t disc, struct DexDisc** dx, BakeSet* out, char* why, size_t ws);
-int mapbg_export(int xd, const char* iso, const char* dir, int last, char* why, size_t ws);
-unsigned char* mapbg_pokemon_model(const char* iso, const char* dir, uint64_t disc, struct DexDisc** dx, int national, size_t* size, char* why, size_t ws);
-
+#include "titlebake.h"   /* what is kept of the disc in <dir>/cache/ */
 #endif
