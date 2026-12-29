@@ -1155,65 +1155,107 @@ static void dl_write(Delay* d, float v) { d->buf[d->in_at] = v; if (++d->in_at >
 static float dl_read(Delay* d) { const float v = d->buf[d->out_at]; if (++d->out_at >= d->size) d->out_at = 0; d->last = v; return v; }
 
 /* adds the wet signal of one side's aux sends into out */
-static void reverb_side(const float* input, float* out, int n, double time, double pre_delay, int side)
+/* (its state kept, so a song's sound can be finished piece by piece: from..to of `input` into `out`) */
+typedef struct { Delay comb[3], ap0, ap1, ap2; double coef[3], low; float* pre_line; int pre, pre_pos, ok; } Reverb;
+static void reverb_init(Reverb* r, double time, double pre_delay, int side)
 {
     static const int lens[8] = { 1789, 1999, 2333, 433, 149, 47, 73, 67 };
+    memset(r, 0, sizeof *r);
+    r->ok = 1;
+    for (int i = 0; i < 3; i++) { r->ok &= delay_init(&r->comb[i], lens[i]); r->coef[i] = pow(10, (lens[i] * -3.0) / (32000 * time)); }
+    r->ok &= delay_init(&r->ap0, lens[3]); r->ok &= delay_init(&r->ap1, lens[4]); r->ok &= delay_init(&r->ap2, lens[side + 5]);
+    r->pre = (int)round(pre_delay * 32000);
+    r->pre_line = calloc((size_t)(r->pre > 1 ? r->pre : 1), sizeof(float));
+}
+static void reverb_free(Reverb* r)
+{
+    for (int i = 0; i < 3; i++) free(r->comb[i].buf);
+    free(r->ap0.buf); free(r->ap1.buf); free(r->ap2.buf); free(r->pre_line);
+}
+static void reverb_run(Reverb* st, const float* input, float* out, int from, int to)
+{
     const double coloration = 0, damping = 1 - (0.05 * 0.8 + 0.05), wet = 0.6;
-    Delay comb[3], ap0, ap1, ap2;
-    double coef[3];
-    int ok = 1;
-    for (int i = 0; i < 3; i++) { ok &= delay_init(&comb[i], lens[i]); coef[i] = pow(10, (lens[i] * -3.0) / (32000 * time)); }
-    ok &= delay_init(&ap0, lens[3]); ok &= delay_init(&ap1, lens[4]); ok &= delay_init(&ap2, lens[side + 5]);
-    const int pre = (int)round(pre_delay * 32000);
-    float* pre_line = calloc((size_t)(pre > 1 ? pre : 1), sizeof(float));
-    int pre_pos = 0;
-    double low = 0;
-    for (int k = 0; k < n && ok && pre_line; k++) {
+    if (!st->ok || !st->pre_line) return;
+    Reverb r = *st;   /* (its numbers in registers; the lines' samples are behind pointers) */
+    for (int k = from; k < to; k++) {
         const float sample = input[k];
         float delayed = sample;
-        if (pre) { delayed = pre_line[pre_pos]; pre_line[pre_pos] = sample; if (++pre_pos >= pre) pre_pos = 0; }
+        if (r.pre) { delayed = r.pre_line[r.pre_pos]; r.pre_line[r.pre_pos] = sample; if (++r.pre_pos >= r.pre) r.pre_pos = 0; }
         double sum = 0;
-        for (int i = 0; i < 3; i++) { dl_write(&comb[i], (float)(coef[i] * comb[i].last + delayed)); sum += dl_read(&comb[i]); }
-        double last = ap0.last, in_value = coloration * last + sum;
-        dl_write(&ap0, (float)in_value); double x = last - coloration * in_value; dl_read(&ap0);
-        last = ap1.last; in_value = coloration * last + x;
-        dl_write(&ap1, (float)in_value); x = last - coloration * in_value; dl_read(&ap1);
+        for (int i = 0; i < 3; i++) { dl_write(&r.comb[i], (float)(r.coef[i] * r.comb[i].last + delayed)); sum += dl_read(&r.comb[i]); }
+        double last = r.ap0.last, in_value = coloration * last + sum;
+        dl_write(&r.ap0, (float)in_value); double x = last - coloration * in_value; dl_read(&r.ap0);
+        last = r.ap1.last; in_value = coloration * last + x;
+        dl_write(&r.ap1, (float)in_value); x = last - coloration * in_value; dl_read(&r.ap1);
         x *= 0.3;
-        low = damping * low + x;
-        last = ap2.last; in_value = coloration * last + low;
-        dl_write(&ap2, (float)in_value); const double all_pass = last - coloration * in_value; dl_read(&ap2);
+        r.low = damping * r.low + x;
+        last = r.ap2.last; in_value = coloration * last + r.low;
+        dl_write(&r.ap2, (float)in_value); const double all_pass = last - coloration * in_value; dl_read(&r.ap2);
         out[k] += (float)(wet * all_pass);
     }
-    for (int i = 0; i < 3; i++) free(comb[i].buf);
-    free(ap0.buf); free(ap1.buf); free(ap2.buf); free(pre_line);
+    *st = r;
 }
 
-/* --- the limiter (limit): want and low are scratch buffers of n floats, queue n ints */
-/* a peak limiter with look-ahead (jukebox-render.js limit): the gain falls ahead of a loud peak instead of clipping */
-static void limiter(float* left, float* right, int n, float* want, float* low, int* queue)
+/* --- the limiter (limit): want and low are scratch buffers as long as the song, queue one of to - from + LOOK ints */
+/* a peak limiter with look-ahead (jukebox-render.js limit): the gain falls ahead of a loud peak instead of clipping. Limits
+ * from..to (its state kept between the calls); left and right are ready up to `ready`: to + LOOK, or the song's end. */
+#define LOOK 160
+typedef struct { double sum, gain; int wanted; } Limiter;
+static void limiter_run(Limiter* m, float* left, float* right, int from, int to, int ready, float* want, float* low, int* queue)
 {
     const double ceiling = 0.97;
-    const int look = 160;
     const double release = pow(0.001, 1 / (0.12 * RATE));
-    int any = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = m->wanted; i < ready; i++) {
         const double peak = fmax(fabs(left[i]), fabs(right[i]));
-        if (peak > ceiling) { want[i] = (float)(ceiling / peak); any = 1; } else want[i] = 1;
+        want[i] = peak > ceiling ? (float)(ceiling / peak) : 1;
     }
-    if (!any) return;
+    m->wanted = ready;
     int head = 0, tail = 0;
-    for (int i = n - 1; i >= 0; i--) {
+    for (int i = ready - 1; i >= from; i--) {
         while (tail > head && want[queue[tail - 1]] >= want[i]) tail--;
         queue[tail++] = i;
-        while (queue[head] > i + look) head++;
-        low[i] = want[queue[head]];
+        while (queue[head] > i + LOOK) head++;
+        if (i < to) low[i] = want[queue[head]];
     }
-    double sum = look, gain = 1;
-    for (int i = 0; i < n; i++) {
-        sum += low[i] - (i >= look ? low[i - look] : 1);
-        gain = fmin(sum / look, gain / release);
-        if (gain < 1) { left[i] *= (float)gain; right[i] *= (float)gain; } else gain = 1;
+    for (int i = from; i < to; i++) {
+        m->sum += low[i] - (i >= LOOK ? low[i - LOOK] : 1);
+        m->gain = fmin(m->sum / LOOK, m->gain / release);
+        if (m->gain < 1) { left[i] *= (float)m->gain; right[i] *= (float)m->gain; } else m->gain = 1;
     }
+}
+
+/* A song's sound being finished: its notes are added in the order they begin, so all before the next note's beginning is
+ * final. finish_to takes left and right through reverb and limiter up to there, into pcm. */
+typedef struct {
+    float *left, *right, *aux_l, *aux_r;
+    int16_t* pcm;
+    int frames, wet, done;   /* the song's length; through the reverb; in pcm */
+    Reverb rl, rr; Limiter lim;
+} Finish;
+static int finish_to(Finish* f, int ready)
+{
+    if (ready > f->frames) ready = f->frames;
+    if (ready <= f->wet) return 1;
+    reverb_run(&f->rl, f->aux_l, f->left, f->wet, ready);
+    reverb_run(&f->rr, f->aux_r, f->right, f->wet, ready);
+    f->wet = ready;
+    const int to = ready == f->frames ? ready : ready - LOOK;
+    if (to <= f->done) return 1;
+    int* queue = malloc(sizeof(int) * (size_t)(ready - f->done));
+    if (!queue) return 0;
+    limiter_run(&f->lim, f->left, f->right, f->done, to, ready, f->aux_l, f->aux_r, queue);   /* (what the reverb has read is free to write in) */
+    free(queue);
+    for (int i = f->done; i < to; i++) {
+        const float l = f->left[i] > 1 ? 1 : f->left[i] < -1 ? -1 : f->left[i], r = f->right[i] > 1 ? 1 : f->right[i] < -1 ? -1 : f->right[i];
+        f->pcm[i * 2] = (int16_t)lrintf(l * 32767); f->pcm[i * 2 + 1] = (int16_t)lrintf(r * 32767);
+    }
+    f->done = to;
+    return 1;
+}
+static void finish_free(Finish* f)
+{
+    free(f->left); free(f->right); free(f->aux_l); free(f->aux_r);
+    reverb_free(&f->rl); reverb_free(&f->rr);
 }
 
 /* --- the render */
@@ -1242,9 +1284,10 @@ static const double REVERB_PRESETS[12][2] = { {1.8, 0.02}, {1.8, 0.02}, {2.0, 0.
  * into voices (macros, envelopes), mix them with pan and reverb, then limit. `most` > 0 stops after that many seconds (the first part
  * of a long song, so it can start playing while the rest is made). */
 #ifndef JB_CANCELLED   /* (titlejuke.c: the start screen's copy stops a render when the launcher goes) */
-#define JB_CANCELLED() 0
+int jb_cancel;
+#define JB_CANCELLED() __atomic_load_n(&jb_cancel, __ATOMIC_ACQUIRE)
 #endif
-static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws)
+static int colo_render(int sound, double most, void (*give)(void*, JbSong*), void* user, JbSong* out, char* why, size_t ws)
 {
     if (sound < 1 || sound >= C_SOUNDS_N) { snprintf(why, ws, "that song is not on the disc"); return 0; }
     const size_t row = C_SOUNDS_OFF + (size_t)sound * C_SOUND_ROW;
@@ -1274,7 +1317,7 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
     const double played = song_seconds(song, &region_start, &region_end);
     double seconds = played + TAIL;
     if (seconds > 600) seconds = 600;
-    if (most > 0 && seconds > most) seconds = most;
+    if (most > 0 && seconds > most) { seconds = most; out->part = 1; }
 
     /* every event in time order: program changes and controllers, then notes */
     Ev* tl = NULL; int ntl = 0, cap = 0;
@@ -1332,9 +1375,19 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
     }
 
     const int total = (int)floor(seconds * RATE) + RATE;
-    float *left = calloc((size_t)total, sizeof(float)), *right = calloc((size_t)total, sizeof(float));
-    float *aux_l = calloc((size_t)total, sizeof(float)), *aux_r = calloc((size_t)total, sizeof(float));
-    if (!left || !right || !aux_l || !aux_r) { free(left); free(right); free(aux_l); free(aux_r); goto oom; }
+    Finish fin = {0};
+    fin.frames = (int)floor(seconds * RATE);
+    fin.lim = (Limiter){ LOOK, 1, 0 };
+    {
+        const int preset = u8at(rel, row + 2) % 12;
+        reverb_init(&fin.rl, REVERB_PRESETS[preset][0], REVERB_PRESETS[preset][1], 0);
+        reverb_init(&fin.rr, REVERB_PRESETS[preset][0], REVERB_PRESETS[preset][1], 1);
+    }
+    float *left = fin.left = calloc((size_t)total, sizeof(float)), *right = fin.right = calloc((size_t)total, sizeof(float));
+    float *aux_l = fin.aux_l = calloc((size_t)total, sizeof(float)), *aux_r = fin.aux_r = calloc((size_t)total, sizeof(float));
+    fin.pcm = malloc(sizeof(int16_t) * 2 * (size_t)(fin.frames > 0 ? fin.frames : 1));
+    if (!left || !right || !aux_l || !aux_r || !fin.pcm) { finish_free(&fin); free(fin.pcm); goto oom; }
+    double give_at = give && seconds >= JB_FIRST_MIN ? JB_FIRST : INFINITY;   /* (the next part handed over once so much is made) */
     int program[16], ctrls[16][128];
     for (int c = 0; c < 16; c++) { program[c] = setup_program[c]; memset(ctrls[c], 0, sizeof ctrls[c]); }
     static Voice made[64];
@@ -1347,8 +1400,17 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
             continue;
         }
         const double start = e->time;
-        if (JB_CANCELLED()) break;
+        if (JB_CANCELLED()) goto stopped;
         if (start >= seconds) continue;
+        if (start >= give_at + LOOK / (double)RATE) {   /* (every note before this one is in) */
+            if (!finish_to(&fin, (int)floor(start * RATE))) { finish_free(&fin); free(fin.pcm); goto oom; }
+            JbSong part = { .frames = fin.done, .rate = RATE, .loop_start = -1, .loop_end = -1, .part = 1 };
+            if ((part.pcm = malloc(sizeof(int16_t) * 2 * (size_t)fin.done))) {
+                memcpy(part.pcm, fin.pcm, sizeof(int16_t) * 2 * (size_t)fin.done);
+                give(user, &part);
+            }
+            give_at = fin.done / (double)RATE * 2;
+        }
         double length = clock_at(song, (double)e->tick + e->length) - clock_at(song, e->tick);
         /* a note ending under the sustain pedal rings on until the pedal comes up */
         const Points* pedal = &pedals[c];
@@ -1418,27 +1480,16 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
             }
         }
     }
-    {
-        const int preset = u8at(rel, row + 2) % 12;
-        reverb_side(aux_l, left, total, REVERB_PRESETS[preset][0], REVERB_PRESETS[preset][1], 0);
-        reverb_side(aux_r, right, total, REVERB_PRESETS[preset][0], REVERB_PRESETS[preset][1], 1);
-    }
-    const int frames = (int)floor(seconds * RATE);
-    int* queue = malloc(sizeof(int) * (size_t)frames);
-    if (queue) limiter(left, right, frames, aux_l, aux_r, queue);
-    free(queue); free(aux_l); free(aux_r);
-    out->pcm = malloc(sizeof(int16_t) * 2 * (size_t)frames);
-    if (out->pcm) {
-        for (int i = 0; i < frames; i++) {
-            const float l = left[i] > 1 ? 1 : left[i] < -1 ? -1 : left[i], r = right[i] > 1 ? 1 : right[i] < -1 ? -1 : right[i];
-            out->pcm[i * 2] = (int16_t)lrintf(l * 32767); out->pcm[i * 2 + 1] = (int16_t)lrintf(r * 32767);
-        }
+    if (JB_CANCELLED()) goto stopped;
+    const int frames = fin.frames, finished = finish_to(&fin, frames);
+    finish_free(&fin);
+    if (finished) {
+        out->pcm = fin.pcm;
         out->frames = frames; out->rate = RATE;
         out->loop_start = region_start >= 0 ? (int)lround(region_start * RATE) : -1;
         out->loop_end = region_end > region_start && region_start >= 0 ? (int)lround(region_end * RATE) : -1;
         if (out->loop_end > frames) out->loop_end = frames;
-    }
-    free(left); free(right);
+    } else free(fin.pcm);
     free(tl);
     for (int c = 0; c < 16; c++) {
         free(pedals[c].p); free(bends[c].p); free(mods[c].p);
@@ -1447,14 +1498,19 @@ static int colo_render(int sound, double most, JbSong* out, char* why, size_t ws
     song_free(song); free(data);
     if (!out->pcm) { snprintf(why, ws, "out of memory"); return 0; }
     return 1;
+stopped:
+    finish_free(&fin); free(fin.pcm);
+    snprintf(why, ws, "stopped");
+    goto undo;
 oom:
+    snprintf(why, ws, "out of memory");
+undo:
     free(tl);
     for (int c = 0; c < 16; c++) {
         free(pedals[c].p); free(bends[c].p); free(mods[c].p);
         free(lv_volume[c].p); free(lv_expression[c].p); free(lv_pan[c].p); free(lv_reverb[c].p);
     }
     song_free(song); free(data);
-    snprintf(why, ws, "out of memory");
     return 0;
 }
 
@@ -1632,7 +1688,7 @@ static int fx_render(int sound, JbSong* out, char* why, size_t ws)
 }
 
 /* A sound effect is told apart by its table row (fx_locate), anything else is a song. The caller frees out->pcm. */
-int jb_render(int sound, double most, JbSong* out, char* why, size_t ws)
+static int render(int sound, double most, void (*part)(void*, JbSong*), void* user, JbSong* out, char* why, size_t ws)
 {
     memset(out, 0, sizeof *out);
     if (!D.f) { snprintf(why, ws, "no game disc is open"); return 0; }
@@ -1640,8 +1696,10 @@ int jb_render(int sound, double most, JbSong* out, char* why, size_t ws)
         FxBank* b; FxSample smp; int rate;
         if (fx_locate(sound, &b, &smp, &rate)) return fx_render(sound, out, why, ws);
     }
-    return is_xd ? x_render(sound, out, why, ws) : colo_render(sound, most, out, why, ws);   /* (XD's are decoded at once) */
+    return is_xd ? x_render(sound, out, why, ws) : colo_render(sound, most, part, user, out, why, ws);   /* (XD's are decoded at once) */
 }
+int jb_render(int sound, double most, JbSong* out, char* why, size_t ws) { return render(sound, most, NULL, NULL, out, why, ws); }
+int jb_render_parts(int sound, void (*part)(void*, JbSong*), void* user, JbSong* out, char* why, size_t ws) { return render(sound, 0, part, user, out, why, ws); }
 
 /* ---- the list's search and order (jukebox-page.js) ---- */
 #ifndef jb_load   /* (titlejuke.c's second copy only makes a song) */

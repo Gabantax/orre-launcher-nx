@@ -75,7 +75,7 @@ static void jb_tick(void)
 {
     if (jb_album_want >= 0) {
         pthread_mutex_lock(&jb_mu);
-        jb_want = -1;
+        jb_want = -1; jb_give_up();
         const int busy = jb_making >= 0 || jb_state == 1;
         pthread_mutex_unlock(&jb_mu);
         if (!busy) {

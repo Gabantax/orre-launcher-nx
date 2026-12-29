@@ -124,7 +124,7 @@ static void* tm_worker(void* arg)
         }
     }
     title_jb_unload();
-    if (!ok) { s->failed = 1; colo_log("launcher: no title music: %s\n", why); }
+    if (!ok && !__atomic_load_n(&title_juke_quit, __ATOMIC_ACQUIRE)) { s->failed = 1; colo_log("launcher: no title music: %s\n", why); }
     __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE);
     return NULL;
 }

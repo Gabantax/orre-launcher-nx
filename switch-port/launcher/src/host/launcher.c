@@ -3344,8 +3344,8 @@ static void jb_tab_set(int tab)
     if (tab == jb_tab) return;
     jb_tab = tab; jb_sel = jb_first = 0; jb_stale = 1;
 }
-#define HEAD 15.0       /* seconds made first of a song at least HEAD_MIN long */
-#define HEAD_MIN 45.0
+/* the song being made is given up: another was picked, or it was stopped (jb_mu held) */
+static void jb_give_up(void) { if (jb_making >= 0) __atomic_store_n(&jb_cancel, 1, __ATOMIC_RELEASE); }
 
 /* SDL's audio thread: copies the song's 16-bit stereo PCM, loops between loop_start and loop_end when asked, plays silence when
  * paused or ended. jb_pos and jb_song are shared with the UI thread under SDL_LockAudioDevice. */
@@ -3404,6 +3404,9 @@ static void jb_start(JbSong* song, int index)
 /* locks the device so the audio callback never reads PCM that is being freed */
 static void jb_stop(void)
 {
+    pthread_mutex_lock(&jb_mu);
+    if (jb_making == jb_playing) jb_give_up();   /* (the rest of it isn't wanted) */
+    pthread_mutex_unlock(&jb_mu);
     if (jb_dev) SDL_LockAudioDevice(jb_dev);
     free(jb_song.pcm); memset(&jb_song, 0, sizeof jb_song);
     jb_playing = -1; jb_pos = 0; jb_seek_to = -1;
@@ -3412,8 +3415,30 @@ static void jb_stop(void)
 
 
 /* ---- Jukebox: worker thread and transport ---- */
+/* A song's part, or the whole of it, made by the worker: the first is started, each longer one takes over where the song is.
+ * Nothing when another was picked meanwhile, or this one was stopped. The song's pcm is the player's now, or freed. */
+typedef struct { int index, started; u64 t0; double heard; } JbMaking;
+static void jb_made(void* user, JbSong* song)
+{
+    JbMaking* m = user;
+    pthread_mutex_lock(&jb_mu);
+    const int unwanted = jb_cancel || (jb_want >= 0 && jb_want != m->index);
+    pthread_mutex_unlock(&jb_mu);
+    if (unwanted || (m->started && jb_playing != m->index)) { free(song->pcm); return; }
+    if (!m->started) {
+        m->started = 1;
+        m->heard = armTicksToNs(armGetSystemTick() - m->t0) / 1e9;
+        jb_start(song, m->index);
+        return;
+    }
+    SDL_LockAudioDevice(jb_dev);
+    free(jb_song.pcm);
+    jb_song = *song;
+    if (jb_ended) { jb_ended = 0; }   /* (the part before ran out) */
+    SDL_UnlockAudioDevice(jb_dev);
+}
 /* The jukebox worker (state guarded by jb_mu): reads the disc's song list, then renders the wanted song off the UI thread.
- * A long song plays its first seconds at once and the whole song takes over when it is made. */
+ * A long song plays its first seconds at once; longer parts, then the whole song take over as they are made. */
 static void* jb_worker(void* arg)
 {
     (void)arg;
@@ -3439,33 +3464,20 @@ static void* jb_worker(void* arg)
         if (jb_state == 2 && jb_want >= 0 && jb_want < jb_n && jb_making < 0) {
             const int index = jb_want;
             jb_want = -1; jb_making = index;
+            __atomic_store_n(&jb_cancel, 0, __ATOMIC_RELEASE);
             const JbTrack t = jb_list[index];
             pthread_mutex_unlock(&jb_mu);
-            /* a long song: its first HEAD seconds first, played at once, then the whole song in its place (jukebox-page.js) */
-            const int head = t.seconds >= HEAD_MIN;
-            int ok = 1;
-            for (int pass = head ? 0 : 1; pass < 2 && ok; pass++) {
-                JbSong song; char why[200] = "";
-                const u64 t0 = armGetSystemTick();
-                ok = jb_render(t.sound, pass ? 0 : HEAD, &song, why, sizeof why);
-                colo_log("launcher: jukebox: %s (sound %d)%s %s in %.1f s, %d frames at %d Hz%s%s\n", t.name, t.sound, pass ? "" : " head",
-                         ok ? "made" : "failed", armTicksToNs(armGetSystemTick() - t0) / 1e9, ok ? song.frames : 0, ok ? song.rate : 0,
-                         ok ? "" : ": ", ok ? "" : why);
-                pthread_mutex_lock(&jb_mu);
-                const int other = jb_want >= 0 && jb_want != index;
-                if (!ok) snprintf(jb_why, sizeof jb_why, "%s: %s", t.name, why);
-                pthread_mutex_unlock(&jb_mu);
-                if (!ok) break;
-                if (other || (pass == 1 && head && jb_playing != index)) { free(song.pcm); break; }   /* another was picked, or this one stopped */
-                if (pass == 0) jb_start(&song, index);
-                else if (head) {   /* the whole song takes over where the head is */
-                    SDL_LockAudioDevice(jb_dev);
-                    free(jb_song.pcm);
-                    jb_song = song;
-                    if (jb_ended) { jb_ended = 0; }   /* (the head ran out before the rest came) */
-                    SDL_UnlockAudioDevice(jb_dev);
-                } else jb_start(&song, index);
-            }
+            JbMaking m = { .index = index, .t0 = armGetSystemTick() };
+            JbSong song; char why[200] = "";
+            const int ok = jb_render_parts(t.sound, jb_made, &m, &song, why, sizeof why);
+            const double took = armTicksToNs(armGetSystemTick() - m.t0) / 1e9;
+            if (ok) jb_made(&m, &song);
+            pthread_mutex_lock(&jb_mu);
+            const int stopped = jb_cancel;
+            if (!ok && !stopped) snprintf(jb_why, sizeof jb_why, "%s: %s", t.name, why);
+            pthread_mutex_unlock(&jb_mu);
+            if (ok) colo_log("launcher: jukebox: %s (sound %d) heard after %.2f s, made in %.2f s, %d frames at %d Hz\n", t.name, t.sound, m.heard, took, song.frames, song.rate);
+            else colo_log("launcher: jukebox: %s (sound %d) %s after %.2f s%s%s\n", t.name, t.sound, stopped ? "given up" : "failed", took, stopped ? "" : ": ", stopped ? "" : why);
             pthread_mutex_lock(&jb_mu);
             jb_making = -1;
             continue;
@@ -3508,7 +3520,7 @@ static void jb_pick(int index)
     if (jb_state == 2 && index >= 0 && index < jb_n) {
         /* (the device may have gone to the title music since the song ended: then it is made and started anew) */
         if (index == jb_playing && jb_song.pcm && jb_dev) { if (jb_ended) { jb_pos = 0; jb_ended = 0; jb_paused = 0; } else jb_paused = !jb_paused; }
-        else { jb_want = index; jb_start_at = -1; jb_why[0] = 0; }
+        else { jb_want = index; jb_start_at = -1; jb_why[0] = 0; if (jb_making != index) jb_give_up(); }
     }
     pthread_mutex_unlock(&jb_mu);
     jb_wake();
@@ -3518,7 +3530,7 @@ static void jb_pick(int index)
 static void jb_close(int keep_thread)
 {
     pthread_mutex_lock(&jb_mu);
-    jb_want = -1;
+    jb_want = -1; jb_give_up();
     if (!keep_thread) jb_quit = 1;
     pthread_mutex_unlock(&jb_mu);
     jb_wake();
