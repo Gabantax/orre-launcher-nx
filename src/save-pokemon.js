@@ -276,6 +276,26 @@ function readCard(saveDir, gameId) {
   return { ...model(copies[0].ctx), saveCount: copies[0].count, source: 'card' };
 }
 
+// Display only. Replacing a card (including restoring an older backup) or changing a side file
+// invalidates its model. Edits and trades still read their own fresh, writable contexts.
+function createCardReader() {
+  const cards = new Map();
+  return (dir, game) => {
+    const file = path.join(dir, game === 'xd' ? XD.file : COLOSSEUM.file);
+    const files = [file, entries.sideFile(dir, game)];
+    for (const bank of pcBoxes.BANKS[game]) files.push(path.join(dir, bank.file));
+    const stamp = files.map(name => {
+      const stat = fs.statSync(name, { throwIfNoEntry: false });
+      return stat ? [stat.size, stat.mtimeMs, stat.ctimeMs, stat.ino].join(':') : '-';
+    }).join('/');
+    const known = cards.get(game);
+    if (known?.file === file && known.stamp === stamp) return known.model;
+    const model = readCard(dir, game);
+    cards.set(game, { file, stamp, model });
+    return model;
+  };
+}
+
 // The live picture, from the running game (SPEC.md): its header and its context, or null while it has no save in memory.
 const LIVE_MAGIC = 0x4353544c, LIVE_HEADER = 0x40;
 function parseLive(bytes) {
@@ -572,5 +592,5 @@ function slotAt(ctx, place) {
   return found ? { ...found, size, bytes: found.buffer.subarray(found.at, found.at + size) } : null;
 }
 
-module.exports = { COLOSSEUM, XD, EDITED_FLAG, COLOSSEUM_STORY_IDS, XD_STATUS, XD_WHERE, PARTY_SIZE, model, readCard, readLive, liveFrom, parseLive, cardCopies,
+module.exports = { COLOSSEUM, XD, EDITED_FLAG, COLOSSEUM_STORY_IDS, XD_STATUS, XD_WHERE, PARTY_SIZE, model, readCard, createCardReader, readLive, liveFrom, parseLive, cardCopies,
   colosseumFlag, offerProblem, shadowtradeKind, tradeProblem, shadowAccepts, acceptsAfterTaking, outgoing, allPlaces, restoreTo, mergeXdRecord, takeFrom, giveTo, editCard, turnForms, findPokemon, slotAt, xdRecord, allPokemon, keyOf, xdElsewhere };

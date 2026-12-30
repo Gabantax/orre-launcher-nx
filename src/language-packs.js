@@ -160,7 +160,7 @@ function packFiles(files, code) {
 }
 
 async function download(url, size, { fetchImpl = fetch, onProgress = () => {} } = {}) {
-  const response = await fetchImpl(url, { headers: { 'User-Agent': 'colosseum-launcher' } });
+  const response = await fetchImpl(url, { headers: { 'User-Agent': 'orre-launcher' } });
   if (!response.ok) throw new Error(`The language pack download returned HTTP ${response.status}.`);
   const chunks = [];
   let have = 0;

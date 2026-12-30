@@ -273,10 +273,12 @@ function laterItems(items, generation = 4) {
 // Kept once read: the team builder and each battle ask again.
 function create(read = readBattleData) {
   let kept = null;
-  return rom => {
+  const get = rom => {
     if (kept?.rom !== rom) kept = { rom, data: read(rom) };
     return kept.data;
   };
+  get.remember = (rom, data) => { kept ||= { rom, data }; };
+  return get;
 }
 
 // A species' entry (the game's number, Colosseum's) as the player's settings play it: the battle rules' generation's,

@@ -27,8 +27,8 @@ const MOTION_LABEL = { idle: 'Idle', physical: 'Physical move', special: 'Specia
 let species = null, packProblems = [], discNote = '', canMakePacks = false, loading = null, visible = false, filter = 'all', selected = null, form = null, viewer = null;
 // The Look menu's choice (a look that isn't a shiny one) and the Shiny switch, which stays on from one Pokémon to the next
 let look = null, shiny = false;
-// The newest choice: a slower answer to an older one is dropped.
-let request = 0;
+// A pending entry is independent of model and motion requests for the previous entry.
+let pendingSelection = null, request = 0;
 // The motion held at a frame (kept from one Pokémon to the next), and the slider being dragged (which the playing
 // motion doesn't move then)
 let paused = false, scrubbing = false;
@@ -60,6 +60,7 @@ function startViewer() {
 }
 
 function stopViewer() {
+  request++;
   viewer?.dispose();
   viewer = null;
 }
@@ -140,6 +141,7 @@ function renderEntry(entry) {
 
 const isFormRow = entry => entry.status?.kind === 'generation' && entry.national >= 10000;
 function renderList() {
+  entries.clear();
   // (a form with stats of its own, 10000 on, is its base's: shown under its base's Look, not as an entry of its own)
   const listed = species.filter(entry => !isFormRow(entry)), disc = listed.filter(entry => !entry.pack);
   const packs = listed.filter(entry => entry.status.kind === 'pack').length, later = listed.filter(entry => entry.status.kind === 'generation').length;
@@ -353,16 +355,17 @@ async function decodeHdTextures(model) {
 const closeBitmaps = model => { for (const source of model.textures) source.bitmap?.close(); };
 
 async function showModel(entry) {
-  const mine = ++request;
+  const mine = ++request, chosen = form;
   $('pokedex-motion-field').hidden = true;
   $('pokedex-playback').hidden = true;
   setStatus(`Reading ${entry.name} from your disc…`, { busy: true });
   $('pokedex-stage').classList.remove('ready');
   try {
-    const model = await window.colo.pokedexModel(entry.key, form), motion = openingMotion(model);
-    const clip = motion >= 0 ? await window.colo.pokedexClip(entry.key, form, motion) : null;
+    const model = await window.colo.pokedexModel(entry.key, chosen), motion = openingMotion(model);
+    if (mine !== request || !visible) return;
+    const clip = motion >= 0 ? await window.colo.pokedexClip(entry.key, chosen, motion) : null;
     // The game's blink, played over the idle now and then
-    const blink = model.blink >= 0 ? await window.colo.pokedexClip(entry.key, form, model.blink) : null;
+    const blink = model.blink >= 0 ? await window.colo.pokedexClip(entry.key, chosen, model.blink) : null;
     await decodeHdTextures(model);
     if (mine !== request || !visible || !startViewer()) return closeBitmaps(model);
     renderMotions(model, motion);
@@ -378,9 +381,28 @@ async function showModel(entry) {
 }
 
 // `wanted`: the look to show first (a form's, from an evolution chain), else its first
-function select(entry, wanted = null) {
-  selected = entry;
+async function select(entry, wanted = null) {
+  request++;
+  const mine = { entry, wanted };
+  pendingSelection = mine;
+  // Commit the entry and its form together. Ignore events already queued on the old controls.
+  selected = null;
+  $('pokedex-controls').inert = true;
+  $('pokedex-motion-field').hidden = true;
+  $('pokedex-playback').hidden = true;
   cry.show(entry);
+  if (entry.hasCry === undefined) {
+    entry.details ||= window.colo.pokedexDetails(entry.key, entry.forms).then(details => {
+      entry.hasCry = details.hasCry;
+      entry.forms = details.forms;
+    }).catch(() => {}).finally(() => { entry.details = null; });
+    await entry.details;
+    if (mine !== pendingSelection || !visible) return;
+    cry.show(entry);
+  }
+  pendingSelection = null;
+  selected = entry;
+  $('pokedex-controls').inert = false;
   const choices = lookChoices(entry);
   look = (choices.find(item => item.id === wanted) || choices[0])?.id ?? null;
   form = chosenLook(entry);
@@ -412,11 +434,12 @@ function combine(disc, packs) {
 // Which game's list is wanted: one read for a game since left is dropped.
 let listFor = 0;
 // `choose`: the key of the entry to show once read (a pack just made), else the first.
-async function load(choose = null) {
+async function load(choose = null, reload = false) {
   const mine = listFor;
+  pendingSelection = null;
   setStatus('Reading your disc…', { busy: true });
   try {
-    const list = await window.colo.pokedex();
+    const list = await window.colo.pokedex(reload);
     if (mine !== listFor) return;
     species = combine(list.species, list.packs);
     packProblems = list.problems;
@@ -470,14 +493,17 @@ function showLook() {
   showModel(selected);
 }
 $('pokedex-shiny').addEventListener('click', () => {
+  if (!selected) return;
   shiny = !shiny;
-  if (selected) showLook();
+  showLook();
 });
 $('pokedex-form').addEventListener('change', event => {
+  if (!selected) return;
   look = event.target.value;
   showLook();
 });
 $('pokedex-motion').addEventListener('change', async event => {
+  if (!selected) return;
   const index = WALKS[event.target.value] ? event.target.value : Number(event.target.value);
   going = WALKS[index] ? index : null;
   try { await playMotion(index); }
@@ -534,12 +560,12 @@ $('pokedex-save-model').addEventListener('click', async () => {
 });
 $('pokedex-reload').addEventListener('click', () => {
   if (loading) return;
-  const keep = selected?.key || null;
+  const keep = pendingSelection?.entry.key || selected?.key || null;
   $('pokedex-pack-made').hidden = true;
   stopViewer();
   species = null;
   selected = null;
-  loading = load(keep);
+  loading = load(keep, true);
 });
 $('pokedex-retry').addEventListener('click', () => {
   stopViewer();
@@ -552,18 +578,18 @@ window.coloPokedex = {
   show() {
     visible = true;
     if (!species) loading ||= load();
-    else if (selected && form) showModel(selected);
+    else if (pendingSelection) select(pendingSelection.entry, pendingSelection.wanted);
+    else select(selected || species[0], look);
   },
   hide() {
     visible = false;
-    request++;
     cry.stop();
     stopViewer();
   },
   // Another game, battle rule, generation setting or asset set changed: read the Pokédex again when the page shows.
   reset() {
-    const keep = selected?.key || null;
-    request++;
+    const keep = pendingSelection?.entry.key || selected?.key || null;
+    pendingSelection = null;
     $('pokedex-pack-made').hidden = true;
     cry.stop();
     stopViewer();

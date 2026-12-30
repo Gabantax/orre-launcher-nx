@@ -380,16 +380,22 @@ function discLooks(rom, national) {
   } finally { disc.close(); }
 }
 
-// The Pokédex for one disc, kept once read. Models are kept one at a time: the player
+// Keep one Pokédex per game. Models are kept one at a time: the player
 // looks at them in turn, and a model and its frames are a few megabytes.
 function create() {
-  let list = null, shown = null;
+  const lists = new Map();
+  let shown = null;
+  const remember = (rom, species, sprites, shinySprites) => {
+    if (lists.has(rom)) return;
+    if (lists.size >= 2) lists.delete(lists.keys().next().value);
+    lists.set(rom, { species, sprites, shinySprites });
+  };
   const read = rom => {
-    if (list?.rom !== rom) {
+    if (!lists.has(rom)) {
       const sprites = new Map(), shinySprites = new Map();
-      list = { rom, species: readPokedex(rom, sprites, shinySprites), sprites, shinySprites };
+      remember(rom, readPokedex(rom, sprites, shinySprites), sprites, shinySprites);
     }
-    return list.species;
+    return lists.get(rom).species;
   };
   // A look's archive on the disc: pkx_<its model>.fsys, a shiny drawn with the filter being its normal one's
   const archiveOf = (rom, national, form) => {
@@ -409,9 +415,13 @@ function create() {
     return shown;
   };
   return {
-    list: read,
+    list: read, remember,
     // A Pokémon's sprite as the disc has it, for its HD replacement.
-    spriteTexture: (rom, national, shiny = false) => (read(rom), (shiny ? list.shinySprites : list.sprites).get(national) || null),
+    spriteTexture: (rom, national, shiny = false) => {
+      read(rom);
+      const list = lists.get(rom);
+      return (shiny ? list.shinySprites : list.sprites).get(national) || null;
+    },
     // shinyFilter: drawn with its shiny filter, for a shiny look without a model of its own
     // The disc's archive a look's model is in, for Save model…
     archive: archiveOf,

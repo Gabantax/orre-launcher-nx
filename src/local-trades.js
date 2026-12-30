@@ -59,8 +59,8 @@ class LocalTrades {
   // not, in a sentence; receiverFor(game): what that game takes (trade-convert.js); arrivals: arrivals.js, which has each
   // game show the Pokémon it got (null: nothing shown, and no trade evolution).
   constructor({ folder, log = () => {}, onChange = () => {}, accessFor = () => null, unavailable = () => null,
-    receiverFor = game => ({ game }), arrivals = null, find = findIn, now = () => Date.now() }) {
-    Object.assign(this, { folder, log, onChange, accessFor, unavailable, receiverFor, arrivals, find, now });
+    viewAccessFor = accessFor, receiverFor = game => ({ game }), arrivals = null, find = findIn, now = () => Date.now() }) {
+    Object.assign(this, { folder, log, onChange, accessFor, viewAccessFor, unavailable, receiverFor, arrivals, find, now });
     this.file = path.join(folder, 'state.json');
     this.state = this.load();
     this.isOpen = false;
@@ -300,7 +300,7 @@ class LocalTrades {
   view(viewer) {
     const saves = {}, picks = {};
     for (const game of GAMES) {
-      const access = this.accessFor(game);
+      const access = this.viewAccessFor(game);
       let read = null;
       try { read = access?.read() || null; } catch (_) { read = null; }
       saves[game] = { ready: Boolean(read), source: read ? access.mode : null, trainer: read?.model.trainer || null,

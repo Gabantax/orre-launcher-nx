@@ -1,9 +1,9 @@
 {
   "game": "xd",
-  "version": "2026.12.11.xd1",
+  "version": "2026.12.30.xd1",
   "repository": "https://git.softwareauralabs.com/chase/pokemon-colosseum.git",
   "branch": "master",
-  "commit": "efbf022113e55771974c1693666177b001b600e9",
+  "commit": "75f4f3f8c3edfc876964b306c2ad9714cbf225db",
   "decompRepository": "https://github.com/chasem-dev/Pokemon-XD-Decomp.git",
   "decomp": "919b71308ac76bf788b5ad8b67c8f7830793eaf1"
 }

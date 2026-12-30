@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1040" height="320" viewBox="0 0 1040 320">
+  <title>Orre Launcher</title>
+  <g transform="scale(.625)">
+  <defs>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#ffefb2"/>
+      <stop offset=".57" stop-color="#ffb144"/>
+      <stop offset="1" stop-color="#fc7244"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#53307f"/>
+      <stop offset=".43" stop-color="#ca4863"/>
+      <stop offset=".74" stop-color="#ef7e43"/>
+      <stop offset="1" stop-color="#f6c355"/>
+    </linearGradient>
+    <linearGradient id="valley" x2=".15" y2="1">
+      <stop stop-color="#583183"/>
+      <stop offset="1" stop-color="#9876e1"/>
+    </linearGradient>
+    <linearGradient id="road" x2="0" y2="1">
+      <stop stop-color="#f29f4a"/>
+      <stop offset=".56" stop-color="#f9d37e"/>
+      <stop offset="1" stop-color="#fff4d8"/>
+    </linearGradient>
+    <clipPath id="disc"><circle cx="256" cy="256" r="207"/></clipPath>
+  </defs>
+  <g fill="#1e1137">
+    <circle cx="256" cy="256" r="246"/>
+    <circle cx="256" cy="256" r="228" stroke="url(#rim)" stroke-width="16"/>
+    <g clip-path="url(#disc)">
+      <path fill="url(#sky)" d="M40 40h432v200H40z"/>
+      <circle cx="256" cy="241" r="97" fill="#ffefbb"/>
+      <!-- The two walls of the pass -->
+      <path d="M30 141h94l6 47 13 4 8 18 42 17 31 4h76l48-18 13-26 11-4 6-51h18l4 22h20l4 34h58v98H30z"/>
+      <path fill="#99384e" d="m124 141 6 47 13 4 8 18 42 17-49-7-11-18-14-5-7-56zm254-9-6 51-11 4-13 26-48 18 57-10 15-24 11-4 4-61z"/>
+      <!-- Shadow and the switchback road -->
+      <path fill="url(#valley)" d="M40 278h432v194H40z"/>
+      <path d="M40 276h136v2L40 306zm432 0H340v2l132 24zm0 42-286 95 286-52z"/>
+      <path fill="#cfbfe9" d="m40 337 144-18L40 404zM472 361l-286 52v60h286z"/>
+      <path fill="url(#road)" d="M228 320c17 22 104 18 67 34-50 22-167 24-196 108h158c0-65 110-85 90-116-14-22-79-16-78-34z"/>
+    </g>
+    <circle cx="256" cy="256" r="211" fill="none" stroke="#1e1137" stroke-width="10"/>
+    <circle cx="256" cy="256" r="75"/>
+    <circle cx="256" cy="256" r="54" fill="#fff9db"/>
+    <circle cx="256" cy="256" r="39"/>
+    <circle cx="256" cy="256" r="27" fill="url(#rim)"/>
+  </g>
+</g>
+  <g transform="translate(334 39)">
+  <defs>
+    <linearGradient id="ivory" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".54" stop-color="#fff9e3"/>
+      <stop offset="1" stop-color="#ffd792"/>
+    </linearGradient>
+    <path id="r" fill-rule="evenodd" d="M0 142V0h110q41 0 41 40v12q0 32-30 40l37 50h-55L62 79l15-15h19q11 0 11-11v-6q0-11-11-11H45v106Z"/>
+    <g id="orre" transform="translate(43 18) skewX(-10)">
+      <path fill-rule="evenodd" d="M53 0h60q52 0 52 51v40q0 51-52 51H53Q0 142 0 91V51Q0 0 53 0Zm10 37q-17 0-17 17v34q0 17 17 17h39q17 0 17-17V54q0-17-17-17Z"/>
+      <use xlink:href="#r" x="177"/>
+      <use xlink:href="#r" x="341"/>
+      <path d="M505 0h139l-18 36h-76v18h77l-16 33h-61v19h89l-18 36H505Z"/>
+    </g>
+    <g id="launcher" transform="translate(109 184) skewX(-10)" fill-rule="evenodd">
+      <path d="M0 0h11v29h23v9H0Z"/>
+      <path d="M52 38 69 0h14l17 38H88l-3-7H67l-3 7Zm18-15h12l-6-15Z"/>
+      <path d="M119 0h11v24q0 5 5 5h9q5 0 5-5V0h11v25q0 13-14 13h-13q-14 0-14-13Z"/>
+      <path d="M184 38V0h14l17 23V0h11v38h-13l-18-24v24Z"/>
+      <path d="M290 24v2q0 12-14 12h-13q-14 0-14-14V14q0-14 14-14h13q14 0 14 12v2h-11q0-5-5-5h-9q-5 0-5 5v10q0 5 5 5h9q5 0 5-5Z"/>
+      <path d="M313 0h11v14h19V0h11v38h-11V23h-19v15h-11Z"/>
+      <path d="M378 0h36v9h-25v6h23v8h-23v6h25v9h-36Z"/>
+      <path d="M437 38V0h27q13 0 13 12v2q0 8-8 10l10 14h-13l-9-13h-9v13Zm11-21h13q5 0 5-4t-5-4h-13Z"/>
+      <path d="M-72 12h47l-7 14h-47Zm576 0h47l-7 14h-47Z"/>
+    </g>
+  </defs>
+  <path fill="#1e1137" d="M72 39H590L608 150H641L609 194H625V217H569V236H109V217H52V194H67L101 165H51Z"/>
+  <g stroke="#1e1137" stroke-linejoin="round" stroke-width="28" fill="#1e1137">
+    <use xlink:href="#orre"/>
+    <use xlink:href="#launcher"/>
+  </g>
+  <use xlink:href="#orre" fill="url(#ivory)"/>
+  <use xlink:href="#launcher" fill="#ffba50"/>
+</g>
+</svg>

@@ -41,6 +41,18 @@ test('similar strength can be turned off', () => {
   assert.equal(randomizer.environmentValue(on({ randomizerSimilar: false })), 'C0FFEE11:3:7');
 });
 
+test('item-box-only runs keep their item tier in the save and require a compatible game', () => {
+  for (const tier of [3, 4, 6]) {
+    const settings = on({ randomizerStarters: false, randomizerShadow: false, randomizerItemGeneration: String(tier) });
+    assert.equal(randomizer.plannedRun(settings), null);
+    const run = randomizer.plannedRun(settings, { itemBoxes: true });
+    const stamp = Buffer.alloc(32);
+    randomizer.writeStamp(stamp, 0, run);
+    assert.deepEqual(randomizer.runOf(stamp, 0), run);
+    assert.match(randomizer.runSummary(run), new RegExp(`Item boxes through Gen ${tier}`));
+  }
+});
+
 test('turning it on makes a seed, and a seed the player typed is kept', () => {
   assert.match(randomizer.normalize({ randomizer: true }).randomizerSeed, /^[0-9A-F]{8}$/);
   assert.equal(on({ randomizerSeed: 'abc' }).randomizerSeed, '00000ABC');

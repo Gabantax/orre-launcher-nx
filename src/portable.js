@@ -2,17 +2,19 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { profile } = require('./launcher-paths');
 const { baseVersion, compareVersions } = require('./changelog');
 
 // The Windows portable build keeps everything in this folder beside its .exe.
-const FOLDER = 'Colosseum-Launcher-Portable';
+const FOLDER = 'Orre-Launcher-Portable';
+const OLD_FOLDER = 'Colosseum-Launcher-Portable';
 const PATH_KEYS = ['repo', 'rom', 'pbrDisc', 'usumRom', 'installRoot', 'saveDirectory'];
 
 // electron-builder's portable stub runs the app from a temporary copy and
 // passes the folder the .exe was opened from.
 function root(env = process.env, platform = process.platform) {
   const directory = env.PORTABLE_EXECUTABLE_DIR;
-  return platform === 'win32' && directory ? path.join(directory, FOLDER) : null;
+  return platform === 'win32' && directory ? profile(directory, FOLDER, OLD_FOLDER) : null;
 }
 
 function inside(base, file) {
@@ -56,7 +58,8 @@ function resolvedPaths(saved, base) {
 function relocated(file, base) {
   if (!base || typeof file !== 'string' || !(path.isAbsolute(file) || path.win32.isAbsolute(file)) || fs.existsSync(file)) return file;
   const parts = file.split(/[\\/]+/);
-  const index = parts.map(part => part.toLowerCase()).lastIndexOf(FOLDER.toLowerCase());
+  const index = parts.findLastIndex(part =>
+    part.toLowerCase() === FOLDER.toLowerCase() || part.toLowerCase() === OLD_FOLDER.toLowerCase());
   if (index < 0) return file;
   const moved = path.join(base, ...parts.slice(index + 1));
   return fs.existsSync(moved) ? moved : file;

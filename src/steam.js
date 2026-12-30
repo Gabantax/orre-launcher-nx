@@ -130,7 +130,9 @@ const unquote = value => String(value || '').replace(/^"(.*)"$/, '$1');
 function samePath(a, b, platform) {
   const normal = value => {
     const resolved = (platform === 'win32' ? path.win32 : path.posix).resolve(value);
-    return platform === 'win32' ? resolved.toLowerCase() : resolved;
+    // Upgrades keep an alias for shortcuts created under the original name.
+    if (platform !== 'win32') return resolved;
+    return resolved.toLowerCase().replace(/\\colosseum launcher\.exe$/, '\\orre launcher.exe');
   };
   return normal(a) === normal(b);
 }
@@ -188,13 +190,18 @@ function upsertShortcut(root, { exe, startDir, game = DEFAULT_GAME, appName = ap
   if (existing) {
     const fields = existing[2];
     const name = field(fields, 'appname')?.[2] || appName;
-    if (!field(fields, 'appid')) setField(fields, INT32, 'appid', shortcutAppId(quotedExe, name) | 0);
+    if (!field(fields, 'appid')) setField(fields, INT32, 'appid', shortcutAppId(field(fields, 'exe')[2], name) | 0);
     if (!unquote(field(fields, 'startdir')?.[2])) setField(fields, STRING, 'StartDir', `"${startDir}"`);
     if (launchOptions) setField(fields, STRING, 'LaunchOptions', withOptions(field(fields, 'launchoptions')?.[2], launchOptions));
     // Steam names a game added by hand after its file: it becomes the game's
     // name, to go with its artwork. A name the player chose stays.
     const file = (platform === 'win32' ? path.win32 : path.posix).parse(exe);
-    if ([file.base, file.name].includes(field(fields, 'appname')?.[2])) setField(fields, STRING, 'appname', appName);
+    const names = [file.base, file.name];
+    if (platform === 'win32' && file.base.toLowerCase() === 'orre launcher.exe') {
+      names.push('Colosseum Launcher.exe', 'Colosseum Launcher');
+      setField(fields, STRING, 'exe', quotedExe);
+    }
+    if (names.includes(field(fields, 'appname')?.[2])) setField(fields, STRING, 'appname', appName);
     if (play !== undefined) setField(fields, STRING, 'LaunchOptions', withPlay(field(fields, 'launchoptions')?.[2] || '', play));
     return { appId: field(fields, 'appid')[2] >>> 0, fields, added: false };
   }
@@ -303,7 +310,7 @@ function modeOf(file, files, mode = null) {
 // shortcuts.vdf executable and, finding it not executable, writes an empty
 // list over it, so a new file without that would cost the player their games.
 function writeAtomically(file, data, files, mode = null) {
-  const temporary = `${file}.colosseum-launcher-new`;
+  const temporary = `${file}.orre-launcher-new`;
   const keep = modeOf(file, files, mode);
   files.writeFileSync(temporary, data);
   if (keep !== null) files.chmodSync(temporary, keep);
@@ -327,12 +334,13 @@ function checkedVdf(parsed, others, count) {
 }
 
 // The copy of shortcuts.vdf made before a change. The first is
-// shortcuts.vdf.colosseum-launcher-backup and is never replaced; later ones are named
+// kept under its original name and is never replaced. Later copies are named
 // after the time, so choosing Add to Steam again keeps the copy from before.
 // A list that already has a copy isn't saved again. Copies keep the list's
 // permissions, so one put back by renaming it works as the list did.
 function backUp(vdf, data, files, now = new Date()) {
-  const first = `${vdf}.colosseum-launcher-backup`;
+  const previous = `${vdf}.colosseum-launcher-backup`;
+  const first = files.existsSync(previous) ? previous : `${vdf}.orre-launcher-backup`;
   const mode = modeOf(vdf, files);
   const save = (file, flag = 'w') => { files.writeFileSync(file, data, { flag }); if (mode !== null) files.chmodSync(file, mode); return file; };
   try { return save(first, 'wx'); } catch (error) { if (error.code !== 'EEXIST') throw error; }

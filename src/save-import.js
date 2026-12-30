@@ -196,6 +196,8 @@ function fromGba(raw) {
   const [region, lang] = LANGUAGE[language] || [0, 0];
   const iv = shift => (ivWord >>> shift) & 31, rank = shift => (ribbons >>> shift) & 7;
   const species = g.readUInt16LE(0), ppBonuses = g[8];
+  // A cleared slot can retain IDs. Keep bad eggs and checksum failures visible for diagnosis.
+  if (!species && !(flags & 7) && sum === raw.readUInt16LE(0x1C)) return null;
   const p = {
     game: 'gba', species, rnd: personality, attest: [VERSION[(origins >> 7) & 15] || 0, 3, region, lang],
     metLocation: m[1], metLevel: origins & 0x7F, ball: (origins >> 11) & 15, otGender: origins >> 15, otId,
@@ -386,7 +388,9 @@ function parse(buffer, name = 'That file') {
     const party = [];
     for (let i = 0; i < count; i++) {
       const raw = sb1.subarray(game.party + i * 100, game.party + (i + 1) * 100);
-      if (raw.readUInt32LE(0) || raw.readUInt32LE(4)) party.push(safe(() => fromGba(raw)));
+      if (!raw.readUInt32LE(0) && !raw.readUInt32LE(4)) continue;
+      const entry = safe(() => fromGba(raw));
+      if (entry) party.push(entry);
     }
     return { kind: 'gba', game: save.game, gameName: save.gameName, trainer: save.trainer, trainerId: save.trainerId, party,
       boxes: gen3.boxes(storage).map(box => ({ name: box.name, pokemon: box.pokemon.map(raw => raw && safe(() => fromGba(raw))) })) };

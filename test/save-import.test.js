@@ -184,6 +184,18 @@ test('the games\' stat formula, with a nature, and each growth rate\'s level', (
   assert.equal(si.expAt('fluctuating', 100), 1640000);
 });
 
+test('GBA import skips cleared slots with leftover IDs and keeps damaged records visible', () => {
+  const empty = pk3({ species: 0, flags: 0 });
+  const damaged = pk3({ badChecksum: true });
+  const file = si.parse(gen3Save({ party: [empty, pk3()], boxed: [empty, damaged, pk3()].map((mon, slot) =>
+    ({ box: 0, slot, mon: mon.subarray(0, 80) })) }));
+  assert.equal(file.party.length, 1);
+  const slots = file.boxes[0].pokemon;
+  assert.equal(slots[0], null);
+  assert.match(si.judge(slots[1], RECEIVER).problems[0], /damaged/);
+  assert.ok(si.judge(slots[2], RECEIVER).bytes);
+});
+
 test('what can\'t come from a GBA save says so: eggs, damaged data, and an item the game hasn\'t got comes off', () => {
   const file = si.parse(gen3Save({ party: [pk3({ ivWord: 1 << 30 }), pk3({ badChecksum: true }), pk3({ item: 121 }), pk3({ evs: [255, 255, 255, 0, 0, 0] })] }));
   assert.match(si.judge(file.party[0], RECEIVER).problems[0], /Eggs can't come/);

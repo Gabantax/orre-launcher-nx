@@ -1,13 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512">
+  <title>Orre sunset</title>
   <defs>
-    <linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#2c1854"/><stop offset=".55" stop-color="#b24658"/><stop offset="1" stop-color="#f49654"/></linearGradient>
-    <clipPath id="round"><rect x="62" y="62" width="900" height="900" rx="205"/></clipPath>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#ffefb2"/>
+      <stop offset=".57" stop-color="#ffb144"/>
+      <stop offset="1" stop-color="#fc7244"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#53307f"/>
+      <stop offset=".43" stop-color="#ca4863"/>
+      <stop offset=".74" stop-color="#ef7e43"/>
+      <stop offset="1" stop-color="#f6c355"/>
+    </linearGradient>
+    <linearGradient id="valley" x2=".15" y2="1">
+      <stop stop-color="#583183"/>
+      <stop offset="1" stop-color="#9876e1"/>
+    </linearGradient>
+    <linearGradient id="road" x2="0" y2="1">
+      <stop stop-color="#f29f4a"/>
+      <stop offset=".56" stop-color="#f9d37e"/>
+      <stop offset="1" stop-color="#fff4d8"/>
+    </linearGradient>
+    <clipPath id="disc"><circle cx="256" cy="256" r="207"/></clipPath>
   </defs>
-  <rect x="62" y="62" width="900" height="900" rx="205" fill="url(#dusk)"/>
-  <g clip-path="url(#round)">
-    <circle cx="512" cy="430" r="256" fill="#ffe2aa"/>
-    <path d="M113 348h798v82h-51v594H164V430h-51z" fill="#281638"/>
-    <path d="M338 1024V635a174 174 0 0 1 348 0v389z" fill="#f6a860"/>
-    <path d="M210 1024V614a46 46 0 0 1 92 0v410zM722 1024V614a46 46 0 0 1 92 0v410z" fill="#5c2c4e"/>
+  <g fill="#1e1137">
+    <circle cx="256" cy="256" r="246"/>
+    <circle cx="256" cy="256" r="228" stroke="url(#rim)" stroke-width="16"/>
+    <g clip-path="url(#disc)">
+      <path fill="url(#sky)" d="M40 40h432v200H40z"/>
+      <circle cx="256" cy="241" r="97" fill="#ffefbb"/>
+      <!-- The two walls of the pass -->
+      <path d="M30 141h94l6 47 13 4 8 18 42 17 31 4h76l48-18 13-26 11-4 6-51h18l4 22h20l4 34h58v98H30z"/>
+      <path fill="#99384e" d="m124 141 6 47 13 4 8 18 42 17-49-7-11-18-14-5-7-56zm254-9-6 51-11 4-13 26-48 18 57-10 15-24 11-4 4-61z"/>
+      <!-- Shadow and the switchback road -->
+      <path fill="url(#valley)" d="M40 278h432v194H40z"/>
+      <path d="M40 276h136v2L40 306zm432 0H340v2l132 24zm0 42-286 95 286-52z"/>
+      <path fill="#cfbfe9" d="m40 337 144-18L40 404zM472 361l-286 52v60h286z"/>
+      <path fill="url(#road)" d="M228 320c17 22 104 18 67 34-50 22-167 24-196 108h158c0-65 110-85 90-116-14-22-79-16-78-34z"/>
+    </g>
+    <circle cx="256" cy="256" r="211" fill="none" stroke="#1e1137" stroke-width="10"/>
+    <circle cx="256" cy="256" r="75"/>
+    <circle cx="256" cy="256" r="54" fill="#fff9db"/>
+    <circle cx="256" cy="256" r="39"/>
+    <circle cx="256" cy="256" r="27" fill="url(#rim)"/>
   </g>
 </svg>

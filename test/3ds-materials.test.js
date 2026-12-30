@@ -170,7 +170,7 @@ print(json.dumps({'pancham': hole(iris('Iris2.tga')), 'no hole': hole(iris('Iris
   assert.deepEqual(out, { pancham: 'iris2.tga', 'no hole': null, dummy: null, 'own place': null });
 });
 
-test('3DS models: a smoke\'s geometry-shader points become puffs that step through their sheet (Weezing)', { skip: !python }, () => {
+test('3DS smoke keeps trailing points and uses fallback timing for models without an effects clip', { skip: !python }, () => {
   const out = JSON.parse(run(`
 import ast, json
 from types import SimpleNamespace as NS
@@ -190,7 +190,9 @@ sm = lambda name: {'name': name, 'has_color': True, 'triangles': [(0, 1, 2)], 'p
                    'uv0': [(0, 0), (0, 0), (0.75, 0), (0, 0)], 'weights': [[(12, 255.0)]] * 4}
 gf = {'meshes': [{'name': 'Smoke', 'submeshes': [sm('A')]}, {'name': 'Sparkle', 'submeshes': [sm('S')]}]}
 puffs = scope['_puffs'](gf, {'A': smoke, 'S': sparkle}, {'firegeoma.tga': {}}, set())
-tracks = scope['_puff_tracks']([('Smoke_0_puff0', 2)], 40, True)
+added = dict(sparkle, blend_src=6, blend_dst=1, blend_enabled=True)
+assert len(scope['_puffs'](gf, {'S': added}, {'firegeoma.tga': {}}, set())) == 4
+tracks = scope['_puff_tracks']([('Smoke_0_puff0', 'FireGeomA')], 40, True)
 keys = tracks[0].texture_uv_tracks[0].translation_u
 print(json.dumps({'puffs': [[p[1], p[3], p[4], round(p[5], 1), p[6]] for p in puffs],
                   'keys': [[k.frame, round(k.value, 3)] for k in keys][:10], 'hidden': len(scope['_puffs'](gf, {'A': smoke}, {'firegeoma.tga': {}}, {'Smoke'}))}))
@@ -327,4 +329,191 @@ print(json.dumps({'attack': {m: [[f, list(o)] for f, o in keys(off)] for m, ((_,
   assert.deepEqual(out.hit, [[0, [0, 0]], [4, [-1, 0]], [5, [0, 0]]]);
   // the blinks move only the layers a face table names
   assert.deepEqual(out.blink, ['eye']);
+});
+
+test('3DS smoke puffs stay round when Torkoal stretches its smoke joints', { skip: !python }, () => {
+  run(`
+import ast, math, mat4
+src = open(sys.argv[1] + '/convert.py', encoding='utf-8').read()
+body = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == '_puff_scale']
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+for x, y in [(2, 0.5), (0.4, 1.5), (0.06, 0.06)]:
+    skin = mat4.mul(mat4.euler((0.4, 1, 2)), mat4.scaling((x, y, 1)))
+    a, b = _puff_scale(skin)
+    assert math.isclose(x*a, y*b) and math.isclose(a*b, 1)
+assert _puff_scale(mat4.scaling((0, 0, 1))) == (1, 1)
+`);
+});
+
+test('Torkoal and Weezing blend the puff sheet alpha without changing Gastly’s cutout', { skip: !python }, () => {
+  const result = JSON.parse(run(`
+import ast, json
+from types import SimpleNamespace as NS
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+scope = dict(FragmentBlending=NS, OutputBlendEffect=NS(ALPHA_BLEND='blend'),
+             BlendFactor=NS(SRC_ALPHA='alpha', INV_SRC_ALPHA='inverse'))
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('_drawn_as', '_puff_blending')]
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'), scope)
+out = []
+for soft in (True, True, False):
+    mat = NS(fragment_blending=NS(effect='cut'))
+    scope['_puff_blending'](mat, soft)
+    assert mat.is_translucent and mat.no_depth_update and mat.fragment_blending.no_depth_update
+    out.append(vars(mat.fragment_blending))
+print(json.dumps(out))
+`));
+  assert.deepEqual(result[0], { effect: 'blend', source_factor: 'alpha', dest_factor: 'inverse',
+    alpha_test_threshold_0: 7, alpha_test_threshold_1: 7, alpha_test_op: 0, depth_compare: 3, no_depth_update: true });
+  assert.deepEqual(result[1], result[0]);
+  assert.equal(result[2].effect, 'cut');
+});
+
+test('Weezing’s vent masks draw only at the gas points, with no solid connectors', { skip: !python }, () => {
+  run(`
+import ast
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('_gas_billboards', '_vent_materials')]
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+point = lambda mat: (0, 'mesh', mat, (1,2,3), 5, 12, 2, ((5,1.0),))
+attack = point('FireGeomA')
+vents = [point('FireGeomB1'), point('FireGeomB2')]
+effect = dict(visibility={'mesh': [True,False]}, uv={'FireGeomB1': {}, 'FireGeomB2': {}})
+gated = _vent_materials(vents + [attack], effect)
+assert gated == {'FireGeomB1', 'FireGeomB2'}
+assert not _vent_materials(vents, dict(effect, visibility={}))
+out, omit = _gas_billboards(vents + [attack], gated)
+assert omit == {'FireCoreB1', 'FireCoreB2'}
+assert out[-1] == attack and len(out) == 17
+for vent in vents:
+    masks = [p for p in out if p[2] == vent[2]]
+    assert [p[6] for p in masks] == list(range(8))
+    assert all(p[:6] == vent[:6] and p[7] == vent[7] for p in masks)
+assert _gas_billboards([attack], gated) == ([attack], set())
+`);
+});
+
+test('3DS smoke combines independent idle cycles and hides Weezing’s vents on the original frames', { skip: !python }, () => {
+  run(`
+import ast, math, gfmotion
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('_effect_idle', '_gas_cells', '_cell_value')]
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+bone = lambda n: dict(tracks=[[(0, 1, 0), (n//2, 2, 0), (n, 1, 0)]] * 3 + [[]] * 6)
+idle = dict(frames=80, bones={'Body': bone(80)}, visibility={'attack': [False]*81})
+mask = [1 <= f % 25 <= 15 for f in range(101)]
+vents = {k: mask for k in ('FireGeomB1', 'FireGeomB2', 'FireCoreB1', 'FireCoreB2')}
+effect = dict(frames=100, bones={k: bone(100) for k in ('FeelerX', 'FeelerY')}, visibility=vents)
+combined = _effect_idle(idle, effect)
+assert combined['frames'] == 400 and combined['visibility']['attack'] == [False]*401
+# Keep the particle's trajectory, including its outward motion on the frame
+# when it disappears. Hiding it by folding the parent back produces a streak.
+for name in ('FeelerX', 'FeelerY'):
+    for track in combined['bones'][name]['tracks'][:3]:
+        assert gfmotion.evaluate_track(track, 16, 1) > gfmotion.evaluate_track(track, 15, 1)
+effect['uv'] = {mesh: {0: [[], [], [], [(0,0,0),(3,-0.125,0),(5,-0.25,0)], []]}
+                for mesh in ('FireGeomB1', 'FireGeomB2')}
+for mesh in ('FireGeomB1', 'FireGeomB2'):
+    cells = _gas_cells(combined, effect, mesh, mesh, range(401))
+    assert [cell is not None for cell in cells] == mask[:-1]*4 + [False]
+    assert cells[:6] == cells[100:106] == [None, 0, 0, 1, 1, 2]
+    assert cells[15:17] == [2,None]
+    # Non-looping moves read their own keys at the retimed frame.
+    assert _gas_cells(effect, None, mesh, mesh, [16,15.5,4,1]) == [None, 2, 1, 0]
+assert [f for f,v,_ in combined['bones']['Body']['tracks'][0] if v == 2] == [40,120,200,280,360]
+assert len(effect['bones']['FeelerX']['tracks'][0]) == 3
+assert _effect_idle(idle, dict(frames=300, bones={}, visibility={})) is idle
+`);
+});
+
+test('3DS smoke reads the original puff cells and mask offsets at the sampled frame', { skip: !python }, () => {
+  run(`
+import ast, gfmotion
+from types import SimpleNamespace as NS
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+want = {'_effect_tracks', '_cell_value', '_expression_keys', '_uv_keys', 'channel_keys', 'thin'}
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in want]
+IRTextureUVTrack = IRKeyframe = IRMaterialTrack = NS
+Interpolation = NS(CONSTANT='C', LINEAR='L')
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+tc = dict(unit=0, scale=(1,1), translation=(0,0))
+geo = [('puff','FireGeomA',0,tc,True), ('core','FireCoreA',0,tc,False)]
+clip = dict(uv={'FireGeomA': {0: [[], [], [], [(0,0,0),(3,-0.125,0),(5,-0.25,0)], []]},
+                'FireCoreA': {0: [[], [], [], [], [(0,0,0),(10,1,0)]]}})
+puff, core = _effect_tracks(geo, clip, clip, [0, 2, 3, 5, 10], False)
+assert not puff.loop and not core.loop
+assert [(k.frame, k.value) for k in puff.texture_uv_tracks[0].translation_u] == [(0,0),(2,-0.125),(3,-0.25),(4,-0.25)]
+assert core.texture_uv_tracks[0].translation_v[-1].value == 1
+assert not _effect_tracks(geo, dict(uv={}), dict(uv={}), range(4), True)
+# Secondary units can become the first exported layer, as on Grimer.
+tc = dict(unit=1, scale=(2,3), translation=(0.25,0.5))
+layers = [('part','Glow',0,tc,False)]
+fx = dict(uv={'Glow': {1: [[],[],[],[(0,0.25,0),(10,0.75,0)],[(0,0.5,0),(10,1.5,0)]]}})
+track, = _effect_tracks(layers, fx, fx, range(11), True)
+u, = track.texture_uv_tracks
+assert track.loop and u.texture_index == 0 and u.translation_u[-1].value == 1
+assert u.translation_v[-1].value == 3 and u.translation_v[-1].frame == 10
+reset, = _effect_tracks(layers, fx, dict(uv={}), range(4), False)
+assert all(k.value == 0 for k in reset.texture_uv_tracks[0].translation_v)
+`);
+});
+
+test('3DS smoke follows all weighted joints in the animated billboard parent’s space', { skip: !python }, () => {
+  run(`
+import ast, mat4
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_puff_position']
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+fields = [dict(world_matrix=mat4.translation((1,0,0)))]
+skin = [mat4.translation((4,0,0)), mat4.translation((0,8,0))]
+assert _puff_position(skin, fields, 0, (2,3,0), [(0,3),(1,1)]) == [0,5,0]
+`);
+});
+
+test('both smoke fixes rebuild on Ultra Sun and Ultra Moon as well as Sun and Moon', () => {
+  const { version, remade } = require('../scripts/3ds2pkx/remade.json');
+  assert.ok(version >= 48);
+  assert.deepEqual(remade[48], [110]);
+  for (const number of [110, 324]) assert.ok(remade[47].includes(number));
+});
+
+test('parallel idle effects include material-only loops without a species allowlist', { skip: !python }, () => {
+  run(`
+import ast
+from types import SimpleNamespace as NS
+tree = ast.parse(open(sys.argv[1] + '/convert.py', encoding='utf-8').read())
+body = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_idle_effect']
+gfmotion = NS(read_gfmotion=lambda clip: clip)
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'))
+clip = dict(loop=True, frames=200, bones={}, visibility={}, uv={'Glow': {}})
+assert _idle_effect([None]*25 + [clip]) is clip
+assert _idle_effect([None]*25 + [dict(clip, loop=False)]) is None
+assert _idle_effect([None]*25) is None
+`);
+  const {version, remade} = require('../scripts/3ds2pkx/remade.json');
+  assert.ok(version >= 49);
+  assert.equal(new Set(remade[49]).size, 69);
+  for (const n of [4, 15, 92, 109, 110, 324, 599, 789, 790, 806]) assert.ok(remade[49].includes(n));
+});
+
+test('effect constants drive tint and transparency independently of the texture offsets', { skip: !python }, () => {
+  run(SETUP + `
+import copy, gfmotion
+from types import SimpleNamespace as NS
+want = {'_effect_colours', '_merged', 'channel_keys', 'thin'}
+body = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in want]
+scope.update(copy=copy, gfmotion=gfmotion, Interpolation=NS(LINEAR=1), IRKeyframe=NS)
+exec(compile(ast.Module(body=body, type_ignores=[]), 'convert.py', 'exec'), scope)
+glow = material(tex_coords=[], blend_enabled=True)
+fx = dict(frames=8, constants={'Light': {0: [[(0,0.5,0),(8,1,0)],[],[],[(0,0,0),(8,1,0)]]}})
+keys = scope['_effect_colours']({'Light':glow}, fx, {}, REGS)['Light']
+assert set(keys) == {'diffuse_r','alpha'}
+assert keys['diffuse_r'][0].value == 0.5 and keys['diffuse_r'][-1].value == 1
+assert keys['alpha'][0].value == 1/255 and keys['alpha'][-1].value == 0
+base = NS(material_mesh_name='mesh', diffuse_r=None, diffuse_g=None, diffuse_b=None, alpha=None, texture_uv_tracks=[1])
+other = copy.copy(base)
+other.alpha, other.diffuse_r, other.texture_uv_tracks = keys['alpha'], keys['diffuse_r'], [2]
+combined, = scope['_merged']([base, other])
+assert combined.texture_uv_tracks == [1,2] and combined.diffuse_r and combined.alpha
+assert not base.diffuse_r and base.texture_uv_tracks == [1]
+`);
 });

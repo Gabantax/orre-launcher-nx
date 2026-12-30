@@ -181,9 +181,8 @@ jobs:
         if: env.PREVIEW == 'true'
         shell: bash
         # A pre-release version (<version>-pr<N>.<run> or <version>-beta.<run>)
-        # whose update feed is its own channel's pre-release, and the dashed
-        # file names GitHub keeps on upload. The AppImage keeps package.json's
-        # name without a version, like releases.
+        # whose update feed is its own channel's pre-release. All channels
+        # use the same artifact names from package.json.
         run: |
           node -e '
             const fs = require("fs");
@@ -192,7 +191,6 @@ jobs:
             pkg.version = `${pkg.version}-${SUFFIX}.${RUN}`;
             pkg.build.publish = { provider: "generic", url: `https://github.com/${REPO}/releases/download/${CHANNEL}` };
             pkg.build.detectUpdateChannel = false;
-            pkg.build.nsis.artifactName = "Colosseum-Launcher-Setup-${version}.${ext}";
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
             console.log(`Preview ${pkg.version} on channel ${CHANNEL}`);
             const { GAME, GAME_VERSION, DECOMP, RENDERER, RENDERER_DECOMP } = process.env;

@@ -271,6 +271,7 @@ FunctionEnd
   ; the uninstaller of each, and it removes its folder), each once. $keepRomsAsideDone is 1 once they're aside.
   Var keepRomsInstalled
   Var keepRomsInstalledUser
+  Var keepLegacyLauncher
   Var keepRomsAsideDone
   Var keepRomsForEveryone   ; 1 when Setup installs for everyone, and runs the uninstaller of an install for everyone
 
@@ -308,6 +309,14 @@ FunctionEnd
     ${EndIf}
     Push $0
     Call keepRomsReadInstalled
+    ; Remember shortcuts to the old executable before the uninstaller removes it.
+    ${If} $keepRomsInstalledUser != ""
+    ${AndIf} ${FileExists} "$keepRomsInstalledUser\Colosseum Launcher.exe"
+      StrCpy $keepLegacyLauncher 1
+    ${ElseIf} $keepRomsInstalled != ""
+    ${AndIf} ${FileExists} "$keepRomsInstalled\Colosseum Launcher.exe"
+      StrCpy $keepLegacyLauncher 1
+    ${EndIf}
     !insertmacro KEEP_ROMS_ASIDE_OR_QUIT $keepRomsInstalled
     !insertmacro KEEP_ROMS_ASIDE_OR_QUIT $keepRomsInstalledUser
     StrCpy $keepRomsAsideDone 1
@@ -388,6 +397,16 @@ FunctionEnd
 ; After the new version is in place.
 !macro customInstall
   Call keepRomsAllBack
+  ; Steam and custom shortcuts may still start the old filename. Keep it on
+  ; upgrades only. Drives without hard links get a copy of the same executable.
+  ${If} $keepLegacyLauncher == 1
+    Push $0
+    System::Call 'kernel32::CreateHardLinkW(w "$INSTDIR\Colosseum Launcher.exe", w "$appExe", p 0) i .r0'
+    ${If} $0 == 0
+      System::Call 'kernel32::CopyFileW(w "$appExe", w "$INSTDIR\Colosseum Launcher.exe", i 1) i .r0'
+    ${EndIf}
+    Pop $0
+  ${EndIf}
 !macroend
 
 ; electron-builder's removal, between setting the discs and ROMs aside and putting them back.

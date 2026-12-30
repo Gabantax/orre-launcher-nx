@@ -22,17 +22,21 @@ const STAGE = {
   received: 'Received: going into your save', giving: 'Going into your save…', given: 'In your save'
 };
 
-// The Pokédex's names and sprites, by the game's species number, read once for each game (null: none, the page shows numbers):
-// the game's own Pokémon, and its later generations' and packs' (the game's own come first where both have a number).
-async function species(game) {
-  if (dexFor === game) return dex;
-  dexFor = game;
+// Show the party immediately. Fill in sprites and names once, independently of save refreshes.
+async function species(game, slot, packStamp) {
+  if (dexFor?.game === game && dexFor.slot === slot && dexFor.packStamp === packStamp) return;
+  dex = null;
+  const request = { game, slot, packStamp };
+  dexFor = request;
   try {
-    const list = await window.colo.pokedex();
-    dex = new Map([...(list.packs || []).filter(entry => entry.speciesId).map(entry => [entry.speciesId, entry]),
-      ...list.species.map(entry => [entry.id, entry])]);
-  } catch (_) { dex = null; }
-  return dex;
+    const list = await window.colo.pokemonSpecies();
+    if (request !== dexFor) return;
+    dex = new Map(list.map(entry => [entry.id, entry]));
+    if (visible && data?.game === game) {
+      render();
+      if ($('save-import').open) renderImport();
+    }
+  } catch (_) { if (request === dexFor) dexFor = null; }
 }
 
 const speciesName = pokemon => dex?.get(pokemon.species)?.name || `Pokémon #${pokemon.species}`;
@@ -161,8 +165,9 @@ async function editPokemon() {
     await window.coloPokemonEditor.open({ area: pokemon.area, box: pokemon.box, slot: pokemon.slot }, {
       onSaved: async ({ result, backup }) => {
         selected = { area: result.area, box: result.box, slot: result.slot };
-        dexFor = null;
-        await refresh();
+        // The editor may have loaded a new species inside an existing pack.
+        if (!dex?.has(result.species)) dexFor = null;
+        await refresh(true);
         setStatus(`Saved changes to ${result.nickname} in your save file.${backup ? ' Your previous save was backed up.' : ''}`);
       }
     });
@@ -267,14 +272,22 @@ function render() {
   if (tradeView) renderTradePanel();
 }
 
-async function refresh() {
-  if (loading) return loading;
+let refreshAgain = false, checkPackFiles = false;
+async function refresh(checkPacks = false) {
+  checkPackFiles ||= checkPacks === true;
+  if (loading) { refreshAgain = true; return loading; }
   loading = (async () => {
     try {
-      const next = await window.colo.pokemonPage();
-      await species(next.game);
-      if (next.game !== data?.game) { selected = null; box = 0; }
+      let next;
+      do {
+        refreshAgain = false;
+        const scan = checkPackFiles;
+        checkPackFiles = false;
+        next = await window.colo.pokemonPage(scan);
+      } while (refreshAgain);
+      if (next.game !== data?.game || next.slot !== data?.slot) { selected = null; box = 0; }
       data = next;
+      species(next.game, next.slot, next.packStamp);
       window.coloPokemonEditor?.setGameRunning(Boolean(data?.gameRunning));
       render();
     } catch (error) { setStatus(message(error)); } finally { loading = null; }
@@ -997,6 +1010,7 @@ function renderLocalStart(view) {
 
 function renderTradePanel() {
   const view = tradeView, room = view?.room, local = isLocal();
+  if ((room || local) && !names) tradeNames().then(() => { if (visible) renderTradePanel(); });
   const page = $('page-pokemon');
   page.classList.toggle('trading', Boolean(room) || local);
   $('trade-window').hidden = !room && !local;
@@ -1071,10 +1085,10 @@ $('ecard-choose').addEventListener('click', async () => {
 
 function show() {
   visible = true;
-  refresh();
+  refresh(true);
   refreshEcards();
   window.colo.shadowtradeSync().then(refresh).catch(() => {});
-  tradeNames().then(() => Promise.all([window.colo.onlineTrade('view'), window.colo.localTrade('view')]))
+  Promise.all([window.colo.onlineTrade('view'), window.colo.localTrade('view')])
     .then(([view, local]) => { tradeView = view; localView = local; renderTradePanel(); }).catch(() => {});
 }
 function hide() { visible = false; }
@@ -1084,7 +1098,7 @@ $('pokemon-tab-boxes').addEventListener('click', () => { tab = 'boxes'; render()
 $('pokemon-box').addEventListener('change', event => { box = Number(event.target.value); render(); });
 $('pokemon-box-prev').addEventListener('click', () => { const n = data?.model?.boxes.length || 1; box = (box + n - 1) % n; render(); });
 $('pokemon-box-next').addEventListener('click', () => { const n = data?.model?.boxes.length || 1; box = (box + 1) % n; render(); });
-$('pokemon-refresh').addEventListener('click', () => { setStatus(''); refresh(); refreshEcards(); window.colo.shadowtradeSync().then(refresh).catch(error => setStatus(message(error))); });
+$('pokemon-refresh').addEventListener('click', () => { setStatus(''); refresh(true); refreshEcards(); window.colo.shadowtradeSync().then(refresh).catch(error => setStatus(message(error))); });
 $('pokemon-edit').addEventListener('click', editPokemon);
 $('pokemon-trade').addEventListener('click', trade);
 $('shadowtrade-confirm-send').addEventListener('click', confirmTrade);
@@ -1313,7 +1327,7 @@ $('save-import').addEventListener('close', () => { if (!importBusy) { importPick
 function resetDex() {
   dex = null;
   dexFor = null;
-  if (visible && data) refresh();
+  if (visible) refresh();
 }
 
 window.coloPokemon = { show, hide, refresh, resetDex };

@@ -11,7 +11,7 @@ const saves = require('../src/saves');
 
 const exeDir = path.resolve('/usb/games');
 const env = { PORTABLE_EXECUTABLE_DIR: exeDir, APPDATA: path.resolve('/appdata') };
-const root = path.join(exeDir, 'Colosseum-Launcher-Portable');
+const root = path.join(exeDir, 'Orre-Launcher-Portable');
 
 test('only the Windows portable build gets a portable folder beside the exe', () => {
   assert.equal(portable.root(env, 'win32'), root);

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="708" height="242" viewBox="-4 0 708 242">
+  <title>Orre Launcher</title>
+  <defs>
+    <linearGradient id="ivory" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".54" stop-color="#fff9e3"/>
+      <stop offset="1" stop-color="#ffd792"/>
+    </linearGradient>
+    <path id="r" fill-rule="evenodd" d="M0 142V0h110q41 0 41 40v12q0 32-30 40l37 50h-55L62 79l15-15h19q11 0 11-11v-6q0-11-11-11H45v106Z"/>
+    <g id="orre" transform="translate(43 18) skewX(-10)">
+      <path fill-rule="evenodd" d="M53 0h60q52 0 52 51v40q0 51-52 51H53Q0 142 0 91V51Q0 0 53 0Zm10 37q-17 0-17 17v34q0 17 17 17h39q17 0 17-17V54q0-17-17-17Z"/>
+      <use xlink:href="#r" x="177"/>
+      <use xlink:href="#r" x="341"/>
+      <path d="M505 0h139l-18 36h-76v18h77l-16 33h-61v19h89l-18 36H505Z"/>
+    </g>
+    <g id="launcher" transform="translate(109 184) skewX(-10)" fill-rule="evenodd">
+      <path d="M0 0h11v29h23v9H0Z"/>
+      <path d="M52 38 69 0h14l17 38H88l-3-7H67l-3 7Zm18-15h12l-6-15Z"/>
+      <path d="M119 0h11v24q0 5 5 5h9q5 0 5-5V0h11v25q0 13-14 13h-13q-14 0-14-13Z"/>
+      <path d="M184 38V0h14l17 23V0h11v38h-13l-18-24v24Z"/>
+      <path d="M290 24v2q0 12-14 12h-13q-14 0-14-14V14q0-14 14-14h13q14 0 14 12v2h-11q0-5-5-5h-9q-5 0-5 5v10q0 5 5 5h9q5 0 5-5Z"/>
+      <path d="M313 0h11v14h19V0h11v38h-11V23h-19v15h-11Z"/>
+      <path d="M378 0h36v9h-25v6h23v8h-23v6h25v9h-36Z"/>
+      <path d="M437 38V0h27q13 0 13 12v2q0 8-8 10l10 14h-13l-9-13h-9v13Zm11-21h13q5 0 5-4t-5-4h-13Z"/>
+      <path d="M-72 12h47l-7 14h-47Zm576 0h47l-7 14h-47Z"/>
+    </g>
+  </defs>
+  <path fill="#1e1137" d="M72 39H590L608 150H641L609 194H625V217H569V236H109V217H52V194H67L101 165H51Z"/>
+  <g stroke="#1e1137" stroke-linejoin="round" stroke-width="28" fill="#1e1137">
+    <use xlink:href="#orre"/>
+    <use xlink:href="#launcher"/>
+  </g>
+  <use xlink:href="#orre" fill="url(#ivory)"/>
+  <use xlink:href="#launcher" fill="#ffba50"/>
+</svg>

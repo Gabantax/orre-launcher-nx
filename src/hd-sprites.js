@@ -8,14 +8,15 @@
 // They are HD textures as a pack's are (texture-pack-lookup.js), named after the textures the game makes of the
 // sprites, written to a folder of the launcher's own that the game reads after the HD packs (main.js). Colosseum draws
 // the sprites as they are (RGBA8); XD makes its faces RGB5A3 and round (the game's host/xd/packs.c xd_sprite), so its
-// names are of those, and its HD faces are round too. XD has no body sprites. The folder keeps only the current
-// file's images: each name is of the texture's own bytes, so an image already there is the same and isn't made again.
+// names are of those, and its HD faces are round too. XD uses indexed animation sheets for box icons. The folder keeps only the current
+// pack's images, reusing files when the source, texture and scale still match.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const texturePackLookup = require('./texture-pack-lookup');
 const { png } = require('./pokedex');
+const { outlineBox } = require('./sprite-scale');
 
 const RGBA8 = 6, RGB5A3 = 5;
 const NAMES_FILE = 'names.json';     // texels' SHA-1 -> texture name: XXH64 in BigInts takes about 1 ms a sprite
@@ -51,6 +52,8 @@ function roundFace(image, scale) {
 // The texture name the game looks up for a sprite, for `game` ('colosseum' or 'xd'), or null when that game doesn't
 // show it (XD's body sprites).
 function textureName(sprite, game) {
+  if (sprite.kind === 'dance') return game === 'xd'
+    ? texturePackLookup.textureNames({ ...sprite, format: 9 })[0] : null;
   if (game === 'xd') {
     if (sprite.kind !== 'face') return null;
     return texturePackLookup.textureNames({ data: xdTexels(sprite.data, sprite.width, sprite.height), format: RGB5A3, width: sprite.width, height: sprite.height })[0];
@@ -60,15 +63,27 @@ function textureName(sprite, game) {
 
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) { return {}; } };
 
+function writeIndex(folder, names) {
+  const target = path.join(folder, NAMES_FILE);
+  fs.writeFileSync(target + '.part', JSON.stringify(names));
+  fs.renameSync(target + '.part', target);
+}
+
 // Writes `sprites` (pokemon-packs.js hdSprites) to `folder` for `game`, and removes the images there of sprites that
 // aren't. Returns { folder, written, kept, removed }, or { folder: null } when there are none.
-function writeFolder(folder, sprites, game) {
+function writeFolder(folder, sprites, game, progress = () => {}) {
   const known = readJson(path.join(folder, NAMES_FILE)), names = {}, wanted = new Map();
   for (const sprite of sprites) {
-    const key = `${game}:${crypto.createHash('sha1').update(sprite.data).digest('hex')}`;
+    // The low-resolution name can stay the same across a scale or source change.
+    const hash = crypto.createHash('sha1').update(sprite.data);
+    for (const bytes of [sprite.palette, sprite.png, sprite.shinyPng]) if (bytes) hash.update(bytes);
+    const key = ['v2', game, sprite.kind, sprite.scale, sprite.outline ? 'outline' : 'plain', hash.digest('hex')].join(':');
     const name = Object.hasOwn(known, key) ? known[key] : textureName(sprite, game);
+    // A single low-res texture can have several HD sources. Only the first
+    // source owns the output file, so never mark the others as cached.
+    if (!name || wanted.has(name + '.png')) continue;
     names[key] = name;
-    if (name && !wanted.has(`${name}.png`)) wanted.set(`${name}.png`, sprite);
+    wanted.set(name + '.png', { sprite, cached: known[key] === name });
   }
   let written = 0, kept = 0, removed = 0;
   if (wanted.size) fs.mkdirSync(folder, { recursive: true });
@@ -79,19 +94,47 @@ function writeFolder(folder, sprites, game) {
     try { fs.rmSync(path.join(folder, file), { force: true }); removed++; } catch (_) { /* in use: it stays, unread */ }
   }
   const have = new Set(present);
-  for (const [file, sprite] of wanted) {
-    if (have.has(file)) { kept++; continue; }
+  const total = [...wanted].filter(([file, entry]) => !entry.cached || !have.has(file)).length;
+  if (total) {
+    // Invalidate old owners before replacing any PNG. If interrupted, a retry
+    // can trust only files that were already current before this batch.
+    const retained = Object.entries(known).filter(([key, name]) =>
+      names[key] === name && have.has(name + '.png'));
+    if (retained.length !== Object.keys(known).length) writeIndex(folder, Object.fromEntries(retained));
+    progress(0, total);
+  }
+  for (const [file, { sprite, cached }] of wanted) {
+    if (cached && have.has(file)) { kept++; continue; }
     let image = sprite.image();
-    if (game === 'xd') image = roundFace(image, sprite.scale);
+    if (sprite.outline) image = outlineBox(image);
+    if (game === 'xd' && sprite.kind === 'face') image = roundFace(image, sprite.scale);
     // written whole under another name first, so a file cut short (a full drive) is never read
     const target = path.join(folder, file), part = `${target}.part`;
     fs.writeFileSync(part, png(image.width, image.height, image.rgba));
     fs.renameSync(part, target);
     written++;
+    progress(written, total);
   }
   if (!wanted.size && !present.some(file => /^tex1_/i.test(file))) return { folder: null, written, kept, removed };
-  fs.writeFileSync(path.join(folder, NAMES_FILE), JSON.stringify(names));
+  writeIndex(folder, names);
   return { folder: wanted.size ? folder : null, written, kept, removed };
 }
 
-module.exports = { xdTexels, roundFace, textureName, writeFolder, NAMES_FILE };
+function writeInWorker(folder, inputs, game, progress = () => {}) {
+  const { Worker } = require('node:worker_threads');
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'hd-sprites-worker.js'), { workerData: { folder, inputs, game } });
+    let result;
+    worker.on('message', message => {
+      if (message.result) result = message.result;
+      else progress(message.done, message.total);
+    });
+    worker.once('error', reject);
+    worker.once('exit', code => {
+      if (code === 0 && result) resolve(result);
+      else reject(new Error('HD sprite worker exited without completing (code ' + code + ')'));
+    });
+  });
+}
+
+module.exports = { writeInWorker, xdTexels, roundFace, textureName, writeFolder, NAMES_FILE };

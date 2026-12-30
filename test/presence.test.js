@@ -33,7 +33,7 @@ test('in the field: the place, its area\'s picture and the lead Pokémon', () =>
   assert.equal(activity.assets.large_image, 'outskirt_stand');
   assert.equal(activity.assets.large_text, 'Outskirt Stand');
   assert.deepEqual(activity.timestamps, { start: 1000 });
-  assert.equal(activity.assets.small_image, 'launcher');
+  assert.equal(activity.assets.small_image, 'https://raw.githubusercontent.com/chasem-dev/orre-launcher/main/build/icon.png');
 });
 
 test('a short place name is written out, and a place inside an area gets the area\'s picture', () => {
@@ -87,8 +87,8 @@ test('texts fit what Discord accepts', () => {
   assert.equal(presence.activity(presence.parseLine(line({ mode: 'field', place: 'A' }))).details, undefined);
 });
 
-test('every image the activity names is one of the art assets', () => {
-  const art = new Set([...Object.values(presence.PLACE_IMAGES), ...Object.values(presence.AREA_IMAGES), 'logo', 'launcher', 'orre_colosseum']);
+test('every game image key is documented', () => {
+  const art = new Set([...Object.values(presence.PLACE_IMAGES), ...Object.values(presence.AREA_IMAGES), 'logo', 'orre_colosseum']);
   const listed = fs.readFileSync(path.join(__dirname, '..', 'docs', 'discord-art.md'), 'utf8');
   for (const key of art) assert.ok(listed.includes(`\`${key}\``), `${key} is not in docs/discord-art.md`);
 });
@@ -108,6 +108,7 @@ test('with an application of its own, XD shows its own pictures for its places, 
   const xd = { gameName: 'Pokémon XD: Gale of Darkness', areaImages: false, xdArt: true };
   const port = presence.activity({ mode: 'field', story: 1, floor: 0x90, area: 6, place: 'GATEON PORT' }, xd);
   assert.equal(port.assets.large_image, 'gateon_port');
+  assert.equal(port.assets.small_image, presence.activity(null).assets.small_image);
   const lab = presence.activity({ mode: 'field', story: 1, floor: 0x8d, area: 5, place: 'POKéMON HQ LAB' }, xd);
   assert.equal(lab.details, 'Pokémon HQ Lab');
   assert.equal(lab.assets.large_image, 'hq_lab');

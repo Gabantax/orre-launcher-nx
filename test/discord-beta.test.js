@@ -9,7 +9,7 @@ const { messages, releaseNotes, escape, main, DESCRIPTION, MESSAGE, EMBEDS, MESS
 
 const game = { repository: 'https://git.softwareauralabs.com/chase/pokemon-colosseum.git', version: '2026.10.09-beta.0e104fa', commit: '0e104fa'.padEnd(40, '0') };
 const base = { launcherVersion: '0.1.55-beta.27', launcherSha: 'c244bba'.padEnd(40, '0'), game,
-  repository: 'chasem-dev/colosseum-launcher', now: new Date('2026-10-09T12:00:00Z') };
+  repository: 'chasem-dev/orre-launcher', now: new Date('2026-10-09T12:00:00Z') };
 
 const notes = body => body.embeds.slice(body.embeds[0].fields ? 1 : 0).map(embed => [embed.title, embed.description]);
 
@@ -19,10 +19,10 @@ test('a Beta announcement names the launcher and game versions and links them', 
   assert.deepEqual(body.allowed_mentions, { parse: [] }, 'notes can never ping anyone');
   const [embed] = body.embeds;
   assert.equal(embed.title, 'Beta 0.1.55-beta.27 is out');
-  assert.equal(embed.url, 'https://github.com/chasem-dev/colosseum-launcher/releases/tag/beta');
-  assert.match(embed.description, /\[its release page\]\(https:\/\/github\.com\/chasem-dev\/colosseum-launcher\/releases\/tag\/beta\)/);
+  assert.equal(embed.url, 'https://github.com/chasem-dev/orre-launcher/releases/tag/beta');
+  assert.match(embed.description, /\[its release page\]\(https:\/\/github\.com\/chasem-dev\/orre-launcher\/releases\/tag\/beta\)/);
   assert.deepEqual(embed.fields, [
-    { name: 'Launcher', value: `[0.1.55-beta.27](https://github.com/chasem-dev/colosseum-launcher/commit/${base.launcherSha})`, inline: true },
+    { name: 'Launcher', value: `[0.1.55-beta.27](https://github.com/chasem-dev/orre-launcher/commit/${base.launcherSha})`, inline: true },
     { name: 'Game', value: `[2026.10.09-beta.0e104fa](https://git.softwareauralabs.com/chase/pokemon-colosseum/commit/${game.commit})`, inline: true }
   ]);
   assert.deepEqual(notes(body), [['Launcher changes', '• Launcher change.'], ['Game changes', '• Game \\*fix\\*.']]);

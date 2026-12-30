@@ -8,10 +8,13 @@ The pictures are art assets of the Discord application whose ID is in `src/disco
 Art Assets in the Discord Developer Portal. Each is uploaded under its key below, 1024 × 1024. A key the
 activity names that isn't uploaded shows no picture, so add the asset before a release uses it.
 
+Both games use the [Orre emblem](../build/icon.png) from the launcher's main branch for the small
+badge. Discord loads it directly by URL. Keep the previous `launcher` assets for older launchers.
+The [server avatar](brand/avatar.png) has extra space around the emblem for a circular crop.
+
 | Key | Shown for |
 | --- | --- |
 | `logo` | the title screen, menus, movies, and a game that prints no `[presence]` lines |
-| `launcher` | the small picture in the corner, always |
 | `outskirt_stand` | Outskirt Stand |
 | `phenac_city` | Phenac City, the Mayor's House, Pre Gym, Phenac Stadium (and Battle Now there) |
 | `pyrite_town` | Pyrite Town, Pyrite Building, Pyrite Cave, Miror B.'s Hideout, Pyrite Colosseum |
@@ -42,7 +45,6 @@ port at 4x with XD's HD texture pack and 16:9 widescreen, cropped square; `logo`
 | Key | Shown for |
 | --- | --- |
 | `logo` | XD's title screen, menus, movies |
-| `launcher` | the small picture in the corner, always |
 | `outskirt_stand` | Outskirt Stand |
 | `phenac_city` | Phenac City |
 | `pyrite_town` | Pyrite Town |

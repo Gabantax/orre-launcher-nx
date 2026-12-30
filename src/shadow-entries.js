@@ -301,4 +301,4 @@ function sendEntry(ctx, bytes, record) {
 }
 
 module.exports = { colosseumFlag, setColosseumFlag, SIDE_FIRST, SIDE_MAX, COLOSSEUM_ENTRIES, XD_ENTRIES, sideHash, readSide, writeSide, readStamp, writeStamp, usedSide,
-  xdRecordAt, isEntryId, entryInfo, chooseEntry, clearEntry, giveEntry, sendEntry, entrySize };
+  xdRecordAt, isEntryId, entryInfo, chooseEntry, clearEntry, giveEntry, sendEntry, entrySize, sideFile };

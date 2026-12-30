@@ -33,7 +33,7 @@ import gfmodel     # noqa: E402
 import gfmotion    # noqa: E402
 import rom3ds      # noqa: E402
 
-VERSION = 2
+VERSION = 3
 UNIT = 0.1         # 3DS centimetres to the model's units (convert.py's UNIT, ten times over as its scene composer does)
 STAND, WALK, RUN = 0, 2, 3
 POINTS = 600

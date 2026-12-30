@@ -24,7 +24,7 @@ const notices = ['# Build tool notices and source code', '',
   'These assets contain third-party build tools, not game code or game data.',
   'Each package retains its own license. See the installed license files and the corresponding source asset.',
   'The source asset contains upstream sources, build recipes, patches, and package metadata.',
-  `Source download: https://github.com/chasem-dev/colosseum-launcher/releases/download/build-tools-${id}-${toolset}/colo-build-tools-${id}-${toolset}-sources.tar.gz`, ''];
+  `Source download: https://github.com/chasem-dev/orre-launcher/releases/download/build-tools-${id}-${toolset}/colo-build-tools-${id}-${toolset}-sources.tar.gz`, ''];
 if (platform === 'darwin') notices.push('Apple Command Line Tools and its SDK/compiler are not included. The clang/clang++ wrapper scripts invoke the existing Apple compiler installed by the user.', '');
 const packages = [];
 const downloaded = new Map();
@@ -218,7 +218,7 @@ async function main() {
   for (const file of [archive, path.join(output, sourcesName)])
     if (fs.statSync(file).size >= 2 ** 31) throw new Error(`Release asset exceeds GitHub's size limit: ${file}`);
   const tag = `build-tools-${id}-${toolset}`;
-  const base = `https://github.com/chasem-dev/colosseum-launcher/releases/download/${tag}`;
+  const base = `https://github.com/chasem-dev/orre-launcher/releases/download/${tag}`;
   const published = { toolset, platforms: { [platform === 'darwin' ? process.arch : platform]: { toolset, name, url: `${base}/${name}`,
     sha256: await tools.hashFile(archive), size: fs.statSync(archive).size, sources: `${base}/${sourcesName}`,
     notices: `${base}/${noticesFile}` } } };
