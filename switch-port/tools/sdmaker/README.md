@@ -3,7 +3,7 @@
 Makes on a PC what the Switch version of Pokémon Colosseum and Pokémon XD can't make itself:
 
 - **HD textures** for Colosseum and for XD: downloads the pack (2.1 GB and 4.1 GB) and converts it to the one file the Switch reads, `textures.pak`.
-- **3DS models** for both games: the later Pokémon, Mega Evolutions and forms, made from your own Pokémon Ultra Sun, Ultra Moon, Sun or Moon. With them the walks of the Pokémon that follows you, the items' pictures in the bag and shops, and the names of the later Pokémon, moves, abilities and items in German, French, Italian and Spanish.
+- **3DS models** for both games: the later Pokémon, Mega Evolutions and forms, made from your own Pokémon Ultra Sun, Ultra Moon, Sun or Moon. With them the walks of the Pokémon that follows you, sharper party and PC box icons (shown while HD textures is on), the items' pictures in the bag and shops, and the names of the later Pokémon, moves, abilities and items in German, French, Italian and Spanish.
 - **3DS models for the games' own Pokémon**: the 386 Colosseum and XD already have, from the same 3DS game, to choose instead of their own.
 - **Battle Revolution models** for the games' own Pokémon and generation 4's, from your own Pokémon Battle Revolution. Untested: neither a real disc nor the Switch has been tried with these yet, please report how it goes.
 - **Extras** for both games, made from your discs: what the Story editor, the Pokémon editor, the other heroes, the Pokédex's walks and the pronouns need, and what the Orre Launcher would otherwise make at its first start (the title screen's models and music, the logos, the Jukebox's song lengths). XD's need your XD disc.

@@ -866,10 +866,11 @@ function showWizardStep(data) {
     : "We'll get the files and tools needed to prepare your own disc. The game is not included.";
   const needsMacTools = data.platform.id === 'macos' && !data.tools.appleReady;
   $('mac-setup-help').hidden = !needsMacTools;
+  $('switchHidapi-row').hidden = data.platform.id !== 'macos';
   $('mac-tools-settings').hidden = data.platform.id !== 'macos';
   // The build tools go to the launcher's data folder, not the install location: say where.
   $('tool-location-note').textContent = data.portable
-    ? 'Setup files and tools download to the Colosseum-Launcher-Portable folder beside the launcher.'
+    ? `Setup files and tools download to the ${data.portableFolder} folder beside the launcher.`
     : needsMacTools ? 'This Mac needs Apple’s tools first. Open Mac setup help to get started.'
       : `Build tools (a few GB) download to ${data.toolsFolder || "the launcher's own folder"}${data.repoReady ? '' : ', not to the install location'}.`;
   if (needsMacTools) {
@@ -921,16 +922,23 @@ function renderPlayMenu(data) {
   const later = [update ? 'update' : '', hd ? 'HD visuals' : ''].filter(Boolean).join(' and ');
   $('menu-play-now-detail').textContent = `${later.charAt(0).toUpperCase()}${later.slice(1)} later`;
   $('play-menu-note').hidden = !update;
+  const shortcut = data.appMenuAction;
+  $('menu-app').hidden = !shortcut;
+  $('menu-app-label').textContent = shortcut === 'remove' ? 'Remove from app menu'
+    : shortcut === 'update' ? 'Update app menu shortcut' : 'Add to app menu';
+  $('menu-app-detail').textContent = shortcut === 'remove' ? 'Remove only the shortcut under Games'
+    : shortcut === 'update' ? 'Use this AppImage for the shortcut under Games' : `Start ${chosenGame(data).name} from Games`;
   const others = Object.entries({ 'menu-update-play': 'Update & play', 'menu-update-only': $('menu-update-only-label').textContent, 'menu-play-now': 'Play now' })
     .filter(([id]) => !$(id).hidden).map(([, item]) => item);
+  if (shortcut && shortcut !== 'remove') others.push($('menu-app-label').textContent);
   // ▾ only when the menu has more than Play itself
-  const offered = data.romReady && wizardStep === 0 && others.length > 0;
+  const offered = data.romReady && wizardStep === 0 && (others.length > 0 || shortcut === 'remove');
   $('play-more').hidden = !offered;
   $('play').classList.toggle('has-more', offered);
   $('play-more').disabled = Boolean(data.active) || setupPending;
   if (playMenuOpen && (!offered || $('play-more').disabled)) $('play-menu').hidePopover();
-  $('play-more-hint').hidden = !offered || Boolean(data.active);
-  $('play-more-hint').textContent = `▾ for ${others.join(' or ')}`;
+  $('play-more-hint').hidden = !offered || !others.length || Boolean(data.active);
+  $('play-more-hint').textContent = `▾ for ${new Intl.ListFormat('en', { type: 'disjunction' }).format(others)}`;
 }
 
 // A task shows its progress under Play and in the status bar; the activity log opens by itself only
@@ -1013,7 +1021,8 @@ function pokedexKey(data) {
     `${settings.ownModels}/${settings.gen4Models}/${settings.laterModels}`,
     Boolean(settings.textures),
     data.pbr?.made || 0,
-    data.usum?.made || 0
+    data.usum?.made || 0,
+    data.modelRevision || 0
   ]);
 }
 function renderGame(data) {
@@ -1458,8 +1467,8 @@ function renderSantaHats(now = new Date()) {
 }
 
 // The settings that are a list or a range, and the ones that are a switch: each saves under its element's id.
-const SELECTS = ['ownModels', 'gen4Models', 'laterModels', 'difficultyLevels', 'difficultyLevelsFrom', 'difficultyTeam', 'difficultyShadows', 'buttonPrompts', 'promptPad', 'battleRules', 'widescreen', 'resolution', 'frameRate', 'vsync', 'fullscreenMode', 'exclusiveResolution', 'display', 'msaa', 'anisotropic', 'sharpen', 'brightness', 'aspect', 'presentFilter', 'fsrMode', 'textureLoading', 'renderer', 'hdText', 'expAllShare', 'shinyOdds', 'prizeMoney', 'pokeCoupons', 'language', 'pronouns', 'textSpeed', 'battleSpeed', 'fastForward', 'fastForwardSpeed', 'coopHero', 'coopSplit', 'coopPads', 'padMode', 'updateChannel', 'randomizerSeed', 'uiScale'];
-const SWITCHES = ['difficultyEvolve', 'smartTrainers', 'difficultySets', 'randomizer', 'randomizerStarters', 'randomizerShadow', 'randomizerTrainers', 'randomizerGifts', 'randomizerGen1', 'randomizerGen2', 'randomizerGen3', 'randomizerGen4', 'randomizerGen5', 'randomizerGen6', 'randomizerGen7', 'randomizerPacks', 'randomizerSimilar', 'randomizerNoLegendaries', 'randomizerNoRepeats', 'randomizerBaseForms', 'generation4Pokemon', 'generation6Pokemon', 'generation7Pokemon', 'fairyType', 'fullscreen', 'hudEdges', 'skipMovies', 'fastForwardSounds', 'muteAlarm', 'muteUnfocused', 'skipBattleAnimations', 'quickMoves', 'quickStatus', 'shinyShadow', 'shinyStarters', 'chooseHero', 'chooseStarters', 'tmNames', 'infiniteTms', 'premierBalls', 'mints', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'noTradeEvolutions', 'abilityFree', 'cstickMove', 'partnerPass', 'battleLighting', 'santaHats', 'cryVolumeOwn', 'shadowAura', 'xdShadowMoves', 'xdShadowAnimations', 'xdShadowDamage', 'pokemonSizes', 'pokemonFollow', 'moveRelearner', 'skipMtBattleQuestion', 'coop', 'pokeSpotPool', 'overlay', 'backgroundInput', 'gbaAutoPower', 'gbaTradeAnytime', 'fxaa', 'textures', 'hdModels', 'shaderWarmup', 'autoUpdate', 'autoBackups', 'shareUsage', 'discordPresence', 'offerLogReports', 'darkMode'];
+const SELECTS = ['randomizerItemGeneration', 'ownModels', 'gen4Models', 'laterModels', 'difficultyLevels', 'difficultyLevelsFrom', 'difficultyTeam', 'difficultyShadows', 'buttonPrompts', 'promptPad', 'battleRules', 'widescreen', 'resolution', 'frameRate', 'vsync', 'fullscreenMode', 'exclusiveResolution', 'display', 'msaa', 'anisotropic', 'sharpen', 'brightness', 'aspect', 'presentFilter', 'fsrMode', 'textureLoading', 'renderer', 'hdText', 'expAllShare', 'shinyOdds', 'prizeMoney', 'pokeCoupons', 'language', 'pronouns', 'textSpeed', 'battleSpeed', 'targetTypes', 'fastForward', 'fastForwardSpeed', 'coopHero', 'coopSplit', 'coopPads', 'padMode', 'updateChannel', 'randomizerSeed', 'uiScale'];
+const SWITCHES = ['difficultyEvolve', 'smartTrainers', 'difficultySets', 'randomizer', 'randomizerStarters', 'randomizerShadow', 'randomizerTrainers', 'randomizerGifts', 'randomizerGen1', 'randomizerGen2', 'randomizerGen3', 'randomizerGen4', 'randomizerGen5', 'randomizerGen6', 'randomizerGen7', 'randomizerPacks', 'randomizerSimilar', 'randomizerNoLegendaries', 'randomizerNoRepeats', 'randomizerBaseForms', 'generation4Pokemon', 'generation6Pokemon', 'generation7Pokemon', 'fairyType', 'fullscreen', 'hudEdges', 'skipMovies', 'fastForwardSounds', 'muteAlarm', 'muteUnfocused', 'skipBattleAnimations', 'quickMoves', 'quickStatus', 'shinyShadow', 'shinyStarters', 'chooseHero', 'chooseStarters', 'tmNames', 'infiniteTms', 'historicalTms', 'premierBalls', 'mints', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'noTradeEvolutions', 'abilityFree', 'cstickMove', 'partnerPass', 'battleLighting', 'santaHats', 'cryVolumeOwn', 'shadowAura', 'xdShadowMoves', 'xdShadowAnimations', 'xdShadowDamage', 'pokemonSizes', 'pokemonFollow', 'moveRelearner', 'skipMtBattleQuestion', 'coop', 'pokeSpotPool', 'overlay', 'switchHidapi', 'backgroundInput', 'gbaAutoPower', 'gbaTradeAnytime', 'fxaa', 'textures', 'hdModels', 'shaderWarmup', 'autoUpdate', 'autoBackups', 'shareUsage', 'discordPresence', 'offerLogReports', 'darkMode'];
 
 // The languages: English, the launcher's packs and any found in the languages folder. One chosen and then
 // removed from the folder stays listed, as the game plays in English without it; so does one this game has no pack
@@ -1611,7 +1620,7 @@ function renderMacTools(tools) {
 function showPathProblem() {
   const problem = current?.pathProblem;
   if (!problem) return false;
-  const folderName = problem.portable ? 'The Colosseum-Launcher-Portable folder' : 'The folder holding the setup files';
+  const folderName = problem.portable ? `The ${current.portableFolder} folder` : 'The folder holding the setup files';
   const characters = problem.kind === 'characters';
   const listed = characters ? problem.characters.join(' or ') : '';
   $('path-too-long-title').textContent = characters ? `Move the launcher to a folder without ${listed}` : 'Move the launcher to a shorter folder';
@@ -1643,7 +1652,7 @@ function showPathProblem() {
   const place = characters ? `a folder without ${listed} in its path` : 'a shorter folder';
   $('path-steps').replaceChildren(...(problem.portable ? [
     'Close the launcher.',
-    `Move the launcher and its Colosseum-Launcher-Portable folder together to ${characters ? place : 'a short folder'}, such as C:\\Games.`,
+    `Move the launcher and its ${current.portableFolder} folder together to ${characters ? place : 'a short folder'}, such as C:\\Games.`,
     'Open the launcher from there. Your saves, settings and downloads come with it.'
   ] : [`Open Settings and choose ${place} for Setup files, such as C:\\Games.`]).map(text => {
     const item = document.createElement('li');
@@ -2140,6 +2149,8 @@ function renderRandomizer(data) {
   $('randomizer-packs-note').textContent = !packsGame ? 'Update your game to have your Pokémon packs\' Pokémon in a randomized run.'
     : 'Your Pokémon packs\' Pokémon can be chosen too, whichever generations are ticked. Keep the same packs for the whole run: adding or removing one changes what it chooses. Anyone you share the seed with needs them too.';
   // No repeats and first forms only, which a run can have once the game knows them
+  $('randomizerItemGeneration').disabled = !data.randomizerItems || Boolean(data.active);
+  $('randomizer-items-update').hidden = Boolean(data.randomizerItems);
   const noRepeatsGame = data.randomizerNoRepeats !== false, baseFormsGame = data.randomizerBaseForms !== false;
   $('randomizerNoRepeats').disabled = !noRepeatsGame;
   $('randomizer-no-repeats-note').textContent = !noRepeatsGame ? 'Update your game to keep evolution families from repeating in a randomized run.'
@@ -2234,6 +2245,7 @@ async function prepareOnly() {
 $('play-menu').addEventListener('beforetoggle', event => {
   if (event.newState !== 'open') return;
   const anchor = $('play').getBoundingClientRect();
+  $('play-menu').style.maxHeight = `${anchor.top - 20}px`;
   $('play-menu').style.left = `${anchor.left}px`;
   $('play-menu').style.bottom = `${window.innerHeight - anchor.top + 10}px`;
 });
@@ -2259,8 +2271,29 @@ for (const [id, run] of Object.entries({
   'menu-default': () => $('play').click(),
   'menu-update-play': () => runWizardAction('updateAndPlay'),
   'menu-update-only': prepareOnly,
-  'menu-play-now': () => action('play')
+  'menu-play-now': () => action('play'),
+  'menu-app': changeAppMenu
 })) $(id).addEventListener('click', () => { $('play-menu').hidePopover(); run(); });
+
+async function changeAppMenu() {
+  const { id, name } = chosenGame(current), change = current.appMenuAction;
+  try {
+    await window.colo.changeAppMenu(id, change);
+    setMessage(change === 'remove' ? `Removed ${name} from your app menu.`
+      : `Find ${name} under Games in your app menu.`);
+  } catch (error) { showError(error); }
+  await sync().catch(showError);
+}
+
+// Already running: use the same game picker and installed game as Play now.
+// Leave setup and downloads to the player, just like a cold --play start.
+window.colo.onAppMenuPlay?.(async id => {
+  if (!current || current.active || setupPending || choosingGame || document.querySelectorAll('.launcher-modal[open]').length) return;
+  showPage('play');
+  await chooseGame(id);
+  if (chosenGame(current).id === id && current.romReady && !current.active && !needsBuild('launchGame'))
+    await action('play');
+});
 
 // --- Changelog: changelog.json in the launcher repository (src/changelog.js). Each release lists its
 // launcher changes and the game it pins. After an update it opens once on the newest release since the last.

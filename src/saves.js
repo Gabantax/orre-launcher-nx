@@ -143,7 +143,9 @@ function gameDataEnvironment(env = process.env, platform = process.platform) {
 
 function backupRoot(env = process.env, platform = process.platform) {
   const portableRoot = portable.root(env, platform);
-  return portableRoot ? path.join(portableRoot, 'Save Backups') : path.join(os.homedir(), 'Colosseum Launcher Backups');
+  if (portableRoot) return path.join(portableRoot, 'Save Backups');
+  const home = os.homedir(), previous = path.join(home, 'Colosseum Launcher Backups');
+  return fs.existsSync(previous) ? previous : path.join(home, 'Orre Launcher Backups');
 }
 
 // What sync tools and file browsers leave in a folder they look after (Syncthing's marker, ignore list, old versions

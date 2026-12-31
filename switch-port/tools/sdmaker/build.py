@@ -142,12 +142,13 @@ def engine(to):
     """The port's and the launcher's own scripts, laid out as in the repository"""
     src = os.path.join(to, 'src')
     os.makedirs(src)
-    names = launcher_files(['generations.js', 'pokemon-packs.js', 'language-packs.js', 'games.js', 'mechanics.js', 'story-edits.js', 'usum-rom.js', 'pbr-disc.js',
+    names = launcher_files(['generations.js', 'pokemon-packs.js', 'language-packs.js', 'games.js', 'mechanics.js', 'story-edits.js', 'usum-rom.js', 'pbr-disc.js', 'hd-sprites.js',
                             'texture-pack.json', 'xd-texture-pack.json', 'pokedex.js', 'walks.js', 'walk-motions.js', 'walk-pool.js', 'walk-worker.js',
                             # sd-extras.js --discs-only and its *-data.js files
                             'trade-convert.js', 'battle-data.js', 'save-pokemon-edit.js', 'team-sets.js', 'gen6-learnsets.js', 'gba-text.js', 'save-import.js',
                             'saves.js', 'hero-field-worker.js', 'hero-vehicle-worker.js', 'hero-pronouns.js'])
     for name in names: shutil.copy2(os.path.join(LAUNCHER, name), src)
+    shutil.copy2(os.path.join(os.path.dirname(LAUNCHER), 'package.json'), to)   # (launcher-paths.js reads its name there)
     shutil.copytree(os.path.join(LAUNCHER, 'generations'), os.path.join(src, 'generations'))
     # (the packs as the launcher here pins them: the game's pin may name an older one)
     for name in ('texture-pack.json', 'xd-texture-pack.json'): shutil.copy2(os.path.join(REPO, 'src', name), src)

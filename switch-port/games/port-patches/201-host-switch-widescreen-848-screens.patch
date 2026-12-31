@@ -23,7 +23,7 @@ diff --git a/host/test.c b/host/test.c
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -160,6 +160,7 @@ def stage(name):
+@@ -169,6 +169,7 @@
      _stage_from[0] = now
  if SWITCH: INCLUDES.update({'mtx.c': [P + '/host/mtxneon.h'], 'hdtext.c': [P + '/host/hdkeep.h']})
  if SWITCH: INCLUDES['gx_wrap.cpp'] = [P + '/host/ldfneon.h']
@@ -31,8 +31,8 @@ diff --git a/tools/link.py b/tools/link.py
  if SWITCH: INCLUDES.update({f: INCLUDES.get(f, []) + [P + '/host/packsd.h'] for f in ('packsd.c', 'pokemonpacks.c', 'packs.c', 'packlooks.c')})   # (the models on the SD card)
  # (the in-game texts through the menu language, games/src/host/trtext.h: rebuilt when it changes)
  if SWITCH:
-@@ -503,6 +504,8 @@ WRAP = '-Wl,--wrap=GSmoviePlayCheck,--wrap=GSmoviePlay,--wrap=HSD_ShadowSetSize,
-        '--wrap=menuDaemon,--wrap=menuFightDrawWaza,--wrap=menuFightDrawCmdMsg,--wrap=menuFightDrawType,--wrap=fn_8001501C,--wrap=fn_8002B088,--wrap=GSinputGetRightStickXData,--wrap=GSinputGetRightStickYData,--wrap=windowGetKeyInfo,--wrap=wazaSequenceSysStartWaza,--wrap=pcboxGetNbPokemonBox,--wrap=pcboxGetPokemonBoxNbEmptySlot,--wrap=getPokemonBoxNbUsedSlot__5PCBOXFSc,--wrap=pcboxSetPokemonBoxName,--wrap=pcboxGetPokemonBoxName,--wrap=delPokemon__5PCBOXFScSc,--wrap=setPokemon__5PCBOXFP7PokemonScSc,--wrap=getPokemon__5PCBOXFScSc,--wrap=pcboxAddPokemon,--wrap=pcboxInit,--wrap=menuOffScreenDraw'
+@@ -514,6 +515,8 @@
+ WRAP += ',--wrap=menuFightDrawParam' if game.XD else ',--wrap=fn_80011EA4'
  # Play as (host/player.c): the battle model of a trainer who'd be Wes, and a menu's model of Wes
  if not game.XD: WRAP += ',--wrap=wazaSequenceTrainerCreate,--wrap=menuPokemonModelRequestById,--wrap=heroMoveInit,--wrap=GSgfxDrawScene,--wrap=fn_80191118,--wrap=GSmodelDrawAll,--wrap=gsParticleDraw,--wrap=peopleFindTalkTarget,--wrap=fightMenuFightTrainerGcHeroOpenMenu,--wrap=fightFloorSetMenuFightAction,--wrap=fightMenuFightTrainerGcHeroSelectIrekaeFightPokemon,--wrap=fightOutPokemonCheckFightActionSelect,--wrap=fightStartEncount,--wrap=fightFloorIsGcHeroWin,--wrap=fightOutPokemonCreateFightActionUseItem,--wrap=peopleSetSpeedFromAmount,--wrap=floorEventCtrlDoor'
 +# (Switch, Colosseum) the summary, PC and box laid out for 16:9 while open (host/ws848.c, port patch 201)

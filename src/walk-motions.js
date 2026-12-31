@@ -5,7 +5,7 @@
 const fs = require('fs');
 const zlib = require('zlib');
 
-const VERSION = 2;
+const VERSION = 3;
 
 function decode(bytes) {
   let at = 0;

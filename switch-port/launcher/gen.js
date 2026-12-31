@@ -355,6 +355,13 @@ function randomizerRow(r, base, read) {
     if (!read.has('COLO_RANDOMIZER')) return 'the pinned game does not read COLO_RANDOMIZER';
     return { kind: 'text', launcherOnly: true, keys: [], opts: [{ value: '', raw: '', label: '', env: '' }] };
   }
+  // the item boxes: a choice, each value of it a bit of its own (randomizer.js ITEM_TIERS; main.js randomizerItems says the game has them)
+  if (r.id === 'randomizerItemGeneration') {
+    if (!gameFlags().randomizerItems) return 'the pinned game does not know it';
+    const run = value => RZ.plannedRun({ randomizer: true, randomizerSeed: '1', randomizerItemGeneration: value }, { itemBoxes: true });
+    for (const o of r.options) if (Number(o.value)) randBits.push({ id: r.id, bit: run(o.value).options, gen: 0, value: String(o.value) });
+    return { kind: 'select', launcherOnly: true, keys: [], opts: r.options.map(o => ({ value: String(o.value), label: o.label, env: '' })) };
+  }
   const opt = RZ.OPTIONS[r.id], gen = RZ.GENERATIONS[r.id];
   if (opt === undefined && gen === undefined) return undefined;   // not one of the randomizer's
   const src = fs.existsSync(path.join(GAME, 'host', 'randomizer.c')) ? fs.readFileSync(path.join(GAME, 'host', 'randomizer.c'), 'utf8') : '';
@@ -761,8 +768,9 @@ function main() {
   const pill = (css.match(/\.game-tab-state::after \{ content: '([^']*)'/) || [])[1] || 'Switch';
   const switchLabel = pill.replace(/\\([0-9a-fA-F]{1,6}) ?/g, (m, h) => String.fromCodePoint(parseInt(h, 16)));
   // the randomizer's parts (randomizerRow): options and generations, and which options make a run
-  const parts = Object.values(RZ.OPTIONS).filter(b => RZ.environmentValue({ randomizer: true, randomizerSeed: '1', ...Object.fromEntries(Object.entries(RZ.OPTIONS).map(([k, v]) => [k, v === b])) }) !== null).reduce((a, b) => a | b, 0);
-  c.push('const LRandBit lnc_rand[] = {' + randBits.map(b => `{${q(b.id)}, ${b.bit}, ${b.gen}}`).join(', ') + (randBits.length ? '' : '{"", 0, 0}') + '};');
+  const parts = Object.values(RZ.OPTIONS).filter(b => RZ.environmentValue({ randomizer: true, randomizerSeed: '1', ...Object.fromEntries(Object.entries(RZ.OPTIONS).map(([k, v]) => [k, v === b])) }) !== null).reduce((a, b) => a | b, 0)
+    | randBits.filter(b => b.value).reduce((a, b) => a | b.bit, 0);
+  c.push('const LRandBit lnc_rand[] = {' + randBits.map(b => `{${q(b.id)}, ${b.bit}, ${b.gen}, ${b.value ? q(b.value) : 0}}`).join(', ') + (randBits.length ? '' : '{"", 0, 0, 0}') + '};');
   c.push(`const int lnc_generations = ${gameVariables().has('COLO_POKEMON_PACKS') ? 1 : 0};`);
   // the Move Relearner's file alone (no later generations): the launcher's own (pokemon-packs.js compile), the same from
   // any disc, so launcher.c writes it to generations/relearner.bin itself

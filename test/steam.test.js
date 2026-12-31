@@ -183,8 +183,8 @@ test('adding to Steam writes the shortcut and artwork, and backs up the old file
   assert.equal(first.added, true);
   assert.equal(first.artwork, 4);
   assert.equal(first.kept, 1);
-  assert.equal(first.backup, path.join(config, 'shortcuts.vdf.colosseum-launcher-backup'));
-  assert.deepEqual(fs.readFileSync(path.join(config, 'shortcuts.vdf.colosseum-launcher-backup')), old);
+  assert.equal(first.backup, path.join(config, 'shortcuts.vdf.orre-launcher-backup'));
+  assert.deepEqual(fs.readFileSync(path.join(config, 'shortcuts.vdf.orre-launcher-backup')), old);
   const grid = fs.readdirSync(path.join(config, 'grid')).sort();
   assert.deepEqual(grid, [`${first.appId}_hero.png`, `${first.appId}_icon.png`, `${first.appId}_logo.png`, `${first.appId}p.png`]);
   const list = field(steam.parseVdf(fs.readFileSync(path.join(config, 'shortcuts.vdf'))), 'shortcuts');
@@ -197,8 +197,8 @@ test('adding to Steam writes the shortcut and artwork, and backs up the old file
   assert.equal(second.appId, first.appId);
   assert.equal(second.kept, 1);
   assert.equal(field(steam.parseVdf(fs.readFileSync(path.join(config, 'shortcuts.vdf'))), 'shortcuts').length, 2);
-  assert.deepEqual(fs.readFileSync(path.join(config, 'shortcuts.vdf.colosseum-launcher-backup')), old);
-  assert.match(path.basename(second.backup), /^shortcuts\.vdf\.colosseum-launcher-backup-\d{4}-\d\d-\d\dT/);
+  assert.deepEqual(fs.readFileSync(path.join(config, 'shortcuts.vdf.orre-launcher-backup')), old);
+  assert.match(path.basename(second.backup), /^shortcuts\.vdf\.orre-launcher-backup-\d{4}-\d\d-\d\dT/);
   assert.deepEqual(fs.readFileSync(second.backup), added);
 });
 
@@ -219,6 +219,18 @@ function steamFileWith(count) {
   return steam.serializeVdf([[MAP, 'shortcuts', Array.from({ length: count }, (_, index) => [MAP, String(index), game[2]])]]);
 }
 
+test('Steam keeps the original backup and its dated copies across a launcher upgrade', t => {
+  const root = fakeSteam(t, { accounts: ['222'] });
+  const vdf = path.join(root, 'userdata', '222', 'config', 'shortcuts.vdf');
+  const previous = `${vdf}.colosseum-launcher-backup`;
+  fs.writeFileSync(previous, steamFileWith(1));
+  fs.writeFileSync(vdf, steamFileWith(2));
+  const saved = steam.snapshotShortcuts({ root }).find(entry => entry.account === '222');
+  assert.equal(saved.backup.startsWith(previous + '-'), true);
+  assert.deepEqual(fs.readFileSync(previous), steamFileWith(1));
+  assert.deepEqual(fs.readFileSync(saved.backup), steamFileWith(2));
+});
+
 test("every Steam folder's list, folder 0 too, is counted and backed up before Steam closes", t => {
   const root = fakeSteam(t, { accounts: ['222'] });
   const vdf = account => path.join(root, 'userdata', account, 'config', 'shortcuts.vdf');
@@ -227,13 +239,13 @@ test("every Steam folder's list, folder 0 too, is counted and backed up before S
   const snapshot = steam.snapshotShortcuts({ root });
   assert.deepEqual(snapshot.map(({ account, count }) => [account, count]), [['0', 3], ['222', 1]]);
   assert.equal(steam.describeShortcuts(snapshot), 'folder 0: 3 non-Steam games; account 222: 1 non-Steam game');
-  for (const account of ['0', '222']) assert.deepEqual(fs.readFileSync(`${vdf(account)}.colosseum-launcher-backup`), fs.readFileSync(vdf(account)));
+  for (const account of ['0', '222']) assert.deepEqual(fs.readFileSync(`${vdf(account)}.orre-launcher-backup`), fs.readFileSync(vdf(account)));
   // the same list again makes no new copy; a changed one gets a dated copy
   steam.snapshotShortcuts({ root });
   fs.writeFileSync(vdf('222'), steamFileWith(2));
   assert.equal(steam.snapshotShortcuts({ root, backUp: false })[1].backup, null);
   const [, changed] = steam.snapshotShortcuts({ root });
-  assert.match(path.basename(changed.backup), /^shortcuts\.vdf\.colosseum-launcher-backup-\d{4}-/);
+  assert.match(path.basename(changed.backup), /^shortcuts\.vdf\.orre-launcher-backup-\d{4}-/);
   steam.snapshotShortcuts({ root });
   assert.equal(fs.readdirSync(path.dirname(vdf('222'))).filter(name => name.includes('backup')).length, 2);
   fs.writeFileSync(vdf('222'), 'not a vdf');
@@ -254,7 +266,7 @@ test('when Steam writes its list short as it closes, the list from before goes b
     && error.restored.account === '222' && error.restored.before === 5 && error.restored.after === 1);
   assert.deepEqual(fs.readFileSync(vdf('222')), steamFileWith(5));
   assert.deepEqual(fs.readFileSync(vdf('111')), steamFileWith(2)); // no account was changed
-  const kept = fs.readdirSync(path.dirname(vdf('222'))).filter(name => name.startsWith('shortcuts.vdf.colosseum-launcher-backup-'));
+  const kept = fs.readdirSync(path.dirname(vdf('222'))).filter(name => name.startsWith('shortcuts.vdf.orre-launcher-backup-'));
   assert.deepEqual(kept.map(name => fs.readFileSync(path.join(path.dirname(vdf('222')), name))), [short]);
   // a missing file counts as an empty list
   fs.rmSync(vdf('222'));
@@ -264,7 +276,7 @@ test('when Steam writes its list short as it closes, the list from before goes b
   const results = steam.addShortcut(options);
   assert.deepEqual(results.map(result => [result.account, result.added, result.kept]), [['111', true, 2], ['222', true, 5]]);
   // the list from before Steam closed was already backed up, so no new copy
-  assert.equal(results[1].backup, `${vdf('222')}.colosseum-launcher-backup`);
+  assert.equal(results[1].backup, `${vdf('222')}.orre-launcher-backup`);
 });
 
 test("shortcuts.vdf keeps its permissions, as NonSteamLaunchers empties one that isn't executable", { skip: process.platform === 'win32' }, t => {
@@ -291,7 +303,7 @@ test('an account without shortcuts.vdf gets a new one', t => {
   const list = field(steam.parseVdf(fs.readFileSync(path.join(root, 'userdata', '111', 'config', 'shortcuts.vdf'))), 'shortcuts');
   assert.equal(list.length, 1);
   assert.equal(field(list[0][2], 'appid') >>> 0, result.appId);
-  assert.equal(fs.existsSync(path.join(root, 'userdata', '111', 'config', 'shortcuts.vdf.colosseum-launcher-backup')), false);
+  assert.equal(fs.existsSync(path.join(root, 'userdata', '111', 'config', 'shortcuts.vdf.orre-launcher-backup')), false);
 });
 
 test('the banner knows when every account already has the launcher', t => {
@@ -377,4 +389,21 @@ test('endOnSigterm gives SIGTERM back to the system', { skip: process.platform =
   child.kill('SIGTERM');
   const [code, signal] = await new Promise(resolve => child.once('exit', (...result) => resolve(result)));
   assert.deepEqual([code, signal], [null, 'SIGTERM']);
+});
+
+test('a Windows upgrade keeps each Steam game, its ID, custom name and options at the new executable', () => {
+  const root = [];
+  const startDir = 'C:\\Games\\Colosseum Launcher';
+  const previous = { startDir, exe: startDir + '\\Colosseum Launcher.exe', platform: 'win32' };
+  const current = { ...previous, exe: startDir + '\\Orre Launcher.exe' };
+  const old = steam.upsertShortcut(root, { ...previous, appName: 'My team', launchOptions: '--custom', play: true });
+  const xd = steam.upsertShortcut(root, { ...previous, game: 'xd' });
+  const updated = steam.upsertShortcut(root, current);
+  assert.equal(updated.added, false);
+  assert.equal(updated.appId, old.appId);
+  assert.equal(field(updated.fields, 'appname'), 'My team');
+  assert.equal(field(updated.fields, 'exe'), `"${current.exe}"`);
+  assert.equal(field(updated.fields, 'LaunchOptions'), '--custom --play');
+  assert.equal(steam.upsertShortcut(root, { ...current, game: 'xd' }).appId, xd.appId);
+  assert.equal(steam.upsertShortcut(root, { ...current, exe: 'D:\\Orre Launcher.exe' }).added, true);
 });

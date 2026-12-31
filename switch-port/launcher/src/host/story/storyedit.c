@@ -875,11 +875,17 @@ const SeMember* se_member_of(const SeData* d, const SeVersion* v, int t, int k)
     const SeMember* m = v && v->has_team[t] ? &v->teams[t][k] : o;
     return m->species ? m : NULL;
 }
+/* XD's own rows of Bonsly and Munchlax have no National number: an older team's are the Generation 4 ones (normalizeMember) */
+int se_member_species(const SeData* d, int species)
+{
+    return d->xd && species == 413 ? 466 : d->xd && species == 414 ? 474 : species;
+}
 /* a member as an edit keeps it (story-edits.js normalizeMember): values the game's lists haven't are put right, as the
  * PC does when a version is saved (one trainer on Colosseum's disc holds item 65535) */
 static void normalize(const SeData* d, SeMember* m)
 {
     if (!m->species) return;
+    m->species = (int16_t)se_member_species(d, m->species);
     if (!se_species(d, m->species)) { const int16_t sh = m->shadow; *m = empty_member(); m->shadow = sh; return; }
     if (m->level < 1 || m->level > 100) m->level = 5;
     if (m->item && (!se_item(d, m->item) || se_item(d, m->item)->bag)) m->item = 0;   /* (a Game Corner item is never held) */

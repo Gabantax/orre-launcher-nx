@@ -727,7 +727,7 @@ function fallbackBattleData() {
 
 module.exports = {
   variantOf, writeVariant, VARIANT_AT,
-  BALLS, GROWTH, SHADOW_MOVES, SHADOW_MOVE_NAMES,
+  BALLS, GROWTH, SHADOW_MOVES, SHADOW_MOVE_NAMES, XD_BONSLY_COLO,
   isShadowMove, shadowMoveName, isShiny, statsOf, genderRatioOf, defaultSpeciesInfo, defaultMovePp,
   personalityFor, readSlot, applyEdit, fallbackBattleData
 };

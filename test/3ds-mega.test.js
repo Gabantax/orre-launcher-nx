@@ -69,3 +69,37 @@ for n in [382, 383]:
 `, dir], { encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('3DS motion constants override the bind pose without shifting the next key', { skip: !python }, () => {
+  const result = spawnSync(python, ['-I', '-c', `
+import struct, sys
+sys.path.insert(0, sys.argv[1])
+import gfmotion
+
+# One joint in a skeletal section. All three translations are explicitly
+# zero as on Mega Steelix's orbit pivots. X scale is one, Y inherits its
+# rest value and Z has a float payload after the two compact channels.
+modes = (2, 0, 3, 0, 0, 0, 1, 1, 1)
+flags = sum(mode << (3*i) for i, mode in enumerate(modes))
+name = bytes([8]) + b'FeelerG3' + bytes(3)
+section = struct.pack('<II', 1, len(name)) + name + struct.pack('<IIf', flags, 4, 0.75)
+header = struct.pack('<8I', 0x60000, 2, 0, 8, 32, 1, len(section), 40)
+clip = gfmotion.read_gfmotion(header + struct.pack('<II', 600, 1) + section)
+tracks = clip['bones']['FeelerG3']['tracks']
+rest = (2, 2, 2, 0, 0, 0, 149.74, 449.46, 333.04)
+for frame in (0, 299.5, 600):
+    values = [gfmotion.evaluate_track(t, frame, v) for t, v in zip(tracks, rest)]
+    assert values == [1, 2, 0.75, 0, 0, 0, 0, 0, 0], values
+assert gfmotion.evaluate_timeline(tracks[7], [0, 300, 600], rest[7]) == [0, 0, 0]
+`, dir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('the motion fix refreshes imported Steelix models and cached follower clips', () => {
+  const { version, remade } = require('../scripts/3ds2pkx/remade.json');
+  const { VERSION } = require('../src/walk-motions');
+  assert.ok(version >= 50 && remade[50].includes(208));
+  assert.ok(VERSION >= 3);
+  const script = require('node:fs').readFileSync(path.join(dir, 'walks.py'), 'utf8');
+  assert.equal(Number(/^VERSION = (\d+)$/m.exec(script)[1]), VERSION);
+});

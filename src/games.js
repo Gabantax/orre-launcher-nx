@@ -8,9 +8,9 @@ const path = require('node:path');
 // What the launcher adds to a game beyond building and playing it. Colosseum has them all; another game lists the
 // ones its port has so far. Renderer, display, picture and input settings apply to every game.
 const FEATURES = ['online', 'generations', 'randomizer', 'widescreen', 'hdText', 'hdModels', 'hdTextures', 'languagePacks',
-  'discordPresence', 'storyParty', 'pcBoxes', 'gbaLink', 'quickMoves', 'battleSpeed', 'fastForward', 'skipMovies', 'starters',
+  'discordPresence', 'storyParty', 'pcBoxes', 'gbaLink', 'quickMoves', 'targetTypes', 'battleSpeed', 'fastForward', 'skipMovies', 'starters',
   'shiny', 'shinyStarters', 'pokemonPacks', 'pbrAssets', 'pokedex', 'jukebox', 'teamBuilder', 'gciSaves', 'tmNames', 'playAs', 'customize',
-'partnerPass', 'moveRelearner', 'xdShadowMoves', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'cstickMove', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'santaHats', 'shadowAura', 'pokemonSizes', 'follower', 'ecard', 'mtBattleQuestion', 'premierBalls', 'mints', 'rewards', 'muteAlarm', 'soundtrack',
+'partnerPass', 'moveRelearner', 'xdShadowMoves', 'pokeSpots', 'infiniteTms', 'historicalTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'cstickMove', 'coop', 'shinyOdds', 'difficulty', 'battleLighting', 'santaHats', 'shadowAura', 'pokemonSizes', 'follower', 'ecard', 'mtBattleQuestion', 'premierBalls', 'mints', 'rewards', 'muteAlarm', 'soundtrack',
   'storyEditor'];
 
 const GAMES = {
@@ -72,8 +72,8 @@ const GAMES = {
     // Walking through the follower is host/partner.c's, for Jovi and anyone else the story has follow Michael.
     // Pokémon sizes are host/pokemonsize.c's, in both games (series/701, series-xd/701).
     features: ['online', 'teamBuilder', 'generations', 'widescreen', 'hdText', 'hdTextures', 'fastForward', 'skipMovies', 'gciSaves', 'discordPresence', 'battleLighting', 'santaHats',
-      'battleSpeed', 'quickMoves', 'shiny', 'starters', 'pokemonPacks', 'pbrAssets', 'gbaLink', 'randomizer', 'storyParty', 'pokedex', 'jukebox', 'tmNames', 'playAs', 'customize',
-'languagePacks', 'pokeSpots', 'infiniteTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'shadowAura', 'partnerPass', 'premierBalls', 'mints', 'rewards', 'soundtrack', 'storyEditor', 'pokemonSizes', 'follower']
+      'battleSpeed', 'quickMoves', 'targetTypes', 'shiny', 'starters', 'pokemonPacks', 'pbrAssets', 'gbaLink', 'randomizer', 'storyParty', 'pokedex', 'jukebox', 'tmNames', 'playAs', 'customize',
+'languagePacks', 'pokeSpots', 'infiniteTms', 'historicalTms', 'expAll', 'healAfterBattle', 'skipMovePrompt', 'coop', 'shinyOdds', 'difficulty', 'shadowAura', 'partnerPass', 'premierBalls', 'mints', 'rewards', 'soundtrack', 'storyEditor', 'pokemonSizes', 'follower']
   }
 };
 

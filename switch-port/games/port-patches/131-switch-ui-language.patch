@@ -16,7 +16,7 @@ diff --git a/host/panelkit.h b/host/panelkit.h
  #include <math.h>
  #include <stdio.h>
  #include <string.h>
-@@ -137,8 +143,8 @@ static PANEL_UNUSED int font_init(void)
+@@ -137,8 +143,8 @@
      return font_ready > 0;
  }
  
@@ -27,7 +27,7 @@ diff --git a/host/panelkit.h b/host/panelkit.h
  {
      if (!font_init()) return 0;
      const float scale = stbtt_ScaleForMappingEmToPixels(&font, size);
-@@ -155,12 +161,14 @@ static PANEL_UNUSED float text_width(const char* text, float size)
+@@ -155,12 +161,14 @@
      return w;
  }
  
@@ -44,7 +44,7 @@ diff --git a/host/panelkit.h b/host/panelkit.h
      static u8 glyph[256 * 256];
      int prev = 0;
      for (const char* s = str; *s;) {
-@@ -208,11 +216,17 @@ static PANEL_UNUSED void text(Canvas* c, float x, float y, float size, Rgba col,
+@@ -208,11 +216,17 @@
      }
  }
  
@@ -64,7 +64,7 @@ diff --git a/host/panelkit.h b/host/panelkit.h
      while (*s && n < max) {
          while (*s == ' ') s++;
          char line[160] = "";
-@@ -222,7 +236,7 @@ static PANEL_UNUSED int wrap(const char* str, float size, float width, char line
+@@ -222,7 +236,7 @@
              while (*word_end && *word_end != ' ') word_end++;
              char trial[160];
              snprintf(trial, sizeof trial, "%.*s", (int)(word_end - s), s);
@@ -76,7 +76,7 @@ diff --git a/host/panelkit.h b/host/panelkit.h
 diff --git a/host/quitmenu.c b/host/quitmenu.c
 --- a/host/quitmenu.c
 +++ b/host/quitmenu.c
-@@ -187,7 +187,7 @@ static void draw(int pic_w, int pic_h)
+@@ -187,7 +187,7 @@
          char lines[2][160];
          const int nl = wrap(say, 15.5f * u, w - 2 * pad, lines, 2);
          for (int i = 0; i < nl; i++)
@@ -85,7 +85,7 @@ diff --git a/host/quitmenu.c b/host/quitmenu.c
  
          const float foot = h - 24 * u;
          rect(&c, pad - 10 * u, foot - 32 * u, w - pad + 10 * u, foot - 32 * u + fmaxf(1, u), C_LINE);
-@@ -204,7 +204,7 @@ static void draw(int pic_w, int pic_h)
+@@ -204,7 +204,7 @@
          char lines[2][160];
          const int nl = wrap(confirm_body(pending_opt), 17.5f * u, w - 2 * pad, lines, 2);
          for (int i = 0; i < nl; i++)
@@ -97,7 +97,7 @@ diff --git a/host/quitmenu.c b/host/quitmenu.c
 diff --git a/host/settingsmenu.c b/host/settingsmenu.c
 --- a/host/settingsmenu.c
 +++ b/host/settingsmenu.c
-@@ -212,6 +212,7 @@ static void draw_pause_shortcut(int pic_w, int pic_h)
+@@ -212,6 +212,7 @@
  /* the value's name as shown: 4x as 4×, 1920 x 1080 as 1920 × 1080 */
  static void shown_name(const char* name, char* out, size_t n)
  {
@@ -105,7 +105,7 @@ diff --git a/host/settingsmenu.c b/host/settingsmenu.c
      size_t o = 0;
      for (size_t i = 0; name[i] && o + 3 < n; i++) {
          const int digit_before = i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9';
-@@ -349,7 +350,7 @@ static void draw(int pic_w, int pic_h)
+@@ -349,7 +350,7 @@
      const char* say = note ? note : (coop_err && coop_err[0]) ? coop_err : coop_why ? coop_why : r ? r->hint : "";
      const int warn = note != NULL || (coop_err && coop_err[0] != 0);
      const int nl = wrap(say, 16.5f * u, w - 2 * pad, lines, 2);
@@ -114,7 +114,7 @@ diff --git a/host/settingsmenu.c b/host/settingsmenu.c
  
      /* the buttons */
      const float foot = h - 26 * u;
-@@ -411,7 +412,7 @@ static void trigger_action(void)
+@@ -411,7 +412,7 @@
      if (!r || r->kind != COLO_ROW_ACTION) return;
      const int ok = colo_settings_set(r, 1);
      if (ok && !strcmp(r->s->id, "coopCode")) {
@@ -126,12 +126,12 @@ diff --git a/host/settingsmenu.c b/host/settingsmenu.c
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -138,6 +138,8 @@ INCLUDES['pokemonpacks.c'] = [P + '/host/shadowmoves.h', P + '/host/shadowmoves.
- INCLUDES['mechanics.c'] = [P + '/host/shadowmoves.h']
+@@ -142,6 +142,8 @@
+ INCLUDES['effortberries.c'] = [P + '/host/bagparty.h', P + '/host/effortberries.h']
  INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
  if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
 +# (the panels' text goes through the menu language: rebuilt when it changes)
 +if SWITCH: INCLUDES.update({f: [P + '/host/panelkit.h', P + '/host/i18n.h'] for f in ('arrival.c', 'settingsmenu.c', 'quitmenu.c')})
  INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ INCLUDES['types.c'] = [P + '/host/typeicons.h']
  def cc(src):
-     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

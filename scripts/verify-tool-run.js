@@ -2,7 +2,7 @@
 
 // Publication retries reuse archives only after the original compile step passed.
 const { execFileSync } = require('node:child_process');
-const repository = 'chasem-dev/colosseum-launcher';
+const repository = 'chasem-dev/orre-launcher';
 const runId = process.env.COLO_VERIFIED_RUN;
 if (!/^\d+$/.test(runId || '')) throw new Error('A previous workflow run ID is required.');
 const api = resource => JSON.parse(execFileSync('gh', ['api', `repos/${repository}/${resource}`], { encoding: 'utf8' }));

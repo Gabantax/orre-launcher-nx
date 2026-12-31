@@ -42,6 +42,7 @@ const { createSessionLog } = require('./session-log');
 const displayScale = require('./display-scale');
 const windowMode = require('./window-mode');
 const steam = require('./steam');
+const appMenu = require('./app-menu');
 const crashReports = require('./crash-reports');
 const heldGameCheck = require('./held-game');
 const discCheck = require('./disc-check');
@@ -109,6 +110,7 @@ const { Arrivals } = require('./arrivals');
 const tradeConvert = require('./trade-convert');
 const { arrivalLines } = require('./arrival-show');
 
+const LAUNCHER_ICON = path.join(__dirname, 'assets', 'brand-mark.png');
 const DISCORD_INVITE = 'https://discord.gg/pkVwBrSwsZ';
 // The game chosen on the Play page (games.js): its checkout, disc and game source are config's own fields.
 const activeGame = () => games.get(config?.game);
@@ -142,11 +144,7 @@ let updater = null;
 // Before anything reads userData: the single-instance lock is keyed on it too,
 // so each portable folder runs independently of an installed launcher.
 const portableRoot = portable.root();
-if (portableRoot) {
-  fs.mkdirSync(portableRoot, { recursive: true });
-  app.setPath('userData', portableRoot);
-  app.setPath('sessionData', path.join(portableRoot, 'Electron'));
-}
+require('./launcher-paths').configureApp(app, portableRoot);
 // The Pokédex's HD sprites (pokedexList): registered before the app is ready, as Electron requires.
 protocol.registerSchemesAsPrivileged([{ scheme: 'colo-texture', privileges: { standard: true, secure: true } }]);
 const activityLog = createActivityLog();
@@ -163,7 +161,13 @@ const ownsInstance = app.requestSingleInstanceLock();
 if (!ownsInstance) app.quit();
 else if (portableRoot && app.isPackaged)
   port.useLauncherScripts(portable.copyScripts(path.join(process.resourcesPath, 'scripts'), portableRoot));
-app.on('second-instance', () => showWindow());
+app.on('second-instance', (_event, argv) => {
+  showWindow();
+  // A menu entry can be opened while the launcher is still on another game.
+  if (process.platform !== 'linux' || !process.env.APPIMAGE) return;
+  const game = games.ids().find(id => argv.includes(`--play=${id}`));
+  if (game) broadcast('app-menu-play', game);
+});
 
 function showWindow() {
   if (!window || window.isDestroyed()) return;
@@ -194,6 +198,7 @@ function openJukeboxWindow(snapshot = null) {
   jukeboxReport = null;
   const opened = new BrowserWindow({
     width: 1100, height: 760, minWidth: 640, minHeight: 480, backgroundColor: '#1a1420', title: 'Orre Launcher: Jukebox',
+    icon: LAUNCHER_ICON,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   jukeboxWindow = opened;
@@ -540,6 +545,10 @@ async function downloadImage(url) {
     if (!response.ok) throw httpError(`${url}: HTTP ${response.status}`, response.status);
     return Buffer.from(await response.arrayBuffer());
   });
+}
+
+function appMenuShortcut() {
+  return process.platform === 'linux' ? appMenu.shortcut(config.game, launcherExe()) : null;
 }
 
 // The file Steam starts: the installed launcher, or the AppImage on Linux.
@@ -1414,27 +1423,58 @@ function withFairyType(settings) {
   }
   return out;
 }
+// Share the generated rows and body sprites between the Pokédex, party and editor.
+// Never cache custom packs or a save slot's registry. Asset conversion invalidates the preview.
+let previewCache = null, modelRevision = 0;
+function clearModelPreviews() {
+  previewCache = null;
+  generationDexCache.clear();
+}
+
+// Both converters finish one Pokémon at a time. Even a failed or stopped run can replace a
+// model without changing the number made. Discard older worker results and refresh open pages too.
+async function runModelConverter(command, label) {
+  try { await runToolScript(command, label); }
+  finally {
+    clearModelPreviews();
+    modelRevision++;
+  }
+}
+
+function previewKey(rom, settings, looks) {
+  return JSON.stringify([rom, generations.normalize(settings), looks.sources, looks.ownSource,
+    looks.modelsDirectories, looks.ownDirectory, looks.formsDirectory, looks.dollImages?.body?.toString('base64')]);
+}
+
 // The packs in their folder, and the later generations' Pokémon, moves and rules the settings ask for.
 // respectBinary: when writing for a launch, clamp to what the installed game binary supports; the Pokédex passes false
 // so it always reflects the player's current settings even before the next build/update.
 // listing: for a list of them (the Pokédex's), which leaves out the later generations' game sprites and box icons
 // (pokemonPacks.ownLooks): what's read this way can't be written into the game's files.
-function readPokemonPacks(rom, settings = config.settings, { respectBinary = true, listing = false } = {}) {
+function readPokemonPacks(rom, settings = config.settings, { respectBinary = true, listing = false, preview = null } = {}) {
   if (packTables?.rom !== rom) packTables = { rom, tables: pokemonPacks.readGameTables(rom) };
   if (respectBinary) settings = withFairyType(settings);
   const { tables } = packTables;
-  const built = generations.build(tables, settings), looks = { ...modelLooks(settings), listing };
-  const fromGenerations = pokemonPacks.generationPokemon(tables, built, looks);
+  const looks = { ...modelLooks(settings), listing: listing || Boolean(preview), bodyOnly: Boolean(preview) };
+  const key = preview && previewKey(rom, settings, looks);
+  let generated = key && previewCache?.key === key ? previewCache : null;
+  if (!generated) {
+    const built = generations.build(tables, settings);
+    generated = { key, built, fromGenerations: pokemonPacks.generationPokemon(tables, built, looks) };
+    if (preview) previewCache = generated;
+  }
+  const { built, fromGenerations } = generated;
   // packs' Pokémon are read against all seven generations': the Fairy type, and the later generations' Pokémon, moves
   // and abilities, where the settings give the game them (pokemonPacks.packTables)
   const forPacks = pokemonPacks.packTables(tables, built, fromGenerations.pokemon, looks);
   const packs = fs.existsSync(pokemonPacksDirectory())
-    ? pokemonPacks.loadPacks(pokemonPacksDirectory(), forPacks, pokemonPacks.readRegistry(currentSaveDirectory()))
+    ? pokemonPacks.loadPacks(pokemonPacksDirectory(), forPacks, pokemonPacks.readRegistry(currentSaveDirectory()), { preview: Boolean(preview) })
     : { pokemon: [], problems: [], registry: { ids: {} }, registryChanged: false, missing: [] };
   // the game's own Pokémon as the generation has them (its level-up moves, and evolutions into its Pokémon), and with the
   // packs' evolutions into theirs ("evolvesFrom")
-  const own = pokemonPacks.ownRows(tables, built, fromGenerations.pokemon, packs.pokemon);
-  return { tables, packTables: forPacks, ...packs, built, generationPokemon: fromGenerations.pokemon, ownRows: own.rows,
+  const generationPokemon = preview === 'pokedex' ? pokemonPacks.previewEvolutionRows(fromGenerations.pokemon, packs.pokemon) : fromGenerations.pokemon;
+  const own = preview === 'save' ? { rows: [], problems: [] } : pokemonPacks.ownRows(tables, built, generationPokemon, packs.pokemon);
+  return { tables, packTables: forPacks, ...packs, built, generationPokemon, ownRows: own.rows,
     problems: [...packs.problems, ...fromGenerations.problems, ...own.problems] };
 }
 
@@ -1589,7 +1629,7 @@ async function makePbrModels() {
   await ensureBuildTools();
   let gamecube = null;   // the game's own disc, for the Pokémon's particles: without it they're made with none
   try { gamecube = port.validateRom(config.rom, config.game); } catch (_) { /* not chosen yet */ }
-  await runToolScript(() => port.pbrModelsCommand(root, config.pbrDisc, pbrWork(), wanted, process.platform, toolEnv(), gamecube), 'Make Battle Revolution assets');
+  await runModelConverter(() => port.pbrModelsCommand(root, config.pbrDisc, pbrWork(), wanted, process.platform, toolEnv(), gamecube), 'Make Battle Revolution assets');
   const { made } = pbrState();
   log(`Battle Revolution assets: ${made} of ${wanted.length} Pokémon made. They show in the Pokédex, and in your next game.`);
   ensureWalks();
@@ -1652,7 +1692,7 @@ async function makeUsumModels() {
   if (!wanted.length) throw new Error('Turn on Generation 5 and 6 Pokémon first: their models, icons and cries are what this makes.');
   if (!fs.existsSync(port.usumModelsScript())) throw new Error('The 3DS model converter scripts are missing from this launcher build.');
   await ensureBuildTools();
-  await runToolScript(() => port.usumModelsCommand(config.usumRom, usumWork(), wanted, process.platform, toolEnv()), 'Make 3DS Pokémon assets');
+  await runModelConverter(() => port.usumModelsCommand(config.usumRom, usumWork(), wanted, process.platform, toolEnv()), 'Make 3DS Pokémon assets');
   const { made } = usumState();
   log(`3DS Pokémon assets: ${made} of ${wanted.length} Pokémon made. They show in the Pokédex, and in your next game.`);
   ensureWalks();
@@ -1924,7 +1964,7 @@ const packsSprites = new Map();
 function writePacksFile(file, contents) {
   const limit = port.packsFileLimit(config.repo), mb = bytes => `${Math.ceil(bytes / 1e6)} MB`;
   const { bytes, looks, withLooks } = pokemonPacks.compileWithin(contents, limit);
-  packsSprites.set(file, pokemonPacks.hdSprites(bytes));
+  packsSprites.set(file, pokemonPacks.hdSpriteInputs(bytes));
   if (withLooks) log(`Replace all models is left out of this game: with it, the game's Pokémon would come to ${mb(withLooks)}, more than the ${mb(limit)} the game can read. The game's own Pokémon look as on the disc.`);
   if (bytes.length > limit) {
     const error = new Error(`The Pokémon for this game come to ${mb(bytes.length)}, more than the ${mb(limit)} the game can read, so it wasn't started: without them, your saved Pokémon would forget their later generations' moves. Turn off a generation's Pokémon or some Pokémon packs, then play again.`);
@@ -1947,14 +1987,20 @@ function writePacksFile(file, contents) {
 // The HD images of the sprites in the game's file of Pokémon (`packsFile`, as writePacksFile wrote it) for `game`, in
 // `folder` (hd-sprites.js): the folder, or null when there are none or they couldn't be made, which only leaves them
 // as sharp as the game's own size.
-function makeHdSprites(packsFile, folder, game) {
+async function makeHdSprites(packsFile, folder, game) {
   try {
-    const made = hdSprites.writeFolder(folder, packsSprites.get(packsFile) || [], game);
-    if (made.written) log(`HD textures: ${made.written} battle faces and sprites of later generations' and packs' Pokémon made sharper for the game.`);
+    const made = await hdSprites.writeInWorker(folder, packsSprites.get(packsFile) || [], game, (done, total) => {
+      broadcast('activity', { label: 'Preparing HD Pokémon icons', startedAt: operation?.startedAt ?? Date.now(),
+        detail: done + ' of ' + total + ' textures',
+        percent: Math.floor(done * 100 / total) });
+    });
+    if (made.written) log(`HD textures: prepared ${made.written} Pokémon portraits and icons for the game.`);
     return made.folder;
   } catch (error) {
-    log(`The HD battle faces of later generations' and packs' Pokémon couldn't be made (${error.message}); they show at the game's own size.`);
+    log(`Couldn't prepare HD Pokémon portraits and icons (${error.message}). The game will show them at their original size.`);
     return null;
+  } finally {
+    if (operation) broadcast('activity', activityState());
   }
 }
 
@@ -2110,15 +2156,29 @@ function preparePlayPacks(rom, folder, battle = null, settings = config.settings
   catch (error) { if (error.stopsPlay) throw error; log(`Later generations weren't loaded: ${error.message}`); return { file: null, own: 0 }; }
 }
 
-// The HD textures the Pokédex draws with: the folders the game would read, the player's custom textures and then
-// the HD pack once it's turned on and downloaded. Indexed again when the folders change and each time the list is read.
-let pokedexTextures = { key: null, index: new Map() };
+// The player can add or remove sprites inside an existing folder while the launcher is running.
+// Check those on list reads, keeping the large downloaded packs indexed between editor opens.
+let pokedexTextures = { key: null }, customSprites = null, customSpriteRevision = 0;
+function refreshCustomSprites() {
+  const next = texturePackLookup.indexFolders([customTextureDirectory()]);
+  if (next.size === customSprites?.size && [...next].every(([name, file]) => customSprites.get(name) === file)) return;
+  customSprites = next;
+  customSpriteRevision++;
+}
+
 function pokedexTextureIndex(fresh = false) {
+  if (!customSprites) refreshCustomSprites();
   const settings = { ...config.settings, textures: Boolean(config.repo && config.settings.textures && port.texturePackInstalled(config.repo, config.game)) };
   if (settings.textures) port.dropLeftOutTextures(config.repo, config.game);
   if (pbrTexturesWanted(settings)) port.dropLeftOutPbrTextures(pbrWork());
-  const folders = port.texturePackFolders(settings, config.repo, customTextureDirectory(), pbrTextureFolder(), usumTextureFolder()), key = folders.join('\n');
-  if (fresh || key !== pokedexTextures.key) pokedexTextures = { key, index: texturePackLookup.indexFolders(folders) };
+  const folders = port.texturePackFolders(settings, config.repo, null, pbrTextureFolder(), usumTextureFolder()), key = folders.join('\n');
+  if (fresh || key !== pokedexTextures.key) pokedexTextures = { key, packs: texturePackLookup.indexFolders(folders) };
+  if (pokedexTextures.customRevision !== customSpriteRevision) {
+    const index = customSprites.size ? new Map(pokedexTextures.packs) : pokedexTextures.packs;
+    for (const [name, file] of customSprites) index.set(name, file);
+    pokedexTextures.index = index;
+    pokedexTextures.customRevision = customSpriteRevision;
+  }
   return pokedexTextures.index;
 }
 
@@ -2175,8 +2235,9 @@ function gameLogos() {
 // disc's sprite once the HD textures are off.
 const TEXTURE_SCHEME = 'colo-texture';
 // (its shiny sprite likewise, from colo-texture://sprite/<number>/shiny)
-function withHdSprites(rom, species) {
-  const index = pokedexTextureIndex(true);
+function withHdSprites(rom, species, fresh = true) {
+  refreshCustomSprites();
+  const index = pokedexTextureIndex(fresh);
   if (!index.size) return species;
   const hd = (national, shiny) => texturePackLookup.findReplacement(index, pokedexData.spriteTexture(rom, national, shiny));
   return species.map(entry => {
@@ -2342,8 +2403,7 @@ function femaleForms(files, id, shinyId) {
   const { title, note } = pokemonPacks.FEMALE_LOOK;
   return [{ id, label: 'Female', title, note, info: {} }, ...(files.modelShiny ? [{ id: shinyId, label: 'Shiny Female', title, note, info: {} }] : [])];
 }
-// An entry with its 3DS forms after its own looks. A disc Pokémon that has other looks of its own (Unown's letters,
-// Castform's weather, XD's Deoxys) keeps just those: they're what the game shows.
+// Disc-specific looks (Unown's letters, Castform's weather, XD's Deoxys) take priority.
 function withUsumForms(entry, national = entry.national) {
   if ((entry.forms || []).filter(form => form.title !== pokemonPacks.FEMALE_LOOK.title).length > 2) return entry;
   const more = usumForms(national);
@@ -2363,7 +2423,7 @@ function pokedexList(rom) {
   const own = config.game === games.DEFAULT;
   try {
     if (own || teamDiscReady()) {
-      const loaded = readPokemonPacks(packsDisc(rom, 'The Pokédex\'s packs and later generations are read'), config.settings, { respectBinary: false, listing: true });
+      const loaded = readPokemonPacks(packsDisc(rom, 'The Pokédex\'s packs and later generations are read'), config.settings, { respectBinary: false, preview: 'pokedex' });
       problems = loaded.problems.map(problem => `${packLabel(problem)}: ${problem.message}`);
       const all = [...loaded.pokemon, ...loaded.generationPokemon];
       const entries = pokemonPacks.pokedexEntries(all, loaded.tables);
@@ -2373,14 +2433,12 @@ function pokedexList(rom) {
         const female = (each.forms || []).find(form => form.form === pokemonPacks.FORM_FEMALE) || null;
         pokedexPacks.set(entry.pack.key, { base: each.base.national, national: each.generation ? each.national : null,
           files: { model: each.assets.model, modelShiny: each.assets.modelShiny, modelFemale: female?.model, modelFemaleShiny: female?.modelShiny },
-          cry: own ? each.row.readUInt16BE(pokemonCries.VOICE) : pokedexCries.soundOf(rom, each.base.national), ownCry: ownCry(each) });
-        const listed = { ...entry, key: `pack:${entry.pack.key}`,
+          cry: own ? each.row.readUInt16BE(pokemonCries.VOICE) : null, ownCry: ownCry(each) });
+        return { ...entry, key: `pack:${entry.pack.key}`,
           sprite: each.images.body ? listImageUrl(each.images.body) : base?.sprite || null,
           spriteShiny: each.images.bodyShiny ? listImageUrl(each.images.bodyShiny) : each.images.body ? null : base?.spriteShiny || null,
           forms: each.assets.model ? [{ id: 'model', label: 'Normal' }, ...(each.assets.modelShiny ? [{ id: 'modelShiny', label: 'Shiny' }] : []),
             ...femaleForms(female, 'modelFemale', 'modelFemaleShiny')] : each.doll ? [{ id: 'doll', label: 'Substitute doll' }] : base?.forms || [] };
-        // a later generation's Pokémon's 3DS forms (a pack of the player's own is only its own looks)
-        return each.generation ? withUsumForms(listed, each.national) : listed;
       });
       // The game's own Pokémon's evolutions into a later generation's (Yanma into Yanmega) or a pack's ("evolvesFrom"), and
       // how those can be had
@@ -2428,18 +2486,13 @@ function pokedexList(rom) {
       }
     }
   } catch (error) { problems = [error.message]; }
-  const hasCry = key => {
-    if (pokedexPacks.get(String(key).slice('pack:'.length))?.ownCry) return true;
-    try { return pokedexCries.has(rom, pokedexCry(rom, key)); } catch (_) { return false; }
-  };
-  species = species.map(entry => withUsumForms(entry));
   // what the player's settings give past the story's ways: Choose starters, a randomized run (pokedex.js availability)
   ({ species, packs } = pokedexNames.availability(species, packs, pokedexWays()));
   // canMakePacks: Make a pack is offered for the game's own Pokémon. A pack's speciesId is its number in the chosen game's
   // saves (XD's Generation 4 Pokémon are numbered 2 past Colosseum's), for the Pokémon tab to find it by.
-  return { species: species.map(entry => ({ ...entry, sprite: asListImage(entry.sprite), spriteShiny: asListImage(entry.spriteShiny), hasCry: hasCry(entry.national) })),
+  return { species: species.map(entry => ({ ...entry, sprite: asListImage(entry.sprite), spriteShiny: asListImage(entry.spriteShiny) })),
     packs: packs.map(entry => ({ ...entry, sprite: asListImage(entry.sprite), spriteShiny: asListImage(entry.spriteShiny),
-      speciesId: tradeConvert.speciesFromColosseum(config.game, entry.packId), hasCry: hasCry(entry.key) })), problems,
+      speciesId: tradeConvert.speciesFromColosseum(config.game, entry.packId) })), problems,
     canMakePacks: supports('pokemonPacks') && (own || teamDiscReady()), discNote: laterGenerationsDiscNote() };
 }
 // Why another game's Pokédex has no later generations yet: they're made from Colosseum's disc, which isn't set up
@@ -2476,7 +2529,17 @@ function ownCry(each) {
 function pokedexCry(rom, key) {
   const name = String(key);
   if (!name.startsWith('pack:')) return pokedexCries.soundOf(rom, Number(name));
-  return pokedexPacks.get(name.slice('pack:'.length))?.cry ?? null;
+  const pack = pokedexPacks.get(name.slice('pack:'.length));
+  return pack ? pack.cry ?? pokedexCries.soundOf(rom, pack.base) : null;
+}
+
+// The list doesn't need to scan every 3DS forms folder or read the disc's sound tables.
+function pokedexDetails(key, forms = []) {
+  const rom = port.validateRom(config.rom, config.game);
+  const pack = String(key).startsWith('pack:') ? pokedexPacks.get(String(key).slice('pack:'.length)) : null;
+  let hasCry = Boolean(pack?.ownCry);
+  try { hasCry ||= pokedexCries.has(rom, pokedexCry(rom, key)); } catch (_) { /* no disc cry */ }
+  return { hasCry, forms: withUsumForms({ forms }, pack ? pack.national : Number(key)).forms };
 }
 
 // A disc Pokémon's looks with Replace all models: its Battle Revolution models, as the game shows it (pokedexLook)
@@ -2487,7 +2550,7 @@ const OWN_FORMS = { 'battle-revolution': ['pbr', pokemonPacks.FILES.model], 'bat
   '3ds-model': ['3ds', pokemonPacks.FILES.model], '3ds-model-shiny': ['3ds', pokemonPacks.FILES.modelShiny] };
 // The disc's Pokémon with the player's models of them first, where Pokémon models chooses them and they're made: those
 // take the place of its own normal and shiny ones, and any other looks it has (Unown's letters, Castform's weather) stay.
-// (A 3DS one's female model is among its 3DS forms: withUsumForms.)
+// (A 3DS one's female model is among its 3DS forms: pokedexDetails.)
 function withPbrForms(species) {
   const source = ownModelsOn() ? modelSources().own : null;
   if (!source) return species;
@@ -3180,7 +3243,7 @@ async function playGame(installation = null, battle = null, { restarted = false 
     ? require('./xd-shadow-animations').prepare(games.allFields(config).xd?.rom, cacheFolder, log) : null;
   const { file: packsFile, own: packPokemon } = preparePlayPacks(rom, cacheFolder, battle, settings);
   // its Pokémon's faces and sprites in HD, with the HD textures on
-  const spriteFolder = packsFile && settings.textures && supports('hdTextures') ? makeHdSprites(packsFile, path.join(cacheFolder, `hd-sprites-${chosen.id}`), chosen.id) : null;
+  const spriteFolder = packsFile && settings.textures && supports('hdTextures') ? await makeHdSprites(packsFile, path.join(cacheFolder, `hd-sprites-${chosen.id}`), chosen.id) : null;
   // what a co-op room hosted from this story tells the other player's launcher (hostPokemon)
   if (!battle) storyPokemon = together.pokemonRules(withFairyType(settings));
   // XD's story played as another hero: their field models, made once for the disc (hero-field.js); Colosseum's: the
@@ -3734,7 +3797,7 @@ function ecardImportFolder() { return path.join(app.getPath('userData'), 'ecards
 function ecardState() {
   const folder = config.ecardFolder;
   let plain = null;
-  try { plain = savePokemon.cardCopies(saveDirectoryOf('colosseum'), 'colosseum').copies[0]?.ctx.plain || null; } catch (_) { /* no save yet */ }
+  if (folder) try { plain = savePokemon.cardCopies(saveDirectoryOf('colosseum'), 'colosseum').copies[0]?.ctx.plain || null; } catch (_) { /* no save yet */ }
   let next = '';
   try { next = path.basename(fs.readFileSync(ecardNextFile(), 'utf8').trim()); } catch (_) { /* none chosen */ }
   return { folder, cards: folder ? ecards.list(folder, plain) : [], next, running: storyGame === 'colosseum' };
@@ -3750,7 +3813,87 @@ function ecardChooseNext(file) {
   return ecardState();
 }
 
-function pokemonPage() {
+const pageCard = savePokemon.createCardReader();
+
+function preloadPokemon() {
+  const fields = games.allFields(config), discs = {};
+  for (const game of [config.game, ...games.ids().filter(id => id !== config.game)]) {
+    // Warm each card once. Opening the Pokémon tab checks the active slot and file stamps again.
+    setImmediate(() => {
+      try { pageCard(cardDirectory(game), game); } catch (_) { /* retry and report errors on the page */ }
+    });
+    try { discs[game] = port.validateRom(fields[game]?.rom, game); } catch (_) { /* not set up */ }
+  }
+  if (!Object.keys(discs).length) return;
+  const settings = generations.normalize(config.settings);
+  const looks = { ...modelLooks(), listing: true, bodyOnly: true };
+  const key = previewKey(discs.colosseum, settings, looks), revision = modelRevision;
+  let worker;
+  try {
+    worker = new Worker(path.join(__dirname, 'pokemon-preload-worker.js'), { workerData: { discs, settings, looks } });
+  } catch (error) {
+    log(`Could not preload Pokémon data: ${error.message}`);
+    return;
+  }
+  worker.on('message', ({ rom, species, sprites, shinySprites, battle, preview }) => {
+    if (battle) battleData.remember(rom, battle);
+    else if (preview) {
+      if (revision === modelRevision) previewCache ||= { key, ...require('node:v8').deserialize(preview) };
+    } else pokedexData.remember(rom, species, sprites, shinySprites);
+  });
+  worker.on('error', error => log(`Could not preload Pokémon data: ${error.message}`));
+}
+
+// Both games share the later generations, but have their own disc sprites, IDs and pack registry.
+function saveSpecies(game, { editorSettings, includeDex = true } = {}) {
+  const rom = port.validateRom(config.rom, game);
+  const species = includeDex ? withHdSprites(rom, pokedexData.list(rom), false)
+    .map(({ id, national, name, types, abilities, stats, sprite, spriteShiny }) =>
+      ({ id, national, name, types, abilities, stats, sprite: asListImage(sprite), spriteShiny: asListImage(spriteShiny) })) : [];
+  const result = { species, packs: [], custom: [] };
+  if (game !== games.DEFAULT && !teamDiscReady()) return result;
+  try {
+    const disc = packsDisc(rom, 'Pokémon packs are read');
+    // The party previews requested settings. The editor supplies the rules the installed game can play.
+    const loaded = readPokemonPacks(disc, editorSettings ?? config.settings, { respectBinary: false, preview: 'save' });
+    result.custom = loaded.pokemon;
+    if (!includeDex) return result;
+    const all = [...loaded.pokemon, ...loaded.generationPokemon];
+    // XD's native Bonsly has no National number on disc. Build just its missing picker row.
+    if (editorSettings && game === 'xd' && !all.some(each => each.id === savePokemonEdit.XD_BONSLY_COLO)) {
+      const bonsly = loaded.packTables.later.makeSpecies(generations.numberOfSpecies(savePokemonEdit.XD_BONSLY_COLO));
+      if (bonsly) all.push(bonsly.looks);
+    }
+    const byNational = new Map(species.map(entry => [entry.national, entry]));
+    result.packs = pokemonPacks.pokedexEntries(all, loaded.tables).map((entry, i) => {
+      const { base, images } = all[i], fallback = byNational.get(base.national);
+      return { ...entry, speciesId: tradeConvert.speciesFromColosseum(game, entry.packId),
+        sprite: images.body ? listImageUrl(images.body) : fallback?.sprite || null,
+        spriteShiny: images.bodyShiny ? listImageUrl(images.bodyShiny) : images.body ? null : fallback?.spriteShiny || null };
+    });
+    pokemonPacks.applyBuiltToPokedex(species, result.packs, loaded);
+  } catch (_) { /* the disc species are still usable without packs */ }
+  return result;
+}
+
+// A new pack or a restored registry can change what a species ID means without changing slots.
+// Only inspect files inside packs on explicit refreshes, never on every live game update.
+let packFilesStamp = '';
+function pokemonPackStamp(game, checkPacks) {
+  if (checkPacks) {
+    packFilesStamp = pokemonPacks.previewStamp(pokemonPacksDirectory());
+    refreshCustomSprites();
+  }
+  const registry = path.join(cardDirectory(game), pokemonPacks.REGISTRY_FILE);
+  return [pokemonPacksDirectory(), registry].map(file => {
+    try {
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      return stat ? [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':') : '-';
+    } catch (_) { return '-'; }
+  }).concat(packFilesStamp, customSpriteRevision).join('/');
+}
+
+function pokemonPage(checkPacks = false) {
   const game = config.game;
   let model = null, source = null, notice = null, canTrade = true;
   const live = storyGame === game ? storyLive?.current() : null;
@@ -3758,7 +3901,7 @@ function pokemonPage() {
     model = live.model; source = 'live';
     if (!(live.head.safe && live.head.canSave)) notice = 'A trade happens once you are walking around in the field, outside menus, battles and scenes.';
   } else {
-    try { model = savePokemon.readCard(saveDirectoryOf(game), game); source = model ? 'card' : null; } catch (error) { notice = error.message; }
+    try { model = pageCard(saveDirectoryOf(game), game); source = model ? 'card' : null; } catch (error) { notice = error.message; }
     if (storyGame === game) {
       canTrade = false;
       notice = live ? 'Continue your save in the game to see its Pokémon as they are now and trade.'
@@ -3780,7 +3923,8 @@ function pokemonPage() {
     model = { ...model, party: model.party.map(each), boxes: model.boxes.map(box => ({ ...box, pokemon: box.pokemon.map(each) })) };
   }
   const gameRunning = storyGame === game || heldGame()?.game === game;
-  return { game, source, model, notice, canTrade: canTrade && Boolean(model), canEdit: Boolean(model) && !gameRunning, gameRunning,
+  const slot = playsSaveSlots(game) ? saves.activeSlot(process.env, process.platform, game) : 1;
+  return { game, slot, packStamp: pokemonPackStamp(game, checkPacks), source, model, notice, canTrade: canTrade && Boolean(model), canEdit: Boolean(model) && !gameRunning, gameRunning,
     pool: shadowtrade.poolFor(game, saveRandomized(game)), trades: trades().view(), live: live?.head || null };
 }
 
@@ -3909,11 +4053,20 @@ let localTradesInstance = null, localSyncing = null;
 function localTrades() {
   if (!localTradesInstance) localTradesInstance = new LocalTrades({ folder: path.join(app.getPath('userData'), 'local-trades'), log,
     onChange: () => broadcast('local-trades', localTradesInstance.view(config.game)),
-    accessFor: localTradeAccess, unavailable: localTradeUnavailable, receiverFor: tradeReceiver, arrivals: arrivals() });
+    accessFor: localTradeAccess, viewAccessFor: localTradeViewAccess, unavailable: localTradeUnavailable, receiverFor: tradeReceiver, arrivals: arrivals() });
   return localTradesInstance;
 }
 
 const shortGameName = game => (game === 'xd' ? 'XD' : 'Colosseum');
+function localTradeViewAccess(game) {
+  const access = onlineTradeAccess(game);
+  if (access?.mode !== 'card') return access;
+  return { mode: 'card', read: () => {
+    const model = pageCard(saveDirectoryOf(game), game);
+    return model && { model };
+  } };
+}
+
 function localTradeAccess(game) {
   const access = onlineTradeAccess(game);
   if (access?.mode === 'card') { try { if (!access.read()) return null; } catch (_) { return null; } }
@@ -4042,8 +4195,9 @@ async function importPokemon(places) {
 
 // --- Edit a Pokémon in the save (src/save-pokemon-edit.js): only while that game is closed. Reads the Pokémon and the
 // disc's moves/items/species/pack data for the editor, validates and backs up the save before writing changes back.
-function saveEditCatalog(game) {
-  const chosen = generations.normalize(withFairyType(config.settings || {}));
+function saveEditCatalog(game, editing = true) {
+  const editorSettings = withFairyType(config.settings || {});
+  const chosen = generations.normalize(editorSettings);
   const receiver = {
     ...tradeReceiver(game),
     // The game's item rows follow the individual switches, including overrides of the rules preset.
@@ -4060,12 +4214,7 @@ function saveEditCatalog(game) {
   if (teamDiscReady()) {
     try {
       const rom = teamDisc(), raw = battleData(rom);
-      const later = Object.fromEntries(Object.entries(raw.generations || {}).map(([gen, each]) => {
-        let dex = [];
-        try { dex = generationDex(rom, Number(gen)); } catch (_) { /* without sprites */ }
-        return [gen, { ...each, dex }];
-      }));
-      battle = { ...raw, generations: later, fairy: fairyBattleData(rom),
+      battle = { ...raw, fairy: fairyBattleData(rom),
         categories: Object.fromEntries(generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES)
           .map(each => [each.generation, generations.moveCategories(each.generation)])) };
     } catch (_) { /* fallback below */ }
@@ -4076,17 +4225,19 @@ function saveEditCatalog(game) {
   const dexByColosseum = new Map();
   let packSpecies = [];
   try {
-    const rom = port.validateRom(config.rom, game), list = pokedexList(rom);
-    for (const entry of list.species) {
-      const id = tradeConvert.speciesToColosseum(game, entry.id);
-      dexByColosseum.set(id, { id, national: entry.national, name: entry.name, types: entry.types, abilities: entry.abilities, stats: entry.stats, sprite: entry.sprite, spriteShiny: entry.spriteShiny || null });
+    const list = saveSpecies(game, { editorSettings, includeDex: editing });
+    for (const entry of [...list.packs, ...list.species]) {
+      const id = tradeConvert.speciesToColosseum(game, entry.speciesId ?? entry.id);
+      // Under older rules, a generated row can carry its stand-in's abilities. List the editor's regular abilities.
+      const row = entry.status?.kind === 'generation' && battleDataModule.rulesSpecies(battle, battleRules, receiver, id);
+      const abilities = row?.abilities?.filter(a => a.slot < 2).map(a => a.name) || entry.abilities;
+      dexByColosseum.set(id, { id, national: entry.national, name: entry.name, types: entry.types, abilities, stats: entry.stats, sprite: entry.sprite, spriteShiny: entry.spriteShiny || null });
     }
     const packSprite = new Map((list.packs || []).map(entry => [entry.pack?.key, entry]));
-    if (game === games.DEFAULT || teamDiscReady()) {
-      const loaded = readPokemonPacks(packsDisc(rom, 'Pokémon packs are read'));
+    if (list.custom.length) {
       const ownAbilities = new Map();
       for (const entry of Object.values(battle.species || {})) for (const a of entry.abilities || []) ownAbilities.set(a.id, a);
-      for (const each of loaded.pokemon) {
+      for (const each of list.custom) {
         const listed = packSprite.get(each.key);
         const rawAbs = [each.row[0x32], each.row[0x33]].map((aid, slot) => aid && {
           slot, id: aid, name: ownAbilities.get(aid)?.name || listed?.abilities?.[slot] || `Ability #${aid}`, doc: ownAbilities.get(aid)?.doc || ''
@@ -4112,23 +4263,22 @@ function saveEditCatalog(game) {
   } catch (_) { /* without disc sprites/packs */ }
 
   // Merge sprites into fallback dex entries if needed.
-  if (battle.dex) {
+  if (editing && battle.fallback) {
     for (const entry of battle.dex) {
       const found = dexByColosseum.get(entry.id);
       if (found) Object.assign(entry, { sprite: found.sprite, spriteShiny: found.spriteShiny || null });
       else dexByColosseum.set(entry.id, entry);
     }
-  }
-  const dexOrder = battleRules >= 7 ? [7, 6, 4] : (battleRules >= 6 || receiver.gen6Stats) ? [6, 4, 7] : [4, 6, 7];
-  for (const gen of dexOrder) {
-    for (const entry of battle.generations?.[gen]?.dex || []) {
-      if (!dexByColosseum.has(entry.id)) dexByColosseum.set(entry.id, entry);
-      else if (!entry.sprite && dexByColosseum.get(entry.id)?.sprite) entry.sprite = dexByColosseum.get(entry.id).sprite;
+    // Without Colosseum's disc the bundled lists are the only source of later Pokémon.
+    // Each includes earlier generations, so prefer the active rules and filter by the Pokémon's own generation.
+    const order = battleRules >= 7 ? [7, 6, 4] : (battleRules >= 6 || receiver.gen6Stats) ? [6, 4, 7] : [4, 6, 7];
+    for (const gen of order) for (const entry of battle.generations[gen].dex) {
+      const native = game === 'xd' && entry.id === savePokemonEdit.XD_BONSLY_COLO;
+      if ((native || chosen.generationPokemon.includes(entry.generation)) && !dexByColosseum.has(entry.id)) dexByColosseum.set(entry.id, entry);
     }
   }
-
   const items = battle.saveItems.filter(item => !saveItems.problem(item.id, receiver));
-  return { game, receiver, battleRules, battle, items, dex: [...dexByColosseum.values()], packSpecies, ...editFormsCatalog([...dexByColosseum.values()]) };
+  return { game, receiver, battleRules, battle, items, dex: [...dexByColosseum.values()], packSpecies, ...(editing ? editFormsCatalog([...dexByColosseum.values()]) : {}) };
 }
 
 // The editor's Form and Variant: families of a Pokémon and its forms that are Pokémon of their own (generation 6's
@@ -4163,6 +4313,7 @@ function editFormsCatalog(dex) {
     if (!rowFolders.has(spec.formOf)) rowFolders.set(spec.formOf, new Set());
     rowFolders.get(spec.formOf).add(spec.folder);
   }
+  const sources = modelSources();
   for (const national of byNational.keys()) {
     if ([201, 351, 386].includes(national)) continue;   /* (the disc's own forms are those Pokémon's) */
     let listed = [];
@@ -4170,7 +4321,7 @@ function editFormsCatalog(dex) {
     const looks = [];
     // a female one's model to Arceus: Battle Revolution's, where the game shows it (a Generation 4 Pokémon's, or with
     // Replace all models the game's own Pokémon's), as pokemonPacks.formModels leaves the 3DS games' out
-    const sourceOf = modelSourcesLib.sourceOf(modelSources(), national);
+    const sourceOf = modelSourcesLib.sourceOf(sources, national);
     const pbrFemale = national < pokemonPacks.FIRST_3DS && sourceOf === 'pbr'
       && fs.existsSync(path.join(pbrModels(), String(national), pokemonPacks.FILES.femaleModel));
     if (pbrFemale) looks.push({ value: 0x80, label: 'Female model' });
@@ -4236,8 +4387,21 @@ function pokemonEditOpen(place) {
   const { copies } = savePokemon.cardCopies(saveDirectoryOf(game), game);
   if (!copies.length) throw new Error(`There is no ${shortGameName(game)} save yet: play and save once first.`);
   const catalog = saveEditCatalog(game);
-  const read = savePokemonEdit.readSlot(copies[0].ctx, where, editOptionsFor(catalog));
+  const options = editOptionsFor(catalog);
+  const read = savePokemonEdit.readSlot(copies[0].ctx, where, options);
   if (read.pokemon.egg) throw new Error('Eggs can\'t be edited.');
+  // A Pokémon from a disabled generation still needs its name, sprite and forms.
+  if (!catalog.dex.some(entry => entry.id === read.pokemon.species)) {
+    try {
+      const all = catalog.battle.fallback ? catalog.battle.generations[7].dex : generationDex(teamDisc(), 7);
+      const entry = all.find(each => each.id === read.pokemon.species);
+      if (entry) {
+        // Gen 7 supplies the artwork, but the stats must match what saving this Pokémon will write.
+        catalog.dex.push({ ...entry, stats: options.speciesInfo(entry.id)?.stats ?? entry.stats });
+        Object.assign(catalog, editFormsCatalog(catalog.dex));
+      }
+    } catch (_) { /* no sprite available */ }
+  }
   const model = savePokemon.model(copies[0].ctx);
   const boxName = where.area === 'box' ? (model.boxes[where.box]?.name || `BOX ${where.box + 1}`) : null;
   // (the editor's Size slider: only where the game draws sizes and Pokémon sizes is on)
@@ -4254,7 +4418,7 @@ function pokemonEditSave(payload) {
   const changes = payload?.changes && typeof payload.changes === 'object' ? payload.changes : {};
   const { copies } = savePokemon.cardCopies(saveDir, game);
   if (!copies.length) throw new Error(`There is no ${shortGameName(game)} save yet: play and save once first.`);
-  const catalog = saveEditCatalog(game), opts = editOptionsFor(catalog);
+  const catalog = saveEditCatalog(game, false), opts = editOptionsFor(catalog);
   // Dry-run validation on the read copy before creating a backup or touching disk.
   savePokemonEdit.applyEdit(copies[0].ctx, where, identity, changes, opts);
   assertCanEditSave(game);
@@ -4577,6 +4741,7 @@ function onlineFeatures(root, id = config.game) {
         // no evolution family twice, and starters and Shadow Pokémon of first forms only
         randomizerNoRepeats: bytes.includes('randomizer: no repeated families'),
         randomizerBaseForms: bytes.includes('randomizer: base forms only'),
+        randomizerItems: bytes.includes('randomizer: item boxes'),
         // similar strength's choices spread evenly over the Pokémon close in strength
         randomizerSpread: bytes.includes('randomizer: similar strength spread evenly'),
         randomizerFullBand: bytes.includes('randomizer: similar strength full band'),
@@ -4603,7 +4768,7 @@ function onlineFeatures(root, id = config.game) {
   } catch (_) {
     return { online: false, story: false, members: false, rules: false, timers: false, picks: false, platinum: false, crossPlatinum: false, crossGen6: false, crossplay: false, spectate: false, replays: false,
       looks: false, storyEdits: false, storyLater: false, storyExtras: false, storyPrices: false, storyHidden: false, storyTeams: false, randomizer: false, randomizerGenerations: false, randomizerGen6: false, randomizerGen7: false, randomizerPacks: false, randomizerNoRepeats: false, randomizerBaseForms: false,
-      randomizerSpread: false, randomizerFullBand: false, mints: false, fairy: false, mechanics: false, music: false, battle: null };
+      randomizerItems: false, randomizerSpread: false, randomizerFullBand: false, mints: false, fairy: false, mechanics: false, music: false, battle: null };
   }
 }
 
@@ -4637,6 +4802,7 @@ function randomizerCapabilities(root, repoReady, packPokemon = hasOwnPackPokemon
     packPokemon: Boolean(packPokemon && features.randomizerPacks),
     noRepeats: features.randomizerNoRepeats,
     baseForms: features.randomizerBaseForms,
+    itemBoxes: features.randomizerItems,
     spread: features.randomizerSpread,
     fullBand: features.randomizerFullBand
   };
@@ -5404,7 +5570,7 @@ function state() {
   const rPlanned = randomizer.plannedRun(config.settings, randomizerCapabilities(config.repo, repoReady));
   const rCanApply = Boolean(rSave.exists && (rPlanned ? rReady : true) && !randomizer.runsEqual(rSave.run, rPlanned));
   return {
-    config, platform: info,
+    config, platform: info, appMenuAction: appMenu.status(appMenuShortcut()),
     newSettings: SETTING_NOTICES.filter(id => !config.settingsSeen.includes(id)),
     // the setup guide is still to be shown (a new player's Begin setup, or anyone's next Play)
     setupGuideDue: setupGuideDue(),
@@ -5413,7 +5579,8 @@ function state() {
     // The game chosen on the Play page, the others to choose from, and what the chosen one has of the launcher's
     // features; and its release's repositories, for Game source's placeholders.
     currentGame: { ...games.summary(config.game), release: { repository: release.repository, branch: release.branch,
-      decompRepository: release.decompRepository } }, repoReady, portable: Boolean(portableRoot), pathProblem: blockedPath || pathProblem(),
+      decompRepository: release.decompRepository } }, repoReady, portable: Boolean(portableRoot),
+    portableFolder: portableRoot && path.basename(portableRoot), pathProblem: blockedPath || pathProblem(),
     // Where the build tools download: the launcher's data folder, wherever the game is installed.
     toolsFolder: path.dirname(buildTools.rootFor(app.getPath('userData'))),
     romReady: Boolean(config.rom) && !romError, romError,
@@ -5423,6 +5590,7 @@ function state() {
     texturesInstalled: repoReady && supports('hdTextures') && port.texturePackInstalled(config.repo, config.game),
     pbr: pbrState(),
     usum: usumState(),
+    modelRevision,
     // (a fresh setup downloads the pack and its patch of fixed images)
     texturePack: (pack => pack && { size: pack.size + (pack.patch?.size || 0), unpacked: pack.unpacked })(port.texturePack(config.game)) || { size: 0, unpacked: 0 },
     languages: languagePacks.choices(languageFolder(), languagePacks.catalogFor(config.game), config.settings.language),
@@ -5457,6 +5625,7 @@ function state() {
     randomizerGen7: repoReady && onlineFeatures(config.repo).randomizerGen7,
     randomizerPacks: repoReady && onlineFeatures(config.repo).randomizerPacks,
     randomizerNoRepeats: repoReady && onlineFeatures(config.repo).randomizerNoRepeats,
+    randomizerItems: repoReady && onlineFeatures(config.repo).randomizerItems,
     randomizerBaseForms: repoReady && onlineFeatures(config.repo).randomizerBaseForms,
     usage: usageCount, online: onlineState(),
     gba: { ...gbaLink.status(config.gba), backupFolder: gbaBackupFolder() }
@@ -5719,7 +5888,12 @@ function registerHandlers() {
       : `Removed randomizer settings from ${shortGameName(config.game)}'s save (reverted to normal game).`);
     return { ...state(), randomizerApplied: { revert: !planned, frozenCount: result.frozenCount, backup: Boolean(result.backup) } };
   });
-  ipcMain.handle('pokemon-page', () => pokemonPage());
+  ipcMain.handle('pokemon-page', (_event, checkPacks) => pokemonPage(checkPacks));
+  ipcMain.handle('pokemon-species', () => {
+    const { species, packs } = saveSpecies(config.game);
+    return [...packs.map(entry => ({ ...entry, id: entry.speciesId })), ...species]
+      .map(({ id, name, types, stats, sprite, spriteShiny }) => ({ id, name, types, stats, sprite, spriteShiny }));
+  });
   ipcMain.handle('ecard-state', () => ecardState());
   ipcMain.handle('ecard-next', (_event, file) => ecardChooseNext(file));
   ipcMain.handle('ecard-import', async () => {
@@ -5854,9 +6028,11 @@ function registerHandlers() {
     if (at) shell.showItemInFolder(at);
     else { fs.mkdirSync(replaysFolder(), { recursive: true }); shell.openPath(replaysFolder()); }
   });
+  ipcMain.handle('pokedex-details', (_event, key, forms) => pokedexDetails(key, forms));
   // (the team builder's Pokémon too: Colosseum's disc's, in XD as well)
-  ipcMain.handle('pokedex', () => {
+  ipcMain.handle('pokedex', (_event, reload) => {
     if (!supports('teamBuilder')) requireFeature('pokedex', 'The Pokédex');
+    if (reload === true) clearModelPreviews();
     return pokedexList(supports('pokedex') ? port.validateRom(config.rom, config.game) : teamDisc());
   });
   // gameTakesSets: false when the installed game is from before sets, and battles with its species only
@@ -6558,6 +6734,10 @@ function registerHandlers() {
   ipcMain.handle('open-changelog-page', () => shell.openExternal(changelog.PAGE_URL));
   // Only this fixed invite opens: the page never chooses a URL.
   ipcMain.handle('open-discord', () => shell.openExternal(DISCORD_INVITE));
+  ipcMain.handle('change-app-menu', (_event, game, action) => {
+    if (game !== config.game) throw new Error('Choose the game again before changing its shortcut.');
+    appMenu.change(appMenuShortcut(), action);
+  });
   ipcMain.handle('steam-status', () => steamStatus());
   ipcMain.handle('steam-offered', (_event, prompt) => markSteamOffered(prompt));
   ipcMain.handle('setup-guide-seen', () => markSetupGuideSeen());
@@ -6593,6 +6773,7 @@ function createWindow() {
   window = new BrowserWindow({
     ...displayScale.scaledSize(WINDOW_SIZE, zoom),
     frame: false, backgroundColor: '#1a1420', title: 'Orre Launcher',
+    icon: LAUNCHER_ICON,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   const userZoom = () => ((previewUiScale ?? config?.settings?.uiScale ?? 100) / 100);
@@ -6634,6 +6815,7 @@ if (ownsInstance) app.whenReady().then(async () => {
   chooseStartGame();
   if (playOnStart && await playDirectly()) return app.quit();
   createWindow();
+  preloadPokemon();
   // Only with the window: a launcher update installs on quit, which `--play` does as the game closes.
   setupAppUpdater();
   setupTelemetry();

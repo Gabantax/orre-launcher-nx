@@ -15,7 +15,7 @@ const path = require('node:path');
 const VENDOR = 0x057e, PRODUCT = 0x0337;
 const RULES_FILE = '/etc/udev/rules.d/51-gcadapter.rules';
 const RULES = [
-  '# GameCube adapters in Wii U mode (057e:0337), for Colosseum Launcher and Dolphin',
+  '# GameCube adapters in Wii U mode (057e:0337), for Orre Launcher and Dolphin',
   `SUBSYSTEM=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="0337", TAG+="uaccess"`,
   `KERNEL=="hidraw*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="0337", TAG+="uaccess"`,
   ''

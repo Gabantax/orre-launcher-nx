@@ -308,6 +308,7 @@ guide-title
 hdModels
 hdText
 healAfterBattle
+historicalTms
 home-description
 home-headline
 home-title
@@ -398,6 +399,9 @@ mechanics-changed
 mechanics-list
 mechanics-note
 mechanics-panel
+menu-app
+menu-app-detail
+menu-app-label
 menu-default
 menu-default-detail
 menu-default-label
@@ -620,6 +624,7 @@ pokedex-availability
 pokedex-availability-label
 pokedex-availability-note
 pokedex-chain
+pokedex-controls
 pokedex-cry
 pokedex-disc-note
 pokedex-empty
@@ -730,6 +735,7 @@ randomizer-gen6
 randomizer-gen7
 randomizer-gen7-note
 randomizer-gifts-note
+randomizer-items-update
 randomizer-no-repeats-note
 randomizer-options
 randomizer-packs-note
@@ -750,6 +756,7 @@ randomizerGen5
 randomizerGen6
 randomizerGen7
 randomizerGifts
+randomizerItemGeneration
 randomizerNoLegendaries
 randomizerNoRepeats
 randomizerPacks
@@ -922,6 +929,8 @@ story-teams-text
 story-title
 story-version
 story-views
+switchHidapi
+switchHidapi-row
 tab-battles
 tab-controls
 tab-coop
@@ -934,6 +943,7 @@ tab-launcher
 tab-manage
 tab-randomizer
 tab-sound
+targetTypes
 task-progress
 task-status
 tb-list

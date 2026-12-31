@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 
 function verify(eclipseConclusion) {
   const fixture = {
-    run: { workflow_id: 123, head_repository: { full_name: 'chasem-dev/colosseum-launcher' }, head_sha: 'tested-source' },
+    run: { workflow_id: 123, head_repository: { full_name: 'chasem-dev/orre-launcher' }, head_sha: 'tested-source' },
     workflow: { id: 123 },
     jobs: { jobs: [{
       name: 'prepare-tools (windows-2025, win32)', conclusion: 'success',

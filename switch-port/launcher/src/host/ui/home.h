@@ -64,6 +64,24 @@ static const char* nui_save_path(const typeof(*gm)* g)
     }
     return save[k];
 }
+/* The file of the disc's Pokémon's models as Settings → Pokémon models says for a game ("original": none), for its title */
+static void nui_looks(const char* own, int xd)
+{
+    char f[300] = "";
+    if (!strcmp(own, "3ds") || !strcmp(own, "pbr")) snprintf(f, sizeof f, ORRE_DIR "/generations/own-%s.bin", own);
+    mapbg_looks(xd, f);
+}
+#ifdef ORRE_LAUNCHER
+static void nui_looks_other(const LGameCtx* g)   /* (the game not shown: from its launcher.txt) */
+{
+    char path[400], line[256], own[16] = "";
+    snprintf(path, sizeof path, "%s/launcher.txt", g->dir);
+    FILE* f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) sscanf(line, "ownModels=%15s", own);
+    if (f) fclose(f);
+    nui_looks(own, !strcmp(g->id, "xd"));
+}
+#endif
 /* The Orre Launcher: the other game's title made beside the shown one (model/mapbg.c mapbg_prepare), from 1.5 s after
  * the shown one came up (its start isn't slowed), or at once while a switch waits for it; its disc looked for once.
  * Then the switch (Y) shows it at once. gsw_other_ready: launcher.c's game switch waits for it. */
@@ -80,7 +98,7 @@ static void nui_prepare_other(double t)
     const char* save = nui_save_path(&gctx[o]);
     static TitleHeroSpec hero;   /* (read once a switch: two small files) */
     static int hero_of = -1;
-    if (hero_of != o) { title_hero_other(&gctx[o], &hero); hero_of = o; }
+    if (hero_of != o) { title_hero_other(&gctx[o], &hero); nui_looks_other(&gctx[o]); hero_of = o; }
     gsw_other_ready = mapbg_prepare(ren, !strcmp(gctx[o].id, "xd"), iso[o], gctx[o].dir, save, !nui.menu, &TITLE_HERO, &hero, sizeof hero, t, px);
     mapbg_hold(!mapbg_revealed() && !gsw_other_ready);   /* (at the start: both titles are made behind the black, then the first fades in) */
 #else
@@ -94,6 +112,7 @@ static int nui_place(double t)   /* (model/mapbg.c) */
     const char* save = nui_save_path(gm);
     frame_step("place: the save's path");
     mapbg_generations(ORRE_DIR "/generations");   /* (its later generations' Pokémon with their models: both games') */
+    nui_looks(row_value("ownModels"), !strcmp(gm->id, "xd"));   /* (the disc's Pokémon with the models chosen) */
     mapbg_party(save);   /* (the title shows this save's party) */
     title_hero_push();   /* (and the hero Customize says the story is played as: titlehero.h) */
     /* (1 also while it is on its way: the shade alone until then, not the drifting rounds for a moment and then the place) */
@@ -446,6 +465,27 @@ static void nui_menu_allstars(float age)
     nui_now_playing(1230 - (NUI_HINT_X + text_width(F_LABEL, ld->games[cur].name) + 60));
 }
 
+/* A setting's description in w x h layout pixels: in `font`, smaller when it needs more lines than fit, and moving slowly
+ * up to its end and back when even F_SMALL does (the longest German ones: 734 characters) */
+static void help_draw(int font, float x, float y, float w, float h, unsigned c, const char* s)
+{
+    static char last[80];
+    static double since;
+    if (strncmp(last, s, sizeof last - 1)) { snprintf(last, sizeof last, "%s", s); since = nui_clock(); }
+    /* (without the space under the last line) */
+    float all = text_wrap(font, 0, 0, w, 0, 0, s, 0) - fonts[font].size * 0.3f;
+    while (all > h && font > F_SMALL) { font--; all = text_wrap(font, 0, 0, w, 0, 0, s, 0) - fonts[font].size * 0.3f; }
+    float up = 0;
+    if (all > h) {
+        const float way = all - h, wait = 4, speed = 12;   /* seconds at each end; pixels a second */
+        const float t = (float)fmod(nui_clock() - since, 2 * wait + way / speed);
+        up = t < wait ? 0 : fminf((t - wait) * speed, way);
+    }
+    const SDL_Rect clip = {(int)x, (int)y, (int)w + 8, (int)h};   /* (in layout pixels: SDL scales it; times px it lay off the text at 1080p) */
+    SDL_RenderSetClipRect(ren, &clip);
+    text_wrap(font, x, y - up, w, c, 255, s, 1);
+    SDL_RenderSetClipRect(ren, NULL);
+}
 #include "home_letsgo.h"   /* the Let's Go look of the menu and Settings (COLO_LAUNCHER_MENU=letsgo) */
 
 /* ---------------------------------------------------------------- Settings */
@@ -585,10 +625,7 @@ static void nui_settings(float age)
     snprintf(desc, sizeof desc, "%s%s%s", help ? TR(help) : "", help && backups[0] ? "  " : "", backups);
     const char* head = manage ? meta : where;
     if (*head) text(F_BODY, 84, 540, 0xffffff, 255, LEFT, fit(F_BODY, head, 1112));
-    const SDL_Rect clip = {(int)(84 * px), (int)(566 * px), (int)(1120 * px), (int)(76 * px)};
-    SDL_RenderSetClipRect(ren, &clip);
-    text_wrap(F_BODY, 84, 566, 1112, 0xb9b9be, 255, desc, 1);
-    SDL_RenderSetClipRect(ren, NULL);
+    help_draw(F_BODY, 84, 564, 1112, 107, 0xb9b9be, desc);
     nui_now_playing(1230 - (84 + text_width(F_BODY, caption) + 120));
 }
 

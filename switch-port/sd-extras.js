@@ -28,6 +28,8 @@
 //                                 --generations-only: these files, and with --rom the walks, item pictures and names below, and nothing else; --strips <folder>: where the redrawn
 //                                 models go; --looks-only: own-3ds.bin, own-pbr.bin and gen4-pbr.bin below alone, with their walks (all for tools/sdmaker, the program players use instead of this one). --discs-only: the rest without the
 //                                 downloads: what the discs alone give (story, battle, pronouns, heroes, walks.bin) and, with --rom, the names.
+//   orre-launcher/<game>/textures/pokemon-icons/*.png   with --models: the later Pokémon's party and PC box pictures, sharper and
+//                                 with a black outline (src/hd-sprites.js), shown while HD textures is on.
 //   orre-launcher/generations/own-3ds.bin, own-pbr.bin, gen4-pbr.bin   the models of Settings → Later generations → Pokémon models,
 //                                 one file of each for every choice of generations (COLO_POKEMON_LOOKS, games/src/host/packsd.c
 //                                 lays them over the choice's file): the game's own Pokémon with the 3DS models (with --models, where
@@ -92,8 +94,9 @@ function launcherData() {
   const base = process.platform === 'win32' ? process.env.APPDATA || path.join(home, 'AppData', 'Roaming')
     : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
     : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  const each = ['colosseum-launcher', 'Colosseum Launcher'].map(name => path.join(base, name));
-  return each.find(dir => fs.existsSync(dir)) || each[0];
+  // (its name since 0.8.0, then the ones before, which an older installation keeps: the PC launcher's src/launcher-paths.js)
+  const each = ['Orre Launcher', 'colosseum-launcher', 'Colosseum Launcher'].map(name => path.join(base, name));
+  return each.find(dir => fs.existsSync(path.join(dir, 'preferences.json'))) || each.slice(1).find(dir => fs.existsSync(dir)) || each[0];
 }
 const DATA = launcherData();
 const args = { sd: path.join(process.cwd(), 'switch-sd', 'switch'), languages: 'all',
@@ -205,6 +208,15 @@ function loadPacks(tables, built, pokemon, looks, registry) {
   for (const name of loaded.missing) packNote(`Pokémon pack ${name} isn't in ${PACKS}: Pokémon of it in your saves stay hidden until it's back`);
   return loaded;
 }
+// The party and PC box pictures of the later Pokémon and the forms, sharper (main.js makeHdSprites): each is named by the
+// game's own picture, so these serve every choice of generations. The game's textures folder is what HD textures reads.
+function makeHdIcons(bytes) {
+  const { writeFolder } = require(path.join(SRC, 'hd-sprites.js'));
+  for (const [game, dir] of Object.entries(dirs)) {
+    const { written, kept, removed } = writeFolder(path.join(dir, 'textures', 'pokemon-icons'), pokemonPacks.hdSprites(bytes, { game }), game);
+    console.log(`  ${game}: ${written + kept} sharper Pokémon icons (${written} made${removed ? `, ${removed} old ones gone` : ''})`);
+  }
+}
 function makeGenerations() {
   const later = generations.available().filter(each => each.generation > generations.COLOSSEUM_RULES);
   const rulesOf = later.map(each => each.generation), species = later.filter(each => each.hasSpecies).map(each => each.generation);
@@ -271,6 +283,7 @@ function makeGenerations() {
       if (models) fs.rmSync(path.join(GENERATIONS, name.replace(/\.bin$/, '-relearner.bin')), { force: true });
       fs.mkdirSync(GENERATIONS, { recursive: true });
       fs.writeFileSync(path.join(GENERATIONS, file), bytes);
+      if (models) makeHdIcons(bytes);
     }
     console.log(`  ${name} (${pokemon.length} Pokémon, ${forms.length} forms, ${built.moves.length} moves${built.rules ? `, rules of generation ${built.rules.generation}` : ''}${built.types ? ', Fairy' : ''})`);
   }

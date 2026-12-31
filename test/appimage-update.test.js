@@ -16,8 +16,8 @@ function setup(t) {
   const pending = path.join(dir, 'cache', 'pending');
   fs.mkdirSync(games, { recursive: true });
   fs.mkdirSync(pending, { recursive: true });
-  const appImage = path.join(games, 'SMS-Launcher-0.1.45.AppImage');
-  const downloaded = path.join(pending, 'SMS-Launcher.AppImage');
+  const appImage = path.join(games, 'Colosseum-Launcher-0.1.45.AppImage');
+  const downloaded = path.join(pending, 'Orre-Launcher.AppImage');
   fs.writeFileSync(appImage, 'old');
   fs.writeFileSync(downloaded, 'new');
   return { games, appImage, downloaded };
@@ -39,7 +39,7 @@ test('an update goes over the AppImage the player started, under its own name', 
     run: (file, args, options) => { runs.push({ file, args, options }); return { unref() {} }; } });
   assert.equal(updater.doInstall({ isSilent: true, isForceRunAfter: true }), true);
   assert.equal(fs.readFileSync(appImage, 'utf8'), 'new');
-  assert.deepEqual(fs.readdirSync(games), ['SMS-Launcher-0.1.45.AppImage']);
+  assert.deepEqual(fs.readdirSync(games), ['Colosseum-Launcher-0.1.45.AppImage']);
   assert.equal(fs.existsSync(downloaded), false);
   assert.equal(runs.length, 1);
   assert.equal(runs[0].file, appImage);
@@ -62,7 +62,7 @@ test('from another disk it copies beside the old AppImage, then swaps it in', t 
   const { games, appImage, downloaded } = setup(t);
   replaceAppImage(downloaded, appImage, otherDisk(downloaded));
   assert.equal(fs.readFileSync(appImage, 'utf8'), 'new');
-  assert.deepEqual(fs.readdirSync(games), ['SMS-Launcher-0.1.45.AppImage']);
+  assert.deepEqual(fs.readdirSync(games), ['Colosseum-Launcher-0.1.45.AppImage']);
   assert.equal(fs.existsSync(downloaded), false);
 });
 
@@ -74,12 +74,12 @@ test('a failed copy leaves the player\'s AppImage as it was', t => {
   } });
   assert.throws(() => replaceAppImage(downloaded, appImage, files), /no space/);
   assert.equal(fs.readFileSync(appImage, 'utf8'), 'old');
-  assert.deepEqual(fs.readdirSync(games), ['SMS-Launcher-0.1.45.AppImage']);
+  assert.deepEqual(fs.readdirSync(games), ['Colosseum-Launcher-0.1.45.AppImage']);
 });
 
 test('without the AppImage path nothing is replaced', t => {
   const { appImage, downloaded } = setup(t);
-  for (const env of [{}, { APPIMAGE: 'relative/SMS-Launcher.AppImage' }]) {
+  for (const env of [{}, { APPIMAGE: 'relative/Orre-Launcher.AppImage' }]) {
     const updater = { installerPath: downloaded };
     keepAppImagePath(updater, { env, run: () => assert.fail('started'), runSync: () => assert.fail('started') });
     assert.throws(() => updater.doInstall({ isForceRunAfter: true }), /no AppImage/);

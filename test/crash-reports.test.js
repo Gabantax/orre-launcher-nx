@@ -32,7 +32,7 @@ test('reports are looked for where the game writes them', () => {
 test('the portable launcher looks in its own folder, where its game writes them', () => {
   const env = { LOCALAPPDATA: 'C:\\Users\\Ash\\AppData\\Local', PORTABLE_EXECUTABLE_DIR: 'D:\\Games' };
   assert.equal(crashReports.directory({ platform: 'win32', env }),
-    'D:\\Games\\Colosseum-Launcher-Portable\\cache\\colo-port\\crashes');
+    'D:\\Games\\Orre-Launcher-Portable\\cache\\colo-port\\crashes');
   // The same folder the game is told about, whatever it is.
   const game = { ...env, ...saves.gameDataEnvironment(env, 'win32') };
   assert.equal(crashReports.directory({ platform: 'win32', env }), path.win32.join(game.LOCALAPPDATA, 'colo-port', 'crashes'));

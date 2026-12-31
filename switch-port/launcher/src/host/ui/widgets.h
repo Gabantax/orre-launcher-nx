@@ -178,7 +178,7 @@ static float ui_column_draw(const UiColumn* c)
     if (c->desc && *c->desc) {
         const float lh = fonts[F_BODY].size * 1.38f;
         const float full = text_wrap(F_BODY, 0, 0, c->w, 0, 0, c->desc, 0), most = c->lines > 0 ? c->lines * lh : full;
-        const SDL_Rect clip = {(int)(c->x * px), (int)(y * px), (int)((c->w + 8) * px), (int)((fminf(full, most) + 4) * px)};
+        const SDL_Rect clip = {(int)c->x, (int)y, (int)c->w + 8, (int)(fminf(full, most) + 4)};   /* (in layout pixels, as every clip: SDL scales it) */
         SDL_RenderSetClipRect(ren, &clip);
         text_wrap(F_BODY, c->x, y, c->w, 0xb9b9be, 255, c->desc, 1);
         SDL_RenderSetClipRect(ren, NULL);

@@ -1,11 +1,11 @@
 diff --git a/tools/link.py b/tools/link.py
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -130,6 +130,7 @@ INCLUDES['gen4.c'] += [P + '/host/shadowmoves.h', P + '/host/shadowbattle.inc']
- INCLUDES['pokemonpacks.c'] = [P + '/host/shadowmoves.h', P + '/host/shadowmoves.inc']
- INCLUDES['mechanics.c'] = [P + '/host/shadowmoves.h']
+@@ -134,6 +134,7 @@
+ INCLUDES['bagparty.c'] = INCLUDES['abilityitems.c'] = INCLUDES['mints.c'] = [P + '/host/bagparty.h']
+ INCLUDES['effortberries.c'] = [P + '/host/bagparty.h', P + '/host/effortberries.h']
  INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
 +if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
  INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ INCLUDES['types.c'] = [P + '/host/typeicons.h']
  def cc(src):
-     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

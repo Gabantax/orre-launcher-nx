@@ -717,7 +717,7 @@ function fetchOnce(url, destination, expected, onProgress, options, redirects = 
   const { algorithm, name } = options;
   if (redirects > 8) return Promise.reject(Object.assign(new Error('Too many download redirects.'), { permanent: true }));
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'colosseum-launcher-build-tools' } }, response => {
+    const req = https.get(url, { headers: { 'User-Agent': 'orre-launcher-build-tools' } }, response => {
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
         response.resume();
         return resolve(fetchOnce(new URL(response.headers.location, url).href, destination, expected, onProgress, options, redirects + 1));

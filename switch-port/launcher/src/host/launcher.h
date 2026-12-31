@@ -23,8 +23,9 @@ typedef struct {
 typedef struct { const char* name; short first, n; } LTab;
 typedef struct { const char* id; const char* label; } LReason;
 /* a part of the randomizer's run (src/randomizer.js): a row that sets an option bit (generation 0), one of the game's own
- * generations (1), or a later one (4, 6 or 7: the generation whose Pokémon row it needs in the game; the fifth's is 6) */
-typedef struct { const char* id; unsigned bit; int generation; } LRandBit;
+ * generations (1), or a later one (4, 6 or 7: the generation whose Pokémon row it needs in the game; the fifth's is 6).
+ * value: the row is a choice and this is the one that sets the bit (the item boxes); NULL: the row is on */
+typedef struct { const char* id; unsigned bit; int generation; const char* value; } LRandBit;
 /* a game of the launcher's (src/games.js), its picker tab's lines (src/index.html) and its NRO on the SD card (switch.json) */
 typedef struct { const char *id, *name, *short_name, *title, *disc_id, *tab_small, *tab_strong, *tab_subtitle, *nro; } LGame;
 typedef struct {

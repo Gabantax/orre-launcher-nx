@@ -44,7 +44,7 @@ def download(url, part, size, before=0, total=None):
     for attempt in range(1, 6):
         have = os.path.getsize(part) if os.path.exists(part) else 0
         if have >= size: return
-        request = urllib.request.Request(url, headers={'User-Agent': 'colosseum-launcher', 'Range': 'bytes=%d-' % have})
+        request = urllib.request.Request(url, headers={'User-Agent': 'orre-launcher', 'Range': 'bytes=%d-' % have})
         try:
             with urllib.request.urlopen(request, timeout=60) as response:
                 if have and response.status != 206: have = 0   # the server sent the whole file

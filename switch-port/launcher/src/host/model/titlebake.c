@@ -96,6 +96,7 @@ int mapbg_export(int xd, const char* iso, const char* dir, int last, char* why, 
 
 /* ---- the generations file's index */
 #define PACKS_INDEX_FILE "packs-index.bin"
+#define LOOKS_INDEX_FILE "looks-index.bin"   /* (own-3ds.bin's or own-pbr.bin's: beside the other, or each cast would make both again) */
 #define PACKS_INDEX_V 2   /* (2: told apart by its first and last bytes, not its time: a PC's index is taken on the console) */
 enum { PACKS_PROBE = 64 << 10 };
 static uint64_t packs_key(const char* path)
@@ -121,16 +122,18 @@ static uint64_t packs_key(const char* path)
 int mapbg_packs_index(const char* path, const char* dir, const volatile int* quit, DexPackSpec** s, int* n, int* reads, int* kept, char* why, size_t ws)
 {
     const uint64_t key = packs_key(path);
+    const char* slash = strrchr(path, '/');
+    const char* file = strncmp(slash ? slash + 1 : path, "own-", 4) ? PACKS_INDEX_FILE : LOOKS_INDEX_FILE;
     BakeSet b;
     *reads = 0; *kept = 1;
-    if (bake_read(dir, PACKS_INDEX_FILE, PACKS_INDEX_V, key, &b) && b.n == 1 && b.size[0] % sizeof **s == 0) {
+    if (bake_read(dir, file, PACKS_INDEX_V, key, &b) && b.n == 1 && b.size[0] % sizeof **s == 0) {
         *s = (DexPackSpec*)b.data[0]; *n = (int)(b.size[0] / sizeof **s);
         return 1;
     }
     bake_free(&b);
     if (!dexpacks_species(path, quit, s, n, reads, why, ws)) return 0;
     b.data[0] = (unsigned char*)*s; b.size[0] = (size_t)*n * sizeof **s; b.n = 1;
-    *kept = bake_write(dir, PACKS_INDEX_FILE, PACKS_INDEX_V, key, &b);
+    *kept = bake_write(dir, file, PACKS_INDEX_V, key, &b);
     return 1;
 }
 int mapbg_packs_pick(const char* folder, char* best, size_t bs)

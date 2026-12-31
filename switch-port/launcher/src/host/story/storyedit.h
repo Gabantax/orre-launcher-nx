@@ -111,6 +111,7 @@ typedef struct { uint8_t *species, *moves, *items; int hidden, extras; int rules
 int se_load(SeData* d, const char* path, char* why, size_t why_n);
 void se_free(SeData* d);
 int se_trainer(const SeData* d, const char* key);
+int se_member_species(const SeData* d, int species);   /* an edit's number in this game (XD: Bonsly, Munchlax) */
 const SeSpecies* se_species(const SeData* d, int id);
 const SeMove* se_move(const SeData* d, int id);
 const SeItem* se_item(const SeData* d, int id);

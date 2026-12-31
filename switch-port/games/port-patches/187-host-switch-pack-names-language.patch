@@ -8,7 +8,7 @@
 diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 --- a/host/pokemonpacks.c
 +++ b/host/pokemonpacks.c
-@@ -633,6 +633,37 @@
+@@ -657,6 +657,37 @@
      else if (looks_added) colo_pack_looks_open(entry);
  }
  
@@ -46,7 +46,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
  /* ---- the game's tables ---- */
  
  /* Names and descriptions as two message groups (a group has one font, and the game draws its move descriptions in a
-@@ -641,6 +672,9 @@
+@@ -665,6 +696,9 @@
   * moves' descriptions MSG_MOVE_DOC.. */
  static void make_names(void)
  {
@@ -59,7 +59,7 @@ diff --git a/host/pokemonpacks.c b/host/pokemonpacks.c
 diff --git a/host/xd/packs.c b/host/xd/packs.c
 --- a/host/xd/packs.c
 +++ b/host/xd/packs.c
-@@ -953,6 +953,37 @@
+@@ -981,12 +981,46 @@
      return shiny ? 2 : 1;
  }
  
@@ -96,14 +96,13 @@ diff --git a/host/xd/packs.c b/host/xd/packs.c
 +
  /* ---- the game's tables ---- */
  
- /* the names and descriptions, as two message groups (a group has one font, and XD draws its move descriptions in a
-@@ -961,6 +992,9 @@
-  * moves' descriptions MSG_MOVE_DOC.. (in key order: the game binary-searches a group) */
+ /* XD sets the font per group. Its species font puts move names below the other rows' baseline in the TM list.
+  * Keep both name groups in one allocation, each with its own 0x10-byte header, sorted {key, offset} table and text. */
  static void make_names(void)
  {
 +#ifdef __SWITCH__
 +    translate_names();
 +#endif
-     u32 entries = npacked + nmoves, text = 0x10 + entries * 8, size = text;
+     u32 text = 0x10 + npacked * 8, size = text;
      for (int i = 0; i < npacked; i++) size += (packed[i].name_n + 1) * 2;
-     for (u32 i = 0; i < nmoves; i++) size += (moves[i].name_n + 1) * 2;
+     const u32 move_at = align4(size);

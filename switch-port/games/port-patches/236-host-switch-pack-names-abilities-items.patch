@@ -6,7 +6,7 @@
 diff --git a/host/gen4.c b/host/gen4.c
 --- a/host/gen4.c
 +++ b/host/gen4.c
-@@ -6859,7 +6859,7 @@ static gptr msg_group, item_group;   /* the port's text, and its items' names an
+@@ -6883,7 +6883,7 @@
  #include "tm_docs.h"
  static const struct { u32 key; const char* text; } short_docs[] = { SHORT_ABILITY_DOCS TM_DOCS };
  static const struct { u32 key; const char* text; } short_docs_gen7[] = { SHORT_ABILITY_DOCS_GEN7 };
@@ -15,7 +15,7 @@ diff --git a/host/gen4.c b/host/gen4.c
  {
      if (g7a_on())
          for (u32 k = 0; k < sizeof short_docs_gen7 / sizeof short_docs_gen7[0]; k++)
-@@ -6869,6 +6869,57 @@ static const char* text_of(u32 i)
+@@ -6898,6 +6898,57 @@
      return texts[i].text;
  }
  
@@ -71,20 +71,19 @@ diff --git a/host/gen4.c b/host/gen4.c
 +#endif
 +
  /* the added items' names and descriptions (gen6_items.h G6_ITEM_NAME, G6_ITEM_DOC: 0x400 and 0x500 past their rows, or
-  * 0x40000 and 0x50000 past a row from G6_LOW_ROWS on), and the Game Corner balls' and added TMs' (host/tmbag.h) */
- static int item_text(u32 key)
+  * 0x40000 and 0x50000 past a row from G6_LOW_ROWS on), the Game Corner balls' and added TMs' (tmbag.h),
+  * and the effort berries' descriptions (effortberries.h) */
 diff --git a/host/itemsprites.c b/host/itemsprites.c
 --- a/host/itemsprites.c
 +++ b/host/itemsprites.c
-@@ -81,10 +81,19 @@ static void slug_of(u32 item, char* out, size_t size)
-     if (!s && key) s = GSmsgGetGSchar(key);
+@@ -82,9 +82,18 @@
  #else
      gptr s = key ? GSmsgGetGSchar(key) : 0;
-+#endif
+ #endif
 +#ifdef __SWITCH__
 +    extern const char* colo_gen4_item_english(u32 message);   /* host/gen4.c */
 +    const char* en = colo_gen4_item_english(key);   /* (the port's own items' names are translated too) */
- #endif
++#endif
      int hyphen = 0;
 +#ifdef __SWITCH__
 +    for (u32 i = 0; (en || s) && i < 40 && n + 2 < size; i++) {

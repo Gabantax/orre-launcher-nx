@@ -300,11 +300,13 @@ int dexpacks_species(const char* path, const volatile int* quit, DexPackSpec** o
     const uint8_t* h = bad ? NULL : win_get(&w, 0, 16, 4096);
     if (!bad && (!h || memcmp(h, "CPKM", 4) || be32(h + 4) != 2)) bad = "it isn't a later generations file";
     uint32_t at = 0, size = 0;
+    int look = 0;   /* (own-3ds.bin, own-pbr.bin: no SPEC, the disc's own Pokémon's models in LOOK) */
     for (uint32_t c = 0, chunks = bad ? 0 : be32(h + 8), pos = 16; c < chunks && !at; c++) {   /* (SPEC: the first, in every file so far) */
         const uint8_t* t = win_get(&w, pos, 8, 4096);
         if (!t || be32(t + 4) > w.end - pos - 8) { bad = "it is cut short or damaged"; break; }
         const uint32_t len = be32(t + 4);
-        if (!memcmp(t, "SPEC", 4)) { at = pos + 8; size = len; }
+        look = !memcmp(t, "LOOK", 4);
+        if (look || !memcmp(t, "SPEC", 4)) { at = pos + 8; size = len; }
         pos += 8 + (pad4(len) <= w.end - pos - 8 ? pad4(len) : len);
     }
     if (!bad && !at) bad = "it has no Pokémon (no SPEC)";
@@ -318,14 +320,14 @@ int dexpacks_species(const char* path, const volatile int* quit, DexPackSpec** o
     uint32_t p = at + 4;
     for (uint32_t i = 0; !bad && i < count; i++) {   /* as read_spec: u16 species, base, name length, flags, the row, the name, six blobs */
         if (quit && *quit) { bad = "stopped"; break; }
-        const uint8_t* e = win_get(&w, p, 8 + ROW, 1024);
-        if (!e || be16(e + 4) > 64) { bad = "it is cut short or damaged"; break; }
-        s[i].id = be16(e); s[i].height = be16(e + 8 + 0x0a);
-        p += 8 + ROW + pad4(be16(e + 4) * 2u);
-        for (int a = 0; a < 6 && !bad; a++) {
+        const uint8_t* e = win_get(&w, p, look ? 4 : 8 + ROW, look ? 64 : 1024);   /* (LOOK: u16 species, u16 0, the two models) */
+        if (!e || (!look && be16(e + 4) > 64)) { bad = "it is cut short or damaged"; break; }
+        s[i].id = be16(e); s[i].height = look ? 0 : be16(e + 8 + 0x0a);
+        p += look ? 4 : 8 + ROW + pad4(be16(e + 4) * 2u);
+        for (int a = 0; a < (look ? 2 : 6) && !bad; a++) {
             /* (after a model the next length lies ~1 MB on: read just it; after the shiny model what is left of this one
              * and the next one's head lie together) */
-            const uint8_t* l = p <= stop ? win_get(&w, p, 4, a == 1 ? 512 : 52 << 10) : NULL;
+            const uint8_t* l = p <= stop ? win_get(&w, p, 4, look ? 64 : a == 1 ? 512 : 52 << 10) : NULL;
             const uint32_t len = l ? be32(l) : 0;
             if (!l || len > stop - p - 4) { bad = "it is cut short or damaged"; break; }
             if (a == 0) s[i].model = (DexBlob){ p + 4, len };

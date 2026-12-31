@@ -56,7 +56,8 @@ static int rz_can_apply(void)
 static void rz_summary(const TbRun* r, char* out, size_t n)
 {
     static const struct { int bit; const char* name; } OPT[] = {{1, "Starters"}, {2, "Shadow Pokémon"}, {4, "Trainers' Pokémon"}, {8, "Gifts"},
-        {16, "Similar strength"}, {32, "No legendaries"}, {128, "No repeats"}, {256, "First forms only"}, {64, "Pokémon packs"}};
+        {16, "Similar strength"}, {32, "No legendaries"}, {128, "No repeats"}, {256, "First forms only"},
+        {2048, "Item boxes through Gen 3"}, {4096, "Item boxes through Gen 4"}, {8192, "Item boxes through Gen 6"}, {64, "Pokémon packs"}};
     if (!r->options) { snprintf(out, n, "%s", TR("Normal game")); return; }
     size_t k = (size_t)snprintf(out, n, TRF("Seed %08X"), (unsigned)r->seed);
     const char* sep = " · ";

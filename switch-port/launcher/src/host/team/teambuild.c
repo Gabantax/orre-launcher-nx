@@ -1417,7 +1417,7 @@ int tb_card_commit(TbCard* c, char* why, size_t why_n)
 }
 
 /* ------------------------------------------------------------------ the randomizer's run (src/randomizer.js) */
-enum { RUN_MAGIC = 0x43524e44, RUN_VERSION = 1, RUN_CHECK = 0x5eedc01d, RUN_PARTS = 15, RUN_SHADOW = 2, RUN_GENS = 0x7f, RUN_FROZEN = 0xd2, RUN_PACK = 0x10000 };
+enum { RUN_MAGIC = 0x43524e44, RUN_VERSION = 1, RUN_CHECK = 0x5eedc01d, RUN_PARTS = 15 | 2048 | 4096 | 8192 /* (the item boxes, through Gen 3, 4 or 6) */, RUN_SHADOW = 2, RUN_GENS = 0x7f, RUN_FROZEN = 0xd2, RUN_PACK = 0x10000 };
 static uint8_t* run_stamp(uint8_t* plain, int xd)   /* where a save's stamp is; NULL past its end (a damaged table) */
 {
     const uint32_t at = xd ? xd_section(plain, 0x60) : 8 + 0x1df80;
@@ -2180,8 +2180,8 @@ static void import_finish(const TbData* d, TradeMon* p)
     }
 }
 
-/* one GBA Pokémon (80 bytes in a box, 100 in the party) as TradeMon; 0 when it can't be read at all */
-static void import_gba(const TbData* d, const uint8_t* raw, int len, TradeMon* p)
+/* one GBA Pokémon (80 bytes in a box, 100 in the party) as TradeMon; 0: a cleared slot that kept its IDs (bad eggs and wrong checksums stay, to be seen) */
+static int import_gba(const TbData* d, const uint8_t* raw, int len, TradeMon* p)
 {
     memset(p, 0, sizeof *p);
     const uint32_t pers = le32(raw), ot = le32(raw + 4), key = pers ^ ot;
@@ -2199,6 +2199,7 @@ static void import_gba(const TbData* d, const uint8_t* raw, int len, TradeMon* p
     static const int VERSION[16] = {0, 8, 9, 10, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11};
     const int region = language <= 8 ? LANG[language][0] : 0, lang = language <= 8 ? LANG[language][1] : 0;
     const int species = (int)le16(g), pp_bonuses = g[8];
+    if (!species && !(flags & 7) && sum == le16(raw + 0x1c)) return 0;
     p->xd = 0; p->species = species; p->rnd = pers;
     p->attest[0] = (uint8_t)VERSION[(origins >> 7) & 15]; p->attest[1] = 3; p->attest[2] = (uint8_t)region; p->attest[3] = (uint8_t)lang;
     p->met_location = m[1]; p->met_level = (int)(origins & 0x7f); p->ball = (int)((origins >> 11) & 15); p->ot_gender = (int)(origins >> 15); p->ot = ot;
@@ -2229,6 +2230,7 @@ static void import_gba(const TbData* d, const uint8_t* raw, int len, TradeMon* p
     p->event = (int)(ribbons >> 31);
     if (!in_range(species, 1, 251) && !in_range(species, 277, 411) && species != 412) p->invalid = 1;
     import_finish(d, p);
+    return 1;
 }
 
 /* ---- the file */
@@ -2246,8 +2248,8 @@ static void import_fill(const TbData* d, TbImportMon* m, const uint8_t* raw, int
 {
     memset(m, 0, sizeof *m);
     if (!(le32(raw) || le32(raw + 4))) return;
+    if (!import_gba(d, raw, len, &m->p)) return;
     m->present = 1;
-    import_gba(d, raw, len, &m->p);
     m->species = m->p.species; m->level = m->p.level; m->egg = m->p.egg; m->damaged = m->p.invalid;
     int n = 0;
     for (int i = 0; i < 10 && m->p.nick[i]; i++) m->name[n++] = m->p.nick[i] < 0x7f ? (char)m->p.nick[i] : '?';
@@ -2283,7 +2285,8 @@ TbImport* tb_import_open(const TbData* d, const char* file, char* why, size_t wh
     const int count = sb1[party_count_at] < 6 ? sb1[party_count_at] : 6;
     for (int i = 0; i < count; i++) {
         const uint8_t* raw = sb1 + party_at + i * 100;
-        if (le32(raw) || le32(raw + 4)) import_fill(d, &im->party[im->nparty++], raw, 100);
+        import_fill(d, &im->party[im->nparty], raw, 100);
+        im->nparty += im->party[im->nparty].present;
     }
     im->nbox = IMP_MAX_BOX;
     for (int b = 0; b < IMP_MAX_BOX; b++) {

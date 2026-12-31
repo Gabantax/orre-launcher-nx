@@ -324,7 +324,7 @@ static int read_member(const SeData* d, const Val* v, int shadow, SeMember* m)
     memset(m, 0, sizeof *m);
     m->ability = m->nature = m->gender = -1;
     if (!v || v->type < ARRAY) return 0;
-    const int species = whole(at_key(v, "species"), 1, 0xffff, 0), item = whole(at_key(v, "item"), 0, 0xffff, 0);
+    const int species = se_member_species(d, whole(at_key(v, "species"), 1, 0xffff, 0)), item = whole(at_key(v, "item"), 0, 0xffff, 0);
     if (!se_species(d, species)) return 0;
     m->species = (int16_t)species;
     m->item = (int16_t)(se_item(d, item) ? item : 0);

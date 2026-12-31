@@ -1,16 +1,14 @@
-<p align="center">
-  <img src="build/icon.svg" width="112" height="112" alt="">
-</p>
-
-<h1 align="center">Orre Launcher</h1>
+<h1 align="center">
+  <a href="docs/brand/"><img src="docs/brand/banner.png" width="100%" alt="Orre Launcher"></a>
+</h1>
 
 <p align="center"><strong>Pokémon Colosseum + XD</strong></p>
 
 <p align="center">
-  <a href="https://github.com/chasem-dev/colosseum-launcher/releases/latest"><img src="docs/download-button.svg" width="248" height="60" alt="Download Orre Launcher from the latest release"></a>&nbsp;&nbsp;<a href="https://discord.gg/pkVwBrSwsZ"><img src="docs/discord-button.svg" width="248" height="60" alt="Join the Pokémon Colosseum Port Discord server"></a>
+  <a href="https://github.com/chasem-dev/orre-launcher/releases/latest"><img src="docs/download-button.svg" width="248" height="60" alt="Download Orre Launcher from the latest release"></a>&nbsp;&nbsp;<a href="https://discord.gg/pkVwBrSwsZ"><img src="docs/discord-button.svg" width="248" height="60" alt="Join the Pokémon Colosseum Port Discord server"></a>
 </p>
 
-<img width="1512" height="943" alt="image" src="https://github.com/user-attachments/assets/a513d488-33c6-4249-9792-5fb9c79a0b1b" />
+<img src="docs/launcher.png" alt="Orre Launcher with Pokémon Colosseum ready to play and Pokémon XD available on the right">
 
 
 Orre Launcher (formerly Colosseum Launcher) sets up and plays the native PC port of Pokémon Colosseum, and of Pokémon XD: Gale of Darkness, on **Windows, macOS, and Linux**. The launcher guides you through setup, downloads the tools it needs, and gives you one big **Play** button when you're ready.
@@ -21,29 +19,31 @@ This is an unofficial fan project, not affiliated with Nintendo, Creatures, GAME
 
 ## Download
 
-**[Download Orre Launcher from the latest release](https://github.com/chasem-dev/colosseum-launcher/releases/latest)**
+**[Download Orre Launcher from the latest release](https://github.com/chasem-dev/orre-launcher/releases/latest)**
 
 | Your computer | Download |
 | --- | --- |
-| Windows | The `.exe` installer, or `Colosseum-Launcher-<version>-win-portable.exe` for the portable version |
-| Mac — Intel or Apple Silicon | `Colosseum-Launcher-<version>-mac-universal.dmg` |
-| Linux | The `.AppImage` |
+| Windows | `Orre-Launcher-Setup-<version>.exe`, or `Orre-Launcher-<version>-win-portable.exe` for the portable version |
+| Mac — Intel or Apple Silicon | `Orre-Launcher-<version>-mac-universal.dmg` |
+| Linux | `Orre-Launcher.AppImage` |
 
 The launcher requires a **64-bit computer** and an internet connection for setup. Required setup tools download automatically.
 
 ## Install
 
+**Upgrading from Colosseum Launcher?** Use the built-in updater on Stable or Beta, or install Orre Launcher in the same location. Your settings, games, saves and channel stay in place. Leave existing data folders with the old name alone. On Linux, keep the AppImage’s original name and location if you replace it by hand so Steam shortcuts still work.
+
 ### Windows
 
-Open the `.exe` installer and follow the steps, then open the launcher. Its files and shortcuts are still named Colosseum Launcher.
+Open the `.exe` installer and follow the steps, then open the launcher.
 
-**Portable version:** put `Colosseum-Launcher-<version>-win-portable.exe` in any folder, such as on a USB drive, and open it. Nothing is installed. The first time it runs, it creates a `Colosseum-Launcher-Portable` folder next to the `.exe` and keeps everything there: settings, setup files, build tools, the game, saves, and save backups. Portable versions don't update themselves: to update, put the new portable `.exe` in place of the old one, next to the same folder.
+**Portable version:** put `Orre-Launcher-<version>-win-portable.exe` in any folder, such as on a USB drive, and open it. Nothing is installed. The first time it runs, it creates an `Orre-Launcher-Portable` folder next to the `.exe` and keeps everything there: settings, setup files, build tools, the game, saves, and save backups. Portable versions don't update themselves: to update, put the new portable `.exe` in place of the old one, next to the same folder. If you already have `Colosseum-Launcher-Portable`, the launcher keeps using it. Keep the old executable’s filename if you have a Steam shortcut to it.
 
 ### Mac
 
 1. Double-click the `.dmg`.
-2. Drag **Colosseum Launcher.app** onto **Applications** in the window that opens.
-3. Eject the disk image, then open it from Applications.
+2. Drag **Orre Launcher.app** onto **Applications** in the window that opens.
+3. Eject the disk image, then open **Orre Launcher** from Applications. If you installed it by hand and both names appear, use the new app and update your Dock shortcut.
 
 ### Linux
 
@@ -110,6 +110,12 @@ With **Update automatically** on, launcher updates download by themselves and in
 
 Beta has the newest launcher and the newest game before they are released, and it is for testing, so it may break. Open **Settings → Launcher** and set **Launcher updates** to **Beta**. To leave, set it back to **Stable**. Portable launchers don't have this setting.
 
+### Add to the Linux app menu
+
+Open the AppImage, choose a game and click **▾** beside **Play** → **Add to app menu**. In KDE, open **Games** or search for the game's name. Repeat for the other game to give each its own shortcut. The game starts with your settings. If setup or an automatic update is needed, the launcher opens first.
+
+After moving the AppImage, open it from its new location and choose **Update app menu shortcut** in the same menu. **Remove from app menu** removes only that shortcut and its icon. These entries are per user and live in `$XDG_DATA_HOME/applications` (normally `~/.local/share/applications`).
+
 ### Add to Steam
 
 On Windows and Linux, **Add to Steam** on the main screen adds the game to your Steam library as a non-Steam game, with artwork from [SteamGridDB](https://www.steamgriddb.com), so it starts from Big Picture and Game Mode. The artwork is not part of the launcher: it downloads when you choose Add to Steam and is saved only in Steam's artwork folder. Steam closes for a moment while the launcher saves its shortcut. Your other non-Steam games stay as they are, and the launcher keeps a copy of Steam's list from before.
@@ -132,7 +138,7 @@ The launcher keeps your save location when you update or rebuild the game, and m
 
 You can keep more than one game of each. In the game, **New Game** asks where to save the new game: on a new save of its own, or over one of your saves (the game then asks, as always, before it overwrites one). **Continue** asks which save to play when there is more than one, and the game's own Continue screen then shows it. Each save is a memory card of its own: the first is `card-a`, as before, and the others `card-a-2`, `card-a-3` and so on beside it. The **Saves** tab lists them, with the trainer and party of each, and can choose the save the game plays next, start a new one with the next New Game, or delete one (backed up first). The automatic backups cover every save, since New Game can start over on any of them.
 
-The **Saves** tab backs up saves, opens the backup folder and restores a backup, backing up your current saves first. Backups, restoring, importing and exporting work on the save the game plays next. Backups are stored in **Colosseum Launcher Backups** in your home folder.
+The **Saves** tab backs up saves, opens the backup folder and restores a backup, backing up your current saves first. Backups, restoring, importing and exporting work on the save the game plays next. New installations store backups in **Orre Launcher Backups** in your home folder. If **Colosseum Launcher Backups** already exists, the launcher keeps using it.
 
 To carry on from a save you played in Dolphin, export it as a `.gci` file (North American version), then drop it on **Import a Dolphin save** in the **Saves** tab. Your current saves are backed up first, and the `.gci` file is left as it is.
 
@@ -213,7 +219,7 @@ The launcher sends nothing personal. Every 10 minutes it checks in with the onli
 
 ## Need help?
 
-Open the activity log with **Activity log** in the status bar, choose **Copy log**, and [open an issue](https://github.com/chasem-dev/colosseum-launcher/issues/new/choose) with it. Crash reports are kept in `colo-port/crashes` in your state folder (`%LOCALAPPDATA%` on Windows, `~/.local/state` elsewhere).
+Open the activity log with **Activity log** in the status bar, choose **Copy log**, and [open an issue](https://github.com/chasem-dev/orre-launcher/issues/new/choose) with it. Crash reports are kept in `colo-port/crashes` in your state folder (`%LOCALAPPDATA%` on Windows, `~/.local/state` elsewhere).
 
 ## Credits
 
@@ -268,6 +274,8 @@ See [docs/build-tools.md](docs/build-tools.md).
 Every game version builds in a folder of its own, so a build keeps what it compiled for the next. The game's units go through the port's `tools/unit_cache.py`, keyed on the preprocessed source, flags, symbol tables and tool versions, and the renderer through `ccache`. Results name no path of the build, so they hold in any folder. They live in `compiler-cache` in the launcher's data folder, trimmed to about 2.5 GB, and **Free up space** clears them. A failed build through them is tried once without. **Game build** keeps the same caches between CI runs (`COLO_COMPILER_CACHE_DIR`). A pull request or Beta also skips the build on a system where the exact same inputs already built and started: the game's pins, the tools, the launcher code that builds it and the workflow. Beta's game version names the day, so Beta still builds on each system once a day. Weekly runs and releases always build.
 
 ### Versions and releases
+
+The displayed name comes from `productName` in `package.json`. Keep the original package name, app ID, Linux desktop ID and Mac signing identity so existing installations can update in place. Stable and Beta use the same profile. The launcher checks for earlier data folders before taking the single-instance lock.
 
 Every push to `main` also rebuilds the Beta (`refresh-beta.yml`, `build.yml`), which checks hourly for new commits on the port's branch. Beta builds Colosseum and Pokémon XD from that branch's newest commit, each with the decomp the commit names in its `tools/ci/linux-build.sh` (`DECOMP_REF` and `XD_DECOMP_REF`), so a room for both games pairs them. A pull request becomes a preview when **Build launcher** is run by hand with its number. **Game source** under Manage game builds from another port or decomp for testing.
 

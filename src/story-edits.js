@@ -707,6 +707,10 @@ function normalizeMember(input, data, { shadow = 0 } = {}) {
   const lenient = Boolean(laterOf(data).partial), knows = (set, id) => set.has(id) || (lenient && id > 0);
   let species = int(input.species, 1, 0xffff, 0);
   if (typeof input.pack === 'string' && packs.has(input.pack)) species = packs.get(input.pack);
+  // Older XD teams used the disc's Bonsly and Munchlax slots, which have no National Dex number.
+  // Use the Generation 4 rows for both, just as storyLaterLists does for new edits.
+  else if (data.game === 'xd' && species === 413) species = 466;
+  else if (data.game === 'xd' && species === 414) species = 474;
   if (!knows(known.species, species)) return null;
   const moveIds = { has: id => knows(known.moves, id) }, itemIds = { has: id => knows(known.items, id) };
   const moves = Array.from({ length: 4 }, (_, i) => {

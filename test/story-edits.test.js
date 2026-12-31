@@ -105,6 +105,28 @@ test('XD: an added Pokémon goes in a row past the deck\'s, and a Shadow Pokémo
   assert.equal(random[0x1f] & 0x80, 0x80, 'a random nature rolls the rest');
 });
 
+test('XD: older saved and shared teams use the playable Generation 4 rows for Bonsly and Munchlax', () => {
+  const team = [{ row: 205, ...member() }, { row: 9, shadow: 3, ...member({ species: 4 }) }, null, null, null, null];
+  const data = { ...coloData(), game: 'xd', raw: new Map([['1:205', Buffer.alloc(0x20)], ['1:9', Buffer.alloc(0x20)]]),
+    trainers: [{ key: '1:12', deck: 1, index: 12, team }], shadows: { 3: { id: 3, rows: [9], member: team[1] } },
+    decks: { 1: { count: 823 } }, later: { species: [466, 474].map(id => ({ id, generation: 4, available: true })), moves: [], items: [] } };
+  const old = { trainers: { '1:12': [member({ species: 413 }), { shadow: 3 }, null, null, null, null] },
+    shadows: { 3: member({ species: 414 }) } };
+  const saved = se.normalizeVersion(old, data);
+  const imported = se.importVersion(se.exportVersion(old, 'xd'), data);
+  for (const version of [saved, imported]) {
+    assert.equal(version.trainers['1:12'][0]?.species, 466);
+    assert.equal(version.shadows[3]?.species, 474);
+    const { text } = se.compileEdits(data, version);
+    assert.match(text, /^row 1 205 01d2/im);
+    assert.match(text, /^row 1 9 01da/im);
+  }
+  const off = { ...data, later: { ...data.later, species: [{ id: 466 }, { id: 474 }] } };
+  const skipped = se.compileEdits(off, se.normalizeVersion(old, off));
+  assert.equal(skipped.skipped.pokemon, 2);
+  assert.doesNotMatch(skipped.text, /^(team|row|shadow|dark) /m);
+});
+
 // Your run: the game's files of the trainers' Pokémon as it battles them (host/randomizer.c write_story_teams)
 const hexRow = (size, fill) => { const row = Buffer.alloc(size); fill(row); return row.toString('hex'); };
 test('Your run, Colosseum: the game\'s rows over the disc\'s, Pokémon Difficulty adds and extra Shadow Pokémon included', () => {

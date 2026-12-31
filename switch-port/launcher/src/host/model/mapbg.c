@@ -13,6 +13,7 @@
  * - title-models.bin: the game's own title cast (titlemodels.c). One file, kept.
  * - packs-index.bin: the generations file's Pokémon, heights and model places (dexpacks_species), keyed by that file's
  *   name, size and time: indexing it again costs 951 reads (25 MB) on the SD card. One file, overwritten when the file changes.
+ * - looks-index.bin: the same of the file with the disc's own Pokémon's other models (mapbg_looks).
  * - title/<national>.bin: a party Pokémon's model (and the stand-in's, Ditto), made from the disc. After each new cast of a
  *   save's party (on the cast's thread, once its models are all made and written) every title/<n>.bin of this disc that
  *   is not in that cast is removed (title_cache_clean), so the folder holds the shown party only, not every Pokémon ever
@@ -49,7 +50,7 @@ typedef struct { float tx, ty, tz, dist, high, turn, sway, rise; } Shot;   /* sw
 /* one of the title's cast: titlemodels.c's actor, its feet `right` and `ahead` of the title's (tx, tz) as its camera
  * sees it (before its sway), on the map's ground (`lift` above it: a hovering one, which bobs), so tall, turned from
  * facing that camera by `face` (radians, + to its left) */
-typedef struct { int actor; float right, ahead, tall, lift, face; } Star;
+typedef struct { int actor; float right, ahead, tall, lift, face; int own; } Star;   /* own: its species when it is a Pokémon other models are made of (mapbg_looks) */
 typedef struct {
     const char* file; uint32_t id;      /* the map's model (type 1) in its archive */
     Shot menu, title;
@@ -60,7 +61,7 @@ typedef struct {
 static const Place PLACES[2] = {
     {"S1_out.fsys", 0x00e20200,                                  /* the Outskirt Stand: the locomotive diner, its ramp, the desert */
      {-18, 8, -28, 150, 75, 1.72f, -0.1f}, {22, 14, 30, 46, -7, 2.2f, -0.22f, 0},   /* (the menus look down from the upper right on the diner's front; the title swings right and up round the cast, the diner behind them: always on its front side) */
-     {{0, -5, 0, 18, 0, 0.25f}, {1, -13, -3, 8.5f, 0, -1.3f}, {2, 3.5f, -3.5f, 9, 0, 0.8f}}, 3,   /* Wes a little left, Umbreon and Espeon close at his sides */
+     {{0, -5, 0, 18, 0, 0.25f}, {1, -13, -3, 8.5f, 0, -1.3f, 197}, {2, 3.5f, -3.5f, 9, 0, 0.8f, 196}}, 3,   /* Wes a little left, Umbreon and Espeon close at his sides */
      0, 3},   /* (right of the ramp, on the open sand) */
     {"M5_out.fsys", 0x153b0200,                                  /* the Pokémon HQ Lab and its grounds */
      {13, 8, -9, 165, 80, 3.0f, 0.13f}, {20.0f, 13, 20.0f, 42, -5, 2.9f, 0.03f, 0},
@@ -130,6 +131,7 @@ typedef struct {
     /* a later generation's Pokémon (what PACK_WHAT + its species): its model from the generations file; the stand-in's
      * model (malloc'd, copied for each use) for one whose model can't be made or doesn't load */
     char job_gens[300];                              /* (the job's copy of mapbg_generations') */
+    char job_looks[300], now_looks[300];             /* mapbg_looks' file: the job's copy, the shown cast's */
     unsigned char* stand; size_t stand_size; int stand_what;
 } Cast;
 static Cast cast_[2] = {{.nforced = -1}, {.nforced = -1}};
@@ -230,9 +232,9 @@ static void drop_payloads(void)
 static int cast_quitting(void) { return __atomic_load_n(&cast.quit, __ATOMIC_ACQUIRE); }
 /* the save's party (eggs and empty slots left out): a disc Pokémon as its national number, one of a later generation (not
  * on the disc: the generations file's, sd-extras.js) as minus its species (Colosseum's numbers, as tb_save_read gives
- * both games', and as the generations files have them); how many. *hero: the hero it is stamped with (tb_hero_stamp),
+ * both games', and as the generations files have them); how many. species: each one's in Colosseum's numbers. *hero: the hero it is stamped with (tb_hero_stamp),
  * -1 when there is no save */
-static int party_of(const char* save, int xd, const int32_t* national_of, int* out, int* hero)
+static int party_of(const char* save, int xd, const int32_t* national_of, int* out, int* species, int* hero)
 {
     TbSave sv;
     char why[160];
@@ -246,6 +248,7 @@ static int party_of(const char* save, int xd, const int32_t* national_of, int* o
             if (!m->species || m->egg) continue;
             const int own = tb_species_in_game(xd, m->species);   /* (the disc's index has the game's own numbers: XD's are two on from 413) */
             const int national = own > 0 && own < DEX_IDS ? national_of[own] : 0;
+            species[n] = m->species;
             out[n++] = national > 0 ? national : -m->species;
         }
     }
@@ -304,6 +307,7 @@ static int title_cache_clean(const char* dir, uint64_t disc, const int* keep, in
 }
 
 static char gens_dir[300];   /* mapbg_generations' folder ("" none) */
+static char looks_file[2][300];   /* mapbg_looks' file of each game ("" none) */
 enum { PACK_WHAT = 100000 };   /* a member's `what` for species s of a generations file: PACK_WHAT + s (a form is a species of its own there) */
 #define STAND_IN 132           /* Ditto, the stand-in; Pikachu when its model can't be made */
 #define STAND_IN2 25
@@ -313,12 +317,14 @@ static const char* file_name(const char* path) { const char* b = strrchr(path, '
  * any has them). A species keeps its number in every file (sd-extras.js: Turtwig 413, Victini 520, whichever generations
  * a file holds), so the save's number finds its model in it whatever the game's settings chose. 1, or 0 with why. */
 typedef struct { DexPacks file; DexPackSpec* s; int n; } PackIdx;   /* (file: only its path, for dexpacks_blob) */
-static int packs_open(PackIdx* pk, const char* folder, char* why, size_t ws)
+/* (file: this one, not the fullest of folder) */
+static int packs_open(PackIdx* pk, const char* file, const char* folder, char* why, size_t ws)
 {
     const Uint64 at = SDL_GetTicks64();
     char best[600], w[160];
     int reads = 0, kept = 1;
-    if (!mapbg_packs_pick(folder, best, sizeof best)) { snprintf(why, ws, "no generations file in %.120s", folder[0] ? folder : "(none set)"); return 0; }
+    if (file) snprintf(best, sizeof best, "%s", file);
+    else if (!mapbg_packs_pick(folder, best, sizeof best)) { snprintf(why, ws, "no generations file in %.120s", folder[0] ? folder : "(none set)"); return 0; }
     const char* name = file_name(best);
     if (strlen(best) >= sizeof pk->file.path) { snprintf(why, ws, "%.80s: its path is too long", name); return 0; }
     memcpy(pk->file.path, best, strlen(best) + 1);
@@ -327,12 +333,12 @@ static int packs_open(PackIdx* pk, const char* folder, char* why, size_t ws)
     else colo_log("mapbg: %s indexed in %d ms (%d Pokémon, %d reads)%s\n", name, (int)(SDL_GetTicks64() - at), pk->n, reads, kept ? "" : ", not kept (the SD card?)");
     return 1;
 }
-/* species s's model of the generations file (a dexmodel payload, malloc'd) and its Pokédex height (*metres, 0 unknown):
+/* species s's model of the generations file (from: of that file) (a dexmodel payload, malloc'd) and its Pokédex height (*metres, 0 unknown):
  * NULL with why. *state: 0 the file not opened yet, 1 open (pk), -1 none (*fail says why). */
-static unsigned char* pack_model(PackIdx* pk, int* state, char* fail, size_t fs, int s, float* metres, size_t* size, char* why, size_t ws)
+static unsigned char* pack_model(PackIdx* pk, int* state, const char* from, char* fail, size_t fs, int s, float* metres, size_t* size, char* why, size_t ws)
 {
     *metres = 0;
-    if (!*state) *state = packs_open(pk, cast.job_gens, fail, fs) ? 1 : -1;
+    if (!*state) *state = packs_open(pk, from, cast.job_gens, fail, fs) ? 1 : -1;
     if (*state < 0) { snprintf(why, ws, "%.150s", fail); return NULL; }
     const DexPackSpec* m = NULL;
     for (int i = 0; i < pk->n && !m; i++) if (pk->s[i].id == s) m = &pk->s[i];
@@ -395,14 +401,18 @@ static void* cast_reader(void* arg)
     TitleSet set;
     char why[160] = "";
     if (!titlemodels_load(bg.xd, bg.iso, bg.dir, &set, &cast.quit, why, sizeof why)) { colo_log("mapbg: no cast on the title: %s\n", why); goto out; }
-    int party[TB_PARTY], n = 0, save_hero = -1;
+    int party[TB_PARTY], species_of[TB_PARTY] = {0}, n = 0, save_hero = -1;   /* (species_of: 0 in the test's party, then the national number up to 251) */
+    PackIdx lk;   /* (mapbg_looks' file: read at the first Pokémon that wants it) */
+    int lk_state = 0, looks = 0;
+    char lk_fail[160] = "";
+    memset(&lk, 0, sizeof lk);
     DexDisc* dx = NULL;   /* (opened only for what the cache doesn't have) */
     const uint64_t disc = bake_disc_key(bg.iso);
     BakeSet index = {0};
     if (cast.nforced >= 0 || cast.save[0]) {
         if (!mapbg_pokedex_index(bg.iso, bg.dir, disc, &dx, &index, why, sizeof why)) colo_log("mapbg: no party on the title: %s\n", why);
         else if (cast.nforced >= 0) { n = cast.nforced; memcpy(party, cast.forced, sizeof party); }
-        else n = party_of(cast.save, bg.xd, (const int32_t*)index.data[0], party, &save_hero);
+        else n = party_of(cast.save, bg.xd, (const int32_t*)index.data[0], party, species_of, &save_hero);
     }
     cast.party = n > 0;
     /* the hero Customize says the story is played as, in its colours (the game's own when it is that one, as it is) */
@@ -433,6 +443,18 @@ static void* cast_reader(void* arg)
         for (int i = 0; i < n && !cast_quitting(); i++) {
             size_t size = 0;
             if (party[i] > 0) {   /* the disc's own */
+                const int own = species_of[i] ? species_of[i] : party[i] <= 251 ? party[i] : 0;
+                if (cast.job_looks[0] && own) {   /* with the model Pokémon models says, else the disc's */
+                    float none;
+                    unsigned char* p = pack_model(&lk, &lk_state, cast.job_looks, lk_fail, sizeof lk_fail, own, &none, &size, why, sizeof why);
+                    if (p) {
+                        looks++;
+                        cast.metres[cast.np] = party[i] < DEX_IDS ? tall[party[i]] : 0;
+                        cast.payload[cast.np] = p; cast.size[cast.np] = size; cast.what[cast.np++] = PACK_WHAT + own;
+                        continue;
+                    }
+                    colo_log("mapbg: #%d on the title with the disc's model: %s\n", party[i], why);
+                }
                 unsigned char* p = title_model(disc, &dx, party[i], &size, why, sizeof why);
                 if (!p) { colo_log("mapbg: #%d left off the title: %s\n", party[i], why); continue; }
                 cast.metres[cast.np] = party[i] < DEX_IDS ? tall[party[i]] : 0;
@@ -443,7 +465,7 @@ static void* cast_reader(void* arg)
             const int species = -party[i];
             float metres = 0;
             const Uint64 at = SDL_GetTicks64();
-            unsigned char* p = pack_model(&pk, &pk_state, pk_fail, sizeof pk_fail, species, &metres, &size, why, sizeof why);
+            unsigned char* p = pack_model(&pk, &pk_state, NULL, pk_fail, sizeof pk_fail, species, &metres, &size, why, sizeof why);
             const int took = (int)(SDL_GetTicks64() - at);   /* (the file's index the first time, then the model read and converted) */
             if (!cast.stand) {   /* (kept for a model that doesn't load on the GPU, too) */
                 const Uint64 st = SDL_GetTicks64();
@@ -474,9 +496,18 @@ static void* cast_reader(void* arg)
         for (int s = 0; s < pl->nstars; s++) {
             const int a = pl->star[s].actor;
             if (!set.payload[a]) continue;
+            if (cast.job_looks[0] && pl->star[s].own) {
+                size_t size = 0;
+                float none;
+                unsigned char* p = pack_model(&lk, &lk_state, cast.job_looks, lk_fail, sizeof lk_fail, pl->star[s].own, &none, &size, why, sizeof why);
+                if (p) { free(set.payload[a]); set.payload[a] = p; set.size[a] = size; looks++; }
+                else colo_log("mapbg: the title's #%d with the disc's model: %s\n", pl->star[s].own, why);
+            }
             cast.payload[cast.np] = set.payload[a]; cast.size[cast.np] = set.size[a]; cast.what[cast.np++] = s;
             set.payload[a] = NULL;
         }
+    if (lk_state > 0) free(lk.s);
+    if (looks) colo_log("mapbg: %d of the title's Pokémon with the models of %s\n", looks, file_name(cast.job_looks));
     size_t bytes = 0;
     for (int i = 0; i < cast.np; i++) bytes += cast.size[i];
     colo_log("mapbg: the title's cast (%s, %d) made in %d ms (%s, %.1f MB)\n", cast.party ? "the save's party" : "the game's own", cast.np,
@@ -524,6 +555,7 @@ static void cast_start(void)
     cast_stop();
     cast.job_mk = cast.hero_mk; cast.job_n = cast.hero_n;   /* (the job's own copy: the launcher may say another meanwhile) */
     snprintf(cast.job_gens, sizeof cast.job_gens, "%s", gens_dir);
+    snprintf(cast.job_looks, sizeof cast.job_looks, "%s", looks_file[bg.xd]);
     memcpy(cast.job_spec, cast.hero_spec, cast.hero_n);
     cast.quit = 0; cast.done = 0;
     pthread_attr_t a;
@@ -849,8 +881,8 @@ static int cast_poll(SDL_Renderer* ren, const Place* pl, const WarmTo* wt)
         const long long stamp = stat(cast.save, &st) ? 0 : (long long)st.st_mtime * 1000003 + st.st_size;
         if (stamp != cast.stamp) { cast.stamp = stamp; cast_start(); return 1; }
     }
-    /* another hero (or its colours) asked for: the cast again, once the one being made is up (never a job joined here) */
-    if (!cast.on && !cast.loading && (cast.hero_n != cast.job_n || cast.hero_mk.key != cast.job_mk.key || cast.hero_mk.make != cast.job_mk.make ||
+    /* another hero (or its colours), or other models for the Pokémon (mapbg_looks), asked for: the cast again, once the one being made is up (never a job joined here) */
+    if (!cast.on && !cast.loading && (strcmp(cast.job_looks, looks_file[bg.xd]) || cast.hero_n != cast.job_n || cast.hero_mk.key != cast.job_mk.key || cast.hero_mk.make != cast.job_mk.make ||
                                       memcmp(cast.hero_spec, cast.job_spec, cast.hero_n))) {
         cast_start();
         return 1;
@@ -871,7 +903,7 @@ static int cast_poll(SDL_Renderer* ren, const Place* pl, const WarmTo* wt)
         /* the shown cast's model of the same Pokémon (or the same hero: only another's colours changed), taken over, not
          * uploaded again (tens of ms on the console) */
         int j = -1;
-        if (cast.party == cast.now_party && (!hero || cast.hero_key == cast.key_now))
+        if (cast.party == cast.now_party && (cast.party || hero || !strcmp(cast.job_looks, cast.now_looks)) && (!hero || cast.hero_key == cast.key_now))
             for (int k = 0; k < cast.n && j < 0; k++)
                 if (!cast.kept[k] && cast.now[k].m && cast.now[k].what == cast.what[i]) j = k;
         if (j >= 0) {
@@ -923,6 +955,7 @@ static int cast_poll(SDL_Renderer* ren, const Place* pl, const WarmTo* wt)
     memcpy(cast.now, cast.next, sizeof cast.now); cast.n = kept;
     memset(cast.next, 0, sizeof cast.next); cast.nnext = 0;
     cast.now_party = cast.party;
+    memcpy(cast.now_looks, cast.job_looks, sizeof cast.now_looks);
     cast.key_now = cast.hero_key;
     colo_log("mapbg: the title's cast is up (%d)%s\n", kept, bg.mode == BG_STILL ? ", on a still place" : "");
     return 1;
@@ -941,6 +974,7 @@ void mapbg_generations(const char* folder)
     snprintf(gens_dir, sizeof gens_dir, "%s", folder);
     for (int k = 0; k < 2; k++) { cast_[k].stamp = -1; cast_[k].checked = 0; }   /* (a save's cast made again at its next poll) */
 }
+void mapbg_looks(int xd, const char* file) { snprintf(looks_file[xd != 0], sizeof looks_file[0], "%s", file ? file : ""); }   /* (cast_poll sees a change) */
 int mapbg_cast_members(int* what, int max)
 {
     if (cast.on || cast.loading) return -1;

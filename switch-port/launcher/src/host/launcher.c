@@ -712,7 +712,7 @@ static int rand_run(unsigned* options_, unsigned* gens_)
 {
     unsigned options = 0, gens = 0;
     for (int i = 0; i < ld->nrand; i++)
-        if (row_on(ld->rand[i].id)) {
+        if (ld->rand[i].value ? !strcmp(row_value(ld->rand[i].id), ld->rand[i].value) : row_on(ld->rand[i].id)) {
             if (ld->rand[i].generation >= 4) {   /* a later one: only with its generation's Pokémon in the game */
                 char f[300], id[24];
                 snprintf(id, sizeof id, "generation%dPokemon", ld->rand[i].generation);

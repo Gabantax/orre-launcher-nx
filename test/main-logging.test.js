@@ -7,17 +7,24 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { createRequire } = require('node:module');
 
-function main(t, { platform = process.platform, childProcess } = {}) {
+function main(t, { platform = process.platform, childProcess, previous } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sms-main-log-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const paths = { appData: root, userData: previous ? path.join(root, 'Orre Launcher') : root };
+  if (previous) {
+    const folder = path.join(root, previous.folder);
+    fs.mkdirSync(folder);
+    fs.mkdirSync(paths.userData);
+    fs.writeFileSync(path.join(folder, 'preferences.json'), JSON.stringify(previous.saved));
+  }
   const filename = path.resolve(__dirname, '../src/main.js');
   const localRequire = createRequire(filename);
   const appEvents = {}, processEvents = {}, consoleEvents = {}, handlers = {}, copied = [];
   const electron = { ipcMain: { handle: (name, handler) => { handlers[name] = handler; } },
     clipboard: { writeText: text => copied.push(text) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} },
-    app: { requestSingleInstanceLock: () => true, commandLine: { appendSwitch() {} }, on: (name, handler) => { appEvents[name] = handler; },
-    whenReady: () => ({ then() {} }), getPath: () => root, getVersion: () => '0.0.0' },
+    app: { requestSingleInstanceLock: () => true, commandLine: { appendSwitch() {}, hasSwitch: () => false }, on: (name, handler) => { appEvents[name] = handler; },
+    whenReady: () => ({ then() {} }), getPath: key => paths[key] || root, setPath: (key, value) => { paths[key] = value; }, getVersion: () => '0.0.0' },
     screen: { getPrimaryDisplay: () => ({ scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }), getDisplayMatching: () => ({ scaleFactor: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }), on() {} } };
   electron.BrowserWindow = class {
     webContents = { send() {}, setWindowOpenHandler() {}, on: (name, handler) => { consoleEvents[name] = handler; } };
@@ -39,7 +46,29 @@ function main(t, { platform = process.platform, childProcess } = {}) {
     setTimeout, setInterval, module: { exports: {} } };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8') +
     '\nmodule.exports = { launch, capture, repairBuildTools, runToolScript, offerOpengl, loadConfig, state, getConfig: () => config, getOffer: () => openglOffer, getReportOffer: () => reportOffer, heldGameForPlay, heldGameError, getCloseGameOffer: () => closeGameOffer, checkDisc, getDiscNotice: () => discNotice, exclusive, createWindow, registerHandlers, log, logOutput, activityLog, makeSaveBackup, preparePlayPacks, teamDiscReady, setConfig: value => { config = value; }, saveLog: file => sessionLog.save(file, [...partialOutput.values()]) };', context, { filename });
-  return { ...context.module.exports, root, appEvents, processEvents, consoleEvents, handlers, copied };
+  return { ...context.module.exports, root, paths, appEvents, processEvents, consoleEvents, handlers, copied };
+}
+
+for (const [folder, channel] of [['colosseum-launcher', 'stable'], ['Colosseum Launcher', 'beta']]) {
+  test(`Orre Launcher reopens the existing ${channel} profile before reading preferences`, t => {
+    const saved = { game: 'xd', settings: { updateChannel: channel }, rom: 'original.iso',
+      games: { xd: { rom: 'xd.iso', completedSetup: true } }, installId: 'f75771b1-5a15-4797-bc42-937eb15bda93' };
+    const runtime = main(t, { previous: { folder, saved } });
+    const original = path.join(runtime.root, folder);
+    assert.equal(runtime.paths.userData, original);
+    assert.equal(runtime.paths.sessionData, original);
+    runtime.loadConfig();
+    const config = runtime.getConfig();
+    assert.equal(config.installId, saved.installId);
+    assert.equal(config.settings.updateChannel, channel);
+    assert.equal(config.game, 'xd');
+    assert.equal(config.completedSetup, true);
+    assert.equal(config.rom, 'xd.iso');
+    assert.equal(config.repo, path.join(original, 'game-xd'));
+    assert.equal(config.games.colosseum.rom, 'original.iso');
+    assert.equal(config.games.colosseum.repo, path.join(original, 'game'));
+    assert.equal(fs.existsSync(path.join(runtime.root, 'Orre Launcher', 'preferences.json')), false);
+  });
 }
 
 test('Copy log IPC copies the full session with live partial output, beyond the view limit', t => {
@@ -187,13 +216,13 @@ test('Steam\'s overlay in LD_PRELOAD reaches the game but not the launcher\'s ta
 
 test('Back up automatically off skips the launcher\'s own backups, with a log line, but not Back up saves', t => {
   const runtime = main(t);
-  // Backups go to ~/Colosseum Launcher Backups: os.homedir() is HOME, or USERPROFILE on Windows.
+  // Backups go to ~/Orre Launcher Backups: os.homedir() is HOME, or USERPROFILE on Windows.
   const home = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
   for (const key of Object.keys(home)) process.env[key] = runtime.root;
   t.after(() => { for (const [key, value] of Object.entries(home)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
   assert.equal(os.homedir(), runtime.root);
   const card = path.join(runtime.root, 'card-a');
-  const backups = path.join(runtime.root, 'Colosseum Launcher Backups');
+  const backups = path.join(runtime.root, 'Orre Launcher Backups');
   fs.mkdirSync(card);
   fs.writeFileSync(path.join(card, 'GMSE01.dat'), 'progress');
   const made = () => fs.existsSync(backups) ? fs.readdirSync(backups).length : 0;

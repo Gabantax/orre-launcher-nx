@@ -13,7 +13,8 @@ const savePokemon = require('./save-pokemon');
 // What can change, as the game's stamp holds it.
 const OPTIONS = { randomizerStarters: 1, randomizerShadow: 2, randomizerTrainers: 4, randomizerGifts: 8, randomizerSimilar: 16, randomizerNoLegendaries: 32,
   randomizerPacks: 64, randomizerNoRepeats: 128, randomizerBaseForms: 256 };
-const PARTS = 15;
+const ITEM_TIERS = { 3: 2048, 4: 4096, 6: 8192 };
+const PARTS = 15 | ITEM_TIERS[3] | ITEM_TIERS[4] | ITEM_TIERS[6];
 const PACKS = 64;   // Pokémon packs' own Pokémon too (src/pokemon-packs.js)
 // No evolution family twice among the starters and Shadow Pokémon, or in a trainer's team; and starters and Shadow
 // Pokémon only of a first form. Options from 256 on are the stamp's byte 7.
@@ -73,6 +74,7 @@ function normalizeSeed(input) {
 // So are Pokémon packs' Pokémon, which count only when there are some.
 function normalize(input = {}) {
   const settings = { randomizer: Boolean(input.randomizer), randomizerSeed: normalizeSeed(input.randomizerSeed),
+    randomizerItemGeneration: Object.hasOwn(ITEM_TIERS, input.randomizerItemGeneration) ? Number(input.randomizerItemGeneration) : 0,
     randomizerStarters: input.randomizerStarters !== false, randomizerShadow: input.randomizerShadow !== false,
     randomizerTrainers: Boolean(input.randomizerTrainers), randomizerGifts: Boolean(input.randomizerGifts),
     randomizerSimilar: input.randomizerSimilar !== false, randomizerNoLegendaries: Boolean(input.randomizerNoLegendaries),
@@ -107,8 +109,9 @@ const hasGen7 = (settings, gen7Randomizer) => Boolean(settings.randomizerGen7 &&
 // as it is when a pack is added later. noRepeats and baseForms: the game knows those options (a game before them would
 // keep only the first eight bits). spread: the game spreads similar strength's choices (SPREAD); a save keeps how its
 // run was made.
-function plannedRun(settings, { laterGenerations = false, gen6Randomizer = false, gen7Randomizer = false, packPokemon = false, noRepeats = false, baseForms = false, spread = false, fullBand = false } = {}) {
+function plannedRun(settings, { laterGenerations = false, gen6Randomizer = false, gen7Randomizer = false, packPokemon = false, noRepeats = false, baseForms = false, spread = false, fullBand = false, itemBoxes = false } = {}) {
   let options = flags(settings, OPTIONS) & (packPokemon ? ~0 : ~PACKS) & (noRepeats ? ~0 : ~NO_REPEATS) & (baseForms ? ~0 : ~BASE_FORMS);
+  if (itemBoxes) options |= ITEM_TIERS[settings.randomizerItemGeneration] || 0;
   if (options & OPTIONS.randomizerSimilar) {
     if (fullBand) options |= SPREAD | FULL_BAND;
     else if (spread) options |= SPREAD;
@@ -264,6 +267,9 @@ function generationNames(generations) {
 function runSummary(run, gameId = 'colosseum') {
   if (!run) return 'Normal game';
   const on = OPTION_NAMES.filter(([key]) => run.options & OPTIONS[key]).map(([key, name]) => optionName(key, name, gameId));
+  for (const [tier, bit] of Object.entries(ITEM_TIERS)) {
+    if (run.options & bit) on.push(`Item boxes through Gen ${tier}`);
+  }
   if (run.options & PACKS) on.push('Pokémon packs');
   const gens = generationNames(run.generations);
   return [`Seed ${run.seed}`, on.join(', '), gens.join(', ')].filter(Boolean).join(' · ');

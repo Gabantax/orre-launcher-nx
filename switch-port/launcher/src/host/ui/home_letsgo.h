@@ -303,12 +303,7 @@ static void lg_settings(float age)
     lg_card(40, 562, 1200, 108, 24, C->sheet, 240);
     if (where[0]) nui_head(F_BODY, 64, 574, C->title, 255, LEFT, where, 0);
     if (help) {
-        const float h = text_wrap(F_LABEL, 0, 0, 1150, 0, 0, help, 0);
-        const int font = h <= 40 ? F_LABEL : F_BODY;
-        SDL_Rect clip = {40, 598, 1200, 68};
-        SDL_RenderSetClipRect(ren, &clip);
-        text_wrap(font, 64, 600, 1150, C->text, 255, help, 1);
-        SDL_RenderSetClipRect(ren, NULL);
+        help_draw(F_LABEL, 64, 600, 1150, 66, C->text, help);
     }
 }
 

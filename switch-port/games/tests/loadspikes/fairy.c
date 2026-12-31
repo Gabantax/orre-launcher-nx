@@ -1,6 +1,6 @@
 /* Gate test of port patch 175-host-switch-fairy-picture-runs (tests/loadspikes/run.sh builds it twice, types.c as
  * patched and as it was, for Colosseum and for XD, with the real Inter font, host/hdfont.c). Every name of the Fairy
- * type, big and small, at picture()'s sizes (FAIRY_NOISE: random ink instead of the font, to its edges); each texture (header and texels) goes to stdout for run.sh to compare. */
+ * type, big and small, at picture()'s sizes, and the target choice's nameplates (FAIRY_NOISE: random ink instead of the font, to its edges); each texture (header and texels) goes to stdout for run.sh to compare. */
 #include "types.c"
 #include <stdarg.h>
 #include <sys/mman.h>
@@ -32,22 +32,29 @@ int colo_hdfont_text(const char* utf8, float height, u8* out, int w, int h, int 
 
 int main(void)
 {
-    for (size_t k = 0; k < sizeof NAMES / sizeof NAMES[0]; k++)
-        for (int small = 0; small < 2; small++) {
+    /* (the target choice's nameplates: every type's colour, a short, a long and an accented name; drawn at 4x, hd) */
+    static const char* const PLATES[] = { "ICE", "ELECTRIC", "K\xC3\x84" "FER" };
+    const size_t names = sizeof NAMES / sizeof NAMES[0], plates = FAIRY_TYPES * sizeof PLATES / sizeof PLATES[0];
+    for (size_t n = 0; n < names * 2 + plates; n++) {
+            const int hd = n >= names * 2, small = !hd && (n & 1);
+            const size_t k = hd ? 0 : n / 2, plate = hd ? n - names * 2 : 0;
             u16 w, h;
-            picture_size(small, &w, &h);
+            if (hd) { w = TARGET_W * SCALE; h = TARGET_H * SCALE; } else picture_size(small, &w, &h);
             tex_size = TEX_HEAD + ((w + 3) & ~3u) * ((h + 3) & ~3u) * 4;
+            if (hd) low_used = 0;
+            const u32 type = (u32)plate % FAIRY_TYPES;
+            gptr t = hd ? make_picture(TARGET_W, TARGET_H, COLO_XD ? 4 : 6.75f, PLATES[plate / FAIRY_TYPES], 8.5f, type, 1)
 #if COLO_XD
-            gptr t = small ? make_picture(w, h, 4.0f, NAMES[k].small, 11.0f) : make_picture(w, h, 7.0f, NAMES[k].label, 11.0f);
+                : make_picture(w, h, small ? 4 : 7, small ? NAMES[k].small : NAMES[k].label, 11, T_FAIRY, 0);
 #else
-            gptr t = small ? make_picture(w, h, 4.0f, NAMES[k].small, 10.0f) : make_picture(w, h, 12.0f, NAMES[k].label, 15.0f);
+                : make_picture(w, h, small ? 4 : 12, small ? NAMES[k].small : NAMES[k].label, small ? 10 : 15, T_FAIRY, 0);
 #endif
             if (!t) { fprintf(stderr, "fairy: no picture\n"); return 1; }
             /* (a picture with no ink at all would pass for any change: the name must have been drawn) */
             const u8* p = (const u8*)G(t + TEX_HEAD);
             u32 dark = 0;
             for (u32 i = 0; i + 64 <= tex_size - TEX_HEAD; i += 64) for (int j = 0; j < 16; j++) dark += p[i + 32 + j * 2] < 60;
-            if (!dark) { fprintf(stderr, "fairy: %s has no dark texels\n", NAMES[k].label); return 1; }
+            if (!dark && !hd) { fprintf(stderr, "fairy: %s has no dark texels\n", NAMES[k].label); return 1; }
         }
     return 0;
 }

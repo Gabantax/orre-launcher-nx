@@ -32,6 +32,29 @@ function tables() {
 
 const noTarget = () => { throw new Error('no evolutions here'); };
 
+test('party previews notice edits inside an existing pack without reading the model', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pack-stamp-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const entry = path.join(root, 'moon', 'moonfang');
+  fs.mkdirSync(entry, { recursive: true });
+  const write = (name, bytes) => fs.writeFileSync(path.join(entry, name), bytes);
+  write('pokemon.json', '{"base":"Umbreon","name":"Moonfang"}');
+  write('body.png', 'first');
+  write('model.pkx', Buffer.alloc(0x140));
+  const stamp = () => packs.previewStamp(root);
+  const before = stamp();
+  assert.equal(stamp(), before);
+  write('pokemon.json', '{"base":"Umbreon","name":"Nova"}');
+  const renamed = stamp();
+  assert.notEqual(renamed, before);
+  write('body.png', 'updated');
+  const repainted = stamp();
+  assert.notEqual(repainted, renamed);
+  fs.mkdirSync(path.join(root, 'moon', 'another'));
+  fs.writeFileSync(path.join(root, 'moon', 'another', 'pokemon.json'), '{}');
+  assert.notEqual(stamp(), repainted);
+});
+
 test('a Pokémon starts as its base and changes what its pokemon.json says', () => {
   const game = tables();
   const built = packs.buildRow({ base: 'umbreon', name: 'Moonfang', types: ['Dark', 'Ghost'], abilities: ['Levitate'],
@@ -461,6 +484,32 @@ function lucario(game) {
     images: { body: null, face: null }, icon: null, cry: { rate: 32000, samples: new Int16Array(4), wav: Buffer.from('cry') } };
 }
 
+test('reloading custom evolutions keeps cached generation rows and overflow evolutions intact', () => {
+  const game = tables(), cached = lucario(game), untouched = { id: 475 };
+  const preview = level => {
+    const bytes = Buffer.from([4, 0, 0, level, 4, 76]);
+    const custom = level ? [{ evolvesFrom: [{ from: cached.id, bytes }] }] : [];
+    const pokemon = packs.previewEvolutionRows([cached, untouched], custom);
+    packs.ownRows(game, { ownSpecies: [] }, pokemon, custom);
+    assert.equal(pokemon[1], untouched);
+    assert.equal(pokemon[0].images, cached.images);
+    return pokemon[0];
+  };
+  const first = preview(35), changed = preview(60);
+  assert.equal(first.row.readUInt16BE(0x9e), 35);
+  assert.equal(changed.row.readUInt16BE(0x9e), 60);
+  assert.equal(changed.row[0xa2], 0);
+  assert.equal(preview(null).row[0x9c], 0);
+
+  // With all five slots taken, a pack adds its evolution to the overflow list instead.
+  for (let i = 0; i < 5; i++) cached.row[0x9c + 6 * i] = 1;
+  cached.more.evolutions.push(Buffer.from([4, 0, 0, 20, 4, 75]));
+  const levels = level => preview(level).more.evolutions.map(bytes => bytes.readUInt16BE(2));
+  assert.deepEqual(levels(35), [20, 35]);
+  assert.deepEqual(levels(60), [20, 60]);
+  assert.deepEqual(levels(null), [20]);
+});
+
 test('a pack takes all seven generations\' Pokémon: the ones the settings bring, as the game\'s own are', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packs-'));
   try {
@@ -523,6 +572,12 @@ test('packs are read from their folders; what is wrong is left out and said', ()
     writePack(root, 'empty', []);
     fs.mkdirSync(path.join(root, '..bad'), { recursive: true });
     const loaded = packs.loadPacks(root, tables(), { ids: { 'gone/old': 252 } });
+    const preview = packs.loadPacks(root, tables(), { ids: { 'gone/old': 252 } }, { preview: true });
+    assert.deepEqual(preview.problems, loaded.problems);
+    assert.deepEqual(preview.pokemon.map(each => each.id), loaded.pokemon.map(each => each.id));
+    assert.equal(preview.pokemon[1].assets.model, path.join(root, 'moon', 'moonfang', 'model.pkx'));
+    assert.deepEqual(preview.pokemon[1].images.body, png);
+    assert.equal(preview.pokemon[1].assets.body, undefined);
     assert.deepEqual(loaded.pokemon.map(each => [each.key, each.id, each.name]), [['moon/eclipse', 254, 'ECLIPSE'], ['moon/moonfang', 255, 'MOONFANG']]);
     const moonfang = loaded.pokemon[1];
     assert.equal(moonfang.packName, 'Moon Pack');
@@ -733,6 +788,32 @@ test('box icons go to the game in a chunk of their own', () => {
   assert.equal(packs.compile({ pokemon: [{ id: 254, ...built, assets: {} }] }).includes('ICON'), false, 'no chunk without an icon');
 });
 
+test('save and Pokédex previews skip reading converted models, game icons and cries', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packs-preview-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const folder = path.join(root, '387');
+  fs.mkdirSync(folder);
+  const built = { species: [{ id: 413, number: 387, generation: 4, spec: { base: 'Umbreon', name: 'Turtwig' } }], moves: [] };
+  const body = pokedex.png(2, 2, Buffer.alloc(16, 80));
+  for (const file of ['body.png', 'body-shiny.png', 'model.pkx', 'model-shiny.pkx', 'cry.wav', 'face.png'])
+    fs.writeFileSync(path.join(folder, file), body);
+  const read = fs.readFileSync, reads = [];
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (String(file).startsWith(folder)) reads.push(path.basename(file));
+    return read(file, ...rest);
+  });
+  const preview = mode => packs.generationPokemon(tables(), built, { modelsDirectory: root, listing: true, bodyOnly: mode === 'save' }).pokemon[0];
+  const save = preview('save');
+  assert.deepEqual(reads, ['body.png', 'body-shiny.png']);
+  const dex = preview('pokedex');
+  assert.ok(reads.every(name => name.endsWith('.png')));
+  assert.deepEqual(save.images.bodyShiny, body);
+  assert.equal(save.icon, null);
+  assert.deepEqual(dex.images.body, body);
+  assert.equal(dex.assets.modelShiny, path.join(folder, 'model-shiny.pkx'));
+  assert.equal(dex.cry.file, path.join(folder, 'cry.wav'));
+});
+
 test('the models of the form a Battle Revolution Pokémon changes into go to the game in a chunk of their own', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'packs-form-'));
   try {
@@ -894,6 +975,9 @@ test('a pack\'s cry.wav and a Battle Revolution one are read beside their Pokém
     const loaded = packs.loadPacks(root, tables(), { ids: {} });
     assert.deepEqual(loaded.pokemon.map(each => [each.name, each.cry && [...each.cry.samples]]), [['MOONFANG', [5, 6]]]);
     assert.deepEqual(loaded.pokemon[0].cry.wav, good, 'the file as it is, for the Pokédex');
+    const preview = packs.loadPacks(root, tables(), { ids: {} }, { preview: true });
+    assert.deepEqual(preview.problems, loaded.problems);
+    assert.deepEqual(fs.readFileSync(preview.pokemon[0].cry.file), good);
     assert.deepEqual(loaded.problems.map(problem => `${problem.entry}: ${problem.message}`), ['eclipse: cry.wav isn\'t a WAV file']);
 
     // Battle Revolution's folders, by National Pokédex number: a cry without a model is still its own
@@ -909,6 +993,13 @@ test('a pack\'s cry.wav and a Battle Revolution one are read beside their Pokém
     assert.deepEqual(pokemon.map(each => [each.national, each.cry?.samples.length, Boolean(each.assets.model), Boolean(each.doll)]), [[387, 2, false, true], [388, 400, false, true]]);
     assert.ok(pokemon[1].cry.samples.every(sample => sample === 0));
     assert.equal(pokemon[0].row.readUInt32BE(0x2c), packs.DOLL_MODEL);
+    // A worker's preview keeps the distinction between an absent model and an absent cry.
+    const v8 = require('node:v8');
+    fs.unlinkSync(path.join(models, '388', 'cry.wav'));
+    const listed = packs.generationPokemon(tables(), built, { modelsDirectory: models, listing: true, bodyOnly: true });
+    const roundTrip = v8.deserialize(v8.serialize(listed)).pokemon;
+    assert.deepEqual(fs.readFileSync(roundTrip[0].cry.file), good);
+    assert.deepEqual(packs.pokedexEntries(roundTrip, tables()), packs.pokedexEntries(pokemon, tables()));
     const [own, silent] = packs.pokedexEntries(pokemon, tables());
     assert.match(own.status.note, /it's a Substitute doll: choose where its models come from under Settings → Later generations → Pokémon models\./);
     assert.match(silent.status.note, /it's a Substitute doll, with no cry: choose/);

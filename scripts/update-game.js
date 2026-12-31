@@ -11,6 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFileSync } = require('node:child_process');
+const { draftRelease } = require('./release-changelog');
 const current = require('../src/game-release.json');
 const currentXd = require('../src/xd-release.json');
 const { pinned, rendererHeaders, xdReleaseFor } = require('./game-pins');
@@ -33,11 +34,11 @@ function subjects(args, cwd) {
 function addChangelogEntry(version, game, previousCommit) {
   const file = path.join(launcherRoot, 'changelog.json');
   const changelog = JSON.parse(fs.readFileSync(file, 'utf8'));
-  const launcher = subjects([`v${previousLauncher}..HEAD`], launcherRoot).filter(line => !/^(Select game|Bump launcher)/.test(line));
-  const entry = { version, date: new Date().toISOString().slice(0, 10), launcher,
-    game: { version: game.version, commit: game.commit, changes: subjects([`${previousCommit}..${game.commit}`], root) } };
-  changelog.releases = [entry, ...changelog.releases.filter(release => release.version !== version)];
-  fs.writeFileSync(file, `${JSON.stringify(changelog, null, 2)}\n`);
+  const draft = draftRelease(changelog, version, game, {
+    launcher: () => subjects([`v${previousLauncher}..HEAD`], launcherRoot).filter(line => !/^(Select game|Bump launcher)/.test(line)),
+    game: () => subjects([`${previousCommit}..${game.commit}`], root)
+  });
+  fs.writeFileSync(file, `${JSON.stringify(draft, null, 2)}\n`);
 }
 
 try {
@@ -75,6 +76,6 @@ try {
     addChangelogEntry(version, next, current.commit);
     console.log(`Selected game ${next.version}: ${commit} (decomp ${decomp}${renderer ? `, renderer ${renderer}` : ''}).`);
     console.log(`Selected XD ${nextXd.version} at the same commit (XD decomp ${xdDecomp}).`);
-    console.log(`Drafted changelog.json notes for v${version} from commit subjects. Edit them for players, then commit and push to main.`);
+    console.log(`Drafted changelog.json notes for v${version} from Beta, using commit subjects for empty sections. Review the notes and game pin before committing.`);
   }
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

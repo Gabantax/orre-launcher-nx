@@ -3,7 +3,7 @@
 // Launcher update channels. Stable follows GitHub's latest release, which never
 // includes a pre-release. Beta and each pull request's preview are moving
 // pre-releases (tags "beta" and "pr-<number>") read as plain update feeds.
-const REPOSITORY = 'chasem-dev/colosseum-launcher';
+const REPOSITORY = 'chasem-dev/orre-launcher';
 const CHANNEL = /^(?:stable|beta|pr-[1-9]\d{0,6})$/;
 
 function normalizeChannel(value) {

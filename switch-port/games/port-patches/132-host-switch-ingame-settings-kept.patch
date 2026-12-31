@@ -2,7 +2,7 @@
 diff --git a/host/main.c b/host/main.c
 --- a/host/main.c
 +++ b/host/main.c
-@@ -447,12 +447,15 @@ int colo_host_main(int argc, char** argv)
+@@ -447,12 +447,15 @@
   * run.sh and the launcher set on a PC: SMS_GX_SCALE, COLO_FPS, SMS_TEXTURE_PACKS ...); what it does
   * not set gets the defaults below, chosen for the console: 60 fps (movies at their own 30), 2x internal
   * resolution docked (1080p output), 1x handheld (720p), OpenGL (Mesa), HD texture packs from the SD card. */
@@ -19,7 +19,6 @@ diff --git a/host/main.c b/host/main.c
          if (!f) continue;
          /* a Story party's COLO_ONLINE_MEMBERS is one line of up to 2600 characters (launcher team/teambuild.h TbChosen): a shorter
 diff --git a/host/settings.c b/host/settings.c
-index 59eb6e4..3d59c01 100644
 --- a/host/settings.c
 +++ b/host/settings.c
 @@ -21,6 +21,10 @@
@@ -33,7 +32,7 @@ index 59eb6e4..3d59c01 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -345,6 +349,9 @@ static int nkept;
+@@ -369,6 +373,9 @@
  
  int colo_settings_kept(void)
  {
@@ -43,7 +42,7 @@ index 59eb6e4..3d59c01 100644
      const char* path = getenv("COLO_SETTINGS_SAVE");
      return path && *path;
  }
-@@ -362,6 +369,10 @@ static void json_string(FILE* f, const char* s)
+@@ -386,6 +393,10 @@
  
  static void keep(const char* id, const char* value)
  {
@@ -55,14 +54,13 @@ index 59eb6e4..3d59c01 100644
      int i = 0;
      while (i < nkept && strcmp(kept[i].id, id)) i++;
 diff --git a/tools/link.py b/tools/link.py
-index 00361d6..d807282 100644
 --- a/tools/link.py
 +++ b/tools/link.py
-@@ -136,6 +136,7 @@ INCLUDES['tmnames.c'] = [P + '/host/tmbag.h']
+@@ -144,6 +144,7 @@
  if SWITCH: INCLUDES['launcher.c'] = glob.glob(P + '/host/**/*.h', recursive=True)   # its page and widget headers (storypage.h, ui.h, launcher_text.h, ...)
  # (the panels' text goes through the menu language: rebuilt when it changes)
  if SWITCH: INCLUDES.update({f: [P + '/host/panelkit.h', P + '/host/i18n.h'] for f in ('arrival.c', 'settingsmenu.c', 'quitmenu.c')})
 +if SWITCH: INCLUDES['main.c'] = INCLUDES['settings.c'] = [P + '/host/ingame.h']   # (the kept in-game settings)
  INCLUDES['gametex.c'] = [P + '/host/gametex.h']
+ INCLUDES['types.c'] = [P + '/host/typeicons.h']
  def cc(src):
-     o = B + '/host/' + ('xd_' if os.path.basename(os.path.dirname(src)) == 'xd' else '') + os.path.basename(src) + '.o'

@@ -295,6 +295,40 @@ function xdExtra(pokemon = {}) {
 const EEVEE = xdPokemon({ species: 133 });
 const TEDDIURSA = xdPokemon({ species: 216, rnd: 0x77, nickname: 'TEDDIURSA', shadowId: 1 });
 
+test('the Pokémon page reuses both games independently and refreshes on saves, restores and side file changes', t => {
+  const dir = folder(t), xd = folder(t), read = sp.createCardReader();
+  assert.equal(read(dir, 'colosseum'), null);
+  colosseumCard(dir, [{ party: [UMBREON] }]);
+  xdCard(xd, { party: [EEVEE] });
+  const first = read(dir, 'colosseum'), other = read(xd, 'xd');
+  assert.equal(read(dir, 'colosseum'), first);
+  assert.equal(read(xd, 'xd'), other);
+
+  const file = path.join(dir, sp.COLOSSEUM.file);
+  colosseumCard(dir, [{ party: [ESPEON] }]);
+  fs.utimesSync(file, 200, 200);
+  const restored = read(dir, 'colosseum');
+  assert.equal(restored.party[0].species, 196, 'older timestamp and same save count');
+  colosseumCard(dir, [{ party: [MAKUHITA] }]);
+  fs.utimesSync(file, 300, 300);
+  const updated = read(dir, 'colosseum');
+  assert.equal(updated.party[0].species, 296);
+  assert.equal(read(xd, 'xd'), other);
+  fs.writeFileSync(path.join(dir, pcBoxes.FILE), '');
+  assert.notEqual(read(dir, 'colosseum'), updated);
+  fs.writeFileSync(path.join(xd, 'PokemonXD.shadows'), '');
+  assert.notEqual(read(xd, 'xd'), other);
+  for (const [game, folder] of [['colosseum', dir], ['xd', xd]]) {
+    for (const bank of pcBoxes.BANKS[game]) {
+      const before = read(folder, game);
+      fs.writeFileSync(path.join(folder, bank.file), 'changed');
+      assert.notEqual(read(folder, game), before);
+    }
+  }
+  fs.unlinkSync(file);
+  assert.equal(read(dir, 'colosseum'), null);
+});
+
 test('reads an XD save, its Shadow records and the rule for what it takes', t => {
   const dir = folder(t);
   xdCard(dir, { party: [EEVEE, TEDDIURSA], boxes: { '2:3': xdPokemon({ species: 25, rnd: 3, nickname: 'PIKACHU', friendship: 230 }) },

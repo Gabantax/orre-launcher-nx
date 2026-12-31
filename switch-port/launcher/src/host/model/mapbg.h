@@ -31,6 +31,10 @@ void mapbg_party_test(const int* national, int n);
  * file, no models in it, damaged, doesn't load) stands there as Ditto (Pikachu when Ditto can't be made), with a log line
  * saying why. Both games' casts; a change makes a save's cast again. */
 void mapbg_generations(const char* folder);
+/* The file with the disc's own Pokémon's other models that Pokémon models says (own-3ds.bin, own-pbr.bin; "" the disc's) for
+ * the title of Colosseum (xd 0) or XD: they stand on it with those; one it doesn't have, or no such file: the disc's. Call
+ * it each frame or when it changes: the cast is made again. */
+void mapbg_looks(int xd, const char* file);
 /* (tests: the shown cast's members, what each is (-1 the hero, a national number, 100000 + species for a generations
  * file's model); how many, -1 while one is being made or uploaded) */
 int mapbg_cast_members(int* what, int max);

@@ -44,7 +44,7 @@ def download(url, digest, out):
         return
     say('Downloading the model tools: %s' % url)
     part = out + '.part'
-    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'colosseum-launcher-3ds2pkx'}), timeout=60) as response, open(part, 'wb') as f:
+    with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'orre-launcher-3ds2pkx'}), timeout=60) as response, open(part, 'wb') as f:
         shutil.copyfileobj(response, f)
     if sha256(part) != digest:
         os.remove(part)

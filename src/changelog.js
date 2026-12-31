@@ -9,7 +9,7 @@ const crypto = require('node:crypto');
 // Its "beta" section is hand-written notes for what Beta has that no release
 // has yet: newer launcher main and the newest game commit. Only Beta builds
 // show it, and update:game moves it into the next release's entry.
-const REPOSITORY = 'chasem-dev/colosseum-launcher';
+const { REPOSITORY } = require('./update-channel');
 const BRANCH = 'main';
 const FILE = 'changelog.json';
 const PAGE_URL = `https://github.com/${REPOSITORY}/blob/${BRANCH}/${FILE}`;

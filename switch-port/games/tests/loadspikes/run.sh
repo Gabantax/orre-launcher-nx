@@ -19,8 +19,8 @@ for f in hdmodels.c language.c pokemonpacks.c types.c orrepanel.c; do
     [ -f "$H/$f" ] || { echo "loadspikes: no $H/$f"; exit 1; }
     cp "$H/$f" "$T/new/host/"
 done
-for f in colo.h game.h hdfont.c; do cp "$CO/host/$f" "$T/new/host/"; done
-for f in orrepanel.h orrelook.h i18n.h; do cp "$SW/games/src/host/$f" "$T/new/host/"; done
+for f in colo.h game.h hdfont.c typeicons.h shadowmoves.h shadowmoves.inc; do cp "$CO/host/$f" "$T/new/host/"; done
+for f in orrepanel.h orrelook.h i18n.h packsd.h packnames.h; do cp "$SW/games/src/host/$f" "$T/new/host/"; done
 cp -r "$CO/ext/stb" "$T/new/ext/"; cp "$CO/ext/inter/Inter-SemiBold.ttf" "$T/new/host/"
 grep -q lang_ahead_take "$T/new/host/hdmodels.c" || { echo "loadspikes: $H/hdmodels.c hasn't the patches"; exit 1; }
 cp -r "$T/new" "$T/old"

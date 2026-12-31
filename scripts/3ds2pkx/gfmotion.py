@@ -11,33 +11,18 @@ def _read_len_str(data, pos):
 
 
 def _decode_keyframe_list(data, pos, mode, frames_count):
-    """Decode one GFMotKeyFrame list (SPICA GFMotKeyFrame.SetList).
-
-    Returns (keyframes, new_pos) where keyframes is a list of (frame, value, slope).
-    mode:
-      0 -> absent
-      3 -> constant float
-      4 -> quantized (u8 frame if frames_count<=255 else u16, u16 val, u16 slope? Wait: SPICA mode 4=u8/f32, 5=u16, 6=float, 7=Hermite)
-    """
-    if mode <= 2:
+    """Decode one channel. A missing channel inherits the bind pose, while
+    constant zero and one override it without consuming any data bytes.
+    Mega Steelix uses constant zero to centre its orbiting metal shards."""
+    if mode == 0:
         return [], pos
+    if mode in (1, 2):
+        return [(0, float(mode - 1), 0.0)], pos
     if mode == 3:
         val = struct.unpack_from('<f', data, pos)[0]
         return [(0, val, 0.0)], pos + 4
 
-    # Modes 4, 5, 6, 7: keyframe count (u32) + frame indices + values/slopes!
-    # Wait: in SPICA GFMotKeyFrame.cs:
-    #   key_count = u32
-    #   frames: if frames_count > 0xFF -> key_count * u16, else key_count * u8
-    #   then align to 4 bytes!
-    #   Mode 4: float value_scale, float value_offset, float slope_scale, float slope_offset,
-    #           then key_count * (u16 qval, u16 qslope)? Wait: Mode 4 = u16 quantized (or u8?), Mode 5 = u16, Mode 6 = float?
-    #   Let's check SPICA's exact GFMotKeyFrame.cs switch!
-    #   In SPICA:
-    #     case 3: constant float (4B)
-    #     case 4: u32 count, frames (u8/u16), align 4, float val_scale, float val_offset,
-    #             then count * u16 (quantized value, slope=0, linear? Wait: no, u16 val + u16 slope? No: case 4 is u16 val, case 5 is u16 val+slope!)
-    #   WAIT: let's verify exact cases 4, 5, 6, 7 against real Snivy Motion[0] bytes right after writing this file!
+    # Modes 4–7 store frame numbers followed by values and optional slopes.
     key_cnt = struct.unpack_from('<I', data, pos)[0]
     pos += 4
     if frames_count > 0xFF:
@@ -274,11 +259,8 @@ def read_gfmotion(data):
                     tp, channels = cp, []
                     for ch in range(5):
                         mode = (flags >> (ch * 3)) & 7
-                        if mode in (1, 2):   # a channel held at 0 or at 1, with no keys
-                            channels.append([(0, float(mode - 1), 0.0)])
-                        else:
-                            kfs, tp = _decode_keyframe_list(data, tp, mode, frames_count)
-                            channels.append(kfs)
+                        kfs, tp = _decode_keyframe_list(data, tp, mode, frames_count)
+                        channels.append(kfs)
                     uv.setdefault(mn, {})[unit] = channels
                     cp += length
         elif sid == 5 and saddr + 8 <= len(data):
@@ -301,11 +283,8 @@ def read_gfmotion(data):
                     tp, channels = cp, []
                     for ch in range(4):
                         mode = (flags >> (ch * 3)) & 7
-                        if mode in (1, 2):   # a channel held at 0 or at 1, with no keys
-                            channels.append([(0, float(mode - 1), 0.0)])
-                        else:
-                            kfs, tp = _decode_keyframe_list(data, tp, mode, frames_count)
-                            channels.append(kfs)
+                        kfs, tp = _decode_keyframe_list(data, tp, mode, frames_count)
+                        channels.append(kfs)
                     constants.setdefault(mn, {})[index] = channels
                     cp += length
         elif sid == 6 and saddr + 8 <= len(data):

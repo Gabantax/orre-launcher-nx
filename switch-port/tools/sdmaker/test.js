@@ -50,6 +50,19 @@ test('the tools still print them', () => {
   ]) for (const part of parts) assert.ok(source(file).includes(part), `${file}: ${part}`);
 });
 
+// a file a tool needs only late in a run would stop a player after minutes of work
+test('every file the packaged scripts ask for is in the package', () => {
+  const engine = path.join(BUILT, 'engine'), missing = [];
+  for (const dir of ['src', 'switch-port', 'switch-port/lib']) for (const name of fs.readdirSync(path.join(engine, dir))) {
+    if (!name.endsWith('.js')) continue;
+    const text = fs.readFileSync(path.join(engine, dir, name), 'utf8');
+    const wants = [...text.matchAll(/require\('(\.\.?\/[^']+)'\)/g)].map(m => path.join(engine, dir, m[1]));
+    wants.push(...[...text.matchAll(/require\(path\.join\(SRC, '([^']+)'\)\)/g)].map(m => path.join(engine, 'src', m[1])));
+    for (const want of wants) if (!['', '.js', '.json'].some(end => fs.existsSync(want + end))) missing.push(`${dir}/${name}: ${path.relative(engine, want)}`);
+  }
+  assert.deepEqual(missing, []);
+});
+
 test('the memory free on a Mac', () => {
   const { freeMemory } = require(path.join(APP, 'jobs.js'));
   const report = 'Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               1000.\nPages active:                           500000.\nPages purgeable:                            20.\nFile-backed pages:                      300000.\n';
